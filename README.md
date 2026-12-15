@@ -1,8 +1,10 @@
 # Tune Wikite（Classic Wiki）
 
-一个面向网易云音乐「曲库共建」场景的 Android 客户端：查歌曲百科、看自己的贡献与审核结果、从 SoundCloud 取封面与音源、批量补全专辑信息并提交审核。
+一个面向网易云音乐「曲库共建」场景的 Android 客户端：查歌曲百科、看自己的贡献与审核结果、试听波形/评论/歌单互动、从 SoundCloud 取封面与音源、批量补全专辑信息并提交审核。
 
-界面基于 Material 3 Expressive，支持深色模式、动态取色、悬浮/贴底底栏与动效强度调节。
+提供 **两套完整 UI 自由切换**（设置 → 外观 → 界面风格，共用同一套业务与数据层，切换不丢登录态与草稿）：
+- **Tune Wikite 原版（Material 3 Expressive）**：深浅色模式、动态取色、悬浮/贴底底栏、动效与触感调节；
+- **COUI 风格（ColorOS 17 / `coui-ui 2.1.0`）**：悬浮导航栏、实时动态模糊（Android 13+ 自动启用，低版本平滑不透明回退）、跟手流体形变与完整设置/业务抽屉体系。
 
 ## 系统要求
 
@@ -42,11 +44,14 @@
 # 调试包
 .\gradlew.bat assembleDebug
 
+# 性能测试包（ART AOT，debuggable=false + debug 签名）
+.\gradlew.bat assembleProfileable
+
 # 正式包（需要签名配置，见下）
 .\gradlew.bat assembleRelease
 ```
 
-构建环境：JDK 17、Android SDK（compileSdk 35）、Gradle Wrapper 自带版本。
+构建环境：JDK 17、Android SDK（`compileSdk 37`，`minSdk 26` / `targetSdk 34`）、Gradle Wrapper 自带版本（Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.4.10）。
 
 ### 签名配置
 

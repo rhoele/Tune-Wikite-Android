@@ -18,7 +18,7 @@ if (file('google-services.json').exists()) {
 
 android {
     namespace 'com.auramusic.wiki.classic'
-    compileSdk 35
+    compileSdk 37
 
     // 签名配置从仓库外的 keystore.properties 读取（该文件不得提交到源码仓库）；
     // CI 场景可用环境变量注入（KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD）。
@@ -88,6 +88,12 @@ android {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+        profileable {
+            initWith release
+            signingConfig signingConfigs.debug
+            debuggable false
+            matchingFallbacks = ['release']
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
@@ -96,6 +102,12 @@ android {
     testOptions {
         // 解析容错路径会调用 android.util.Log；桩实现返回默认值而非抛 "not mocked"
         unitTests.returnDefaultValues = true
+    }
+    lint {
+        // Compose BOM 2026.05.00 将 onClick / LaunchedEffect 回调内通过 LocalContext.current
+        // 读取字符串提升为 Error；本项目 Activity 在语言/配置变更时走标准重建，该类读取安全，
+        // 仅屏蔽此条以保持其余真实错误（WrongThread / StringFormatMatches / NewApi 等）严格门禁。
+        disable 'LocalContextGetResourceValueCall'
     }
 }
 
@@ -108,6 +120,8 @@ dependencies {
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
     // 预见性返回：OnBackPressedCallback 的手势进度回调（BackEventCompat）自 1.8.0 起提供
     implementation 'androidx.activity:activity:1.8.0'
+    // Compose 承载：ComponentActivity#setContent（COUI 页面宿主）
+    implementation 'androidx.activity:activity-compose:1.10.1'
     // 二维码登录：纯 Java 的 QR 编码内核（无 Android 依赖，体积小）
     implementation 'com.google.zxing:core:3.5.3'
     // 选择文件夹批量导入音频（SAF 文档树）
@@ -119,10 +133,25 @@ dependencies {
     implementation 'org.chromium.net:cronet-api:119.6045.31'
 
     // Compose：仅新页面使用，BOM 统一版本；material3 与 XML 侧 Material Components 主题同源
-    implementation platform('androidx.compose:compose-bom:2024.09.03')
+    implementation platform('androidx.compose:compose-bom:2026.05.00')
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.foundation:foundation'
     implementation 'androidx.compose.material3:material3'
+
+    // COUI 17（ColorOS 17 设计体系）官方组件库：COUI 版界面使用。
+    // 该库的 Android 制品要求 compileSdk 37（minCompileSdk=37，AAR 元数据实测），
+    // 自身 minSdkVersion=23，因此本项目 minSdk 26 不受影响。
+    implementation 'io.github.suqi8.coui.kmp:coui-ui:2.1.0'
+    implementation 'io.github.suqi8.coui.kmp:coui-preference:2.1.0'
+    implementation 'io.github.suqi8.coui.kmp:coui-icons:2.1.0'
+    // 动态模糊（RuntimeShader）：仅 API 33+ 实际启用，低版本由运行时门控回退
+    implementation 'io.github.suqi8.coui.kmp:coui-blur:2.1.0'
+
+    // COUI 弹窗 / 下拉菜单依靠 navigationevent 的返回事件链路：COUI 直接引用该类，
+    // 因此必须显式声明（不能依赖 coui-ui 的传递依赖参与编译）。
+    // 版本与 coui-ui 2.1.0 内部一致，避免运行期重复类。
+    implementation 'androidx.navigationevent:navigationevent:1.1.2'
+    implementation 'androidx.navigationevent:navigationevent-compose:1.1.2'
 
     // FCM：用 BOM 统一版本，避免 messaging 与底层的传递依赖版本漂移
     implementation platform('com.google.firebase:firebase-bom:33.7.0')

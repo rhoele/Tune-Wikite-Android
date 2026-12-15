@@ -1,7 +1,7 @@
 # ---- 构建产物 ----
 .gradle/
-build/
-app/build/
+/build/
+/app/build/
 captures/
 .externalNativeBuild/
 .cxx/
@@ -32,3 +32,10 @@ prefs_view.xml
 *.iml
 .vscode/
 .DS_Store
+# ---- 构建成品、交接归档与历史测试资产（禁止入库，含大体积二进制与历史对话）----
+*.apk
+*.aab
+*.bundle
+HANDOFF-SHA256.txt
+SHA256SUMS.txt
+handoff/

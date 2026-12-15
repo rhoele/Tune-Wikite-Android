@@ -1,13 +1,34 @@
 package com.auramusic.wiki.classic
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.navigationevent.NavigationEventDispatcherOwner
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.navigationevent.setViewTreeNavigationEventDispatcherOwner
+import com.auramusic.wiki.classic.coui.CouiAppTheme
+import com.auramusic.wiki.classic.coui.CouiCircleIconButton
+import com.auramusic.wiki.classic.coui.CouiPageScaffold
+import com.auramusic.wiki.classic.coui.CouiSemanticIcons
+import com.auramusic.wiki.classic.coui.couiPageScroll
+import com.auramusic.wiki.classic.coui.installCouiNavigationEvents
+import com.auramusic.wiki.classic.coui.isWideWindow
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.theme.COUITheme
 
 /** 每日抽奖上限：官方规则为每次 200 积分、每日最多 3 次，多点无效。 */
 private const val LOTTERY_MAX_PER_DAY = 3
@@ -34,6 +55,7 @@ private const val PRELOAD_RANK_ROWS = 50
 class CloudEditorActivity : BaseActivity() {
 
     private var ui by mutableStateOf(CloudEditorUi())
+    private var couiNavigationEvents: NavigationEventDispatcherOwner? = null
     private var profileToken: Http.CancelToken? = null
     private var rankToken: Http.CancelToken? = null
     private var lotteryToken: Http.CancelToken? = null
@@ -59,13 +81,7 @@ class CloudEditorActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_cloud_editor)
-        bindToolbar(R.string.cloud_editor_title)
 
-        val compose = findViewById<ComposeView>(R.id.compose_cloud_editor)
-        compose.setViewCompositionStrategy(
-            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
-        )
         // 先铺上一次会话的快照：再次进入时立刻有内容，网络请求只负责校正
         val cached = Cache.ui
         ui = (cached ?: CloudEditorUi()).copy(
@@ -77,20 +93,92 @@ class CloudEditorActivity : BaseActivity() {
             autoLottery = WikiPrefs.autoLottery(this)
         )
 
-        compose.setContent {
-            WikiComposeTheme {
-                CloudEditorScreen(
-                    ui = ui,
-                    onRefresh = { loadAll() },
-                    onLogin = { openLogin() },
-                    onSign = { sign() },
-                    onClaimVip = { claimVip() },
-                    onDrawLottery = { drawLottery() },
-                    onSelectRankType = { type -> selectRank(type) },
-                    onSelectTab = { index -> selectTab(index) },
-                    onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
-                    onDismissLottery = { dismissLotteryNotice() }
-                )
+        if (AppearanceManager.isCoui(this)) {
+            // COUI 模式：保持单套 Compose 业务逻辑不变，仅把外层顶栏升级为 COUI 2.1.0 顶栏 +
+            // 圆形液态玻璃返回/刷新按钮 + LayerBackdrop 动态模糊光晕，消除 XML MaterialToolbar 割裂感
+            val navEvents = installCouiNavigationEvents()
+            couiNavigationEvents = navEvents
+            window.decorView.setViewTreeNavigationEventDispatcherOwner(navEvents)
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = AndroidColor.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = AndroidColor.TRANSPARENT
+
+            setContent {
+                CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides navEvents) {
+                    CouiAppTheme {
+                        val couiColors = COUITheme.colorScheme
+                        SideEffect {
+                            val controller = WindowCompat.getInsetsController(window, window.decorView)
+                            controller.isAppearanceLightStatusBars = !couiColors.isDark
+                            controller.isAppearanceLightNavigationBars = !couiColors.isDark
+                        }
+                        CouiPageScaffold(
+                            title = stringResource(R.string.cloud_editor_title),
+                            onBack = { finish() },
+                            wide = isWideWindow(),
+                            actions = {
+                                if (ui.loggedIn) {
+                                    CouiCircleIconButton(
+                                        onClick = { loadAll() },
+                                        enabled = !ui.refreshing && !ui.loading,
+                                        material = true,
+                                        contentDescription = stringResource(R.string.cloud_editor_refresh),
+                                    ) {
+                                        Icon(
+                                            imageVector = CouiSemanticIcons.Refresh,
+                                            contentDescription = null,
+                                            tint = couiColors.labelPrimary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            },
+                        ) { scope ->
+                            WikiComposeTheme {
+                                CloudEditorScreen(
+                                    ui = ui,
+                                    onRefresh = { loadAll() },
+                                    onLogin = { openLogin() },
+                                    onSign = { sign() },
+                                    onClaimVip = { claimVip() },
+                                    onDrawLottery = { drawLottery() },
+                                    onSelectRankType = { type -> selectRank(type) },
+                                    onSelectTab = { index -> selectTab(index) },
+                                    onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
+                                    onDismissLottery = { dismissLotteryNotice() },
+                                    listContentPadding = scope.contentPadding,
+                                    listModifier = Modifier.couiPageScroll(scope),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            setContentView(R.layout.activity_cloud_editor)
+            bindToolbar(R.string.cloud_editor_title)
+
+            val compose = findViewById<ComposeView>(R.id.compose_cloud_editor)
+            compose.setViewCompositionStrategy(
+                ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+            )
+            compose.setContent {
+                WikiComposeTheme {
+                    CloudEditorScreen(
+                        ui = ui,
+                        onRefresh = { loadAll() },
+                        onLogin = { openLogin() },
+                        onSign = { sign() },
+                        onClaimVip = { claimVip() },
+                        onDrawLottery = { drawLottery() },
+                        onSelectRankType = { type -> selectRank(type) },
+                        onSelectTab = { index -> selectTab(index) },
+                        onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
+                        onDismissLottery = { dismissLotteryNotice() }
+                    )
+                }
             }
         }
 
@@ -98,6 +186,8 @@ class CloudEditorActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        couiNavigationEvents?.navigationEventDispatcher?.dispose()
+        couiNavigationEvents = null
         loadSeq++
         rankSeq++
         profileToken?.cancel()

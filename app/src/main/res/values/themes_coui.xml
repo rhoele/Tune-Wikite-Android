@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  COUI 风格主题叠加层（Overlay）。
+
+  采用「叠加层」而不是复制整套基础主题：界面风格、调色板、字体、深浅色四者正交，
+  页面布局与业务代码保持唯一一份。
+-->
+<resources>
+
+    <!-- COUI 基础视觉规范叠加层（跟随 Material 配色时使用） -->
+    <style name="ThemeOverlay.ClassicWiki.Coui" parent="">
+        <item name="twCouiEnabled">true</item>
+        <item name="twCardCornerRadius">20dp</item>
+        <item name="twCardRimStrokeColor">@color/coui_rim_light_stroke</item>
+        <item name="twCardDividerColor">@color/coui_divider</item>
+        <item name="twControlTrackColor">@color/coui_control_track</item>
+        <item name="twSwitchOffTrackColor">@color/coui_switch_off_track</item>
+        <item name="twToolbarBackBgColor">@color/coui_toolbar_back_bg</item>
+
+        <!-- 控件形态：无勾选纯净胶囊开关、24dp 弹窗圆角、60dp 顶栏、16dp 输入框、胶囊标签与冷灰轨道滑块 -->
+        <item name="materialSwitchStyle">@style/Widget.ClassicWiki.Switch.Coui</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.ClassicWiki.MaterialAlertDialog.Coui</item>
+        <item name="textInputStyle">@style/Widget.ClassicWiki.TextInput.Coui</item>
+        <item name="textInputOutlinedStyle">@style/Widget.ClassicWiki.TextInput.Coui</item>
+        <item name="chipStyle">@style/Widget.ClassicWiki.Chip.Coui</item>
+        <item name="sliderStyle">@style/Widget.ClassicWiki.Slider.Coui</item>
+        <item name="actionBarSize">60dp</item>
+    </style>
+
+    <!-- COUI 原生预设配色叠加层（关闭「跟随 Material 配色」时应用） -->
+    <style name="ThemeOverlay.ClassicWiki.Coui.Preset" parent="">
+        <item name="colorPrimary">@color/coui_preset_primary</item>
+        <item name="colorOnPrimary">@color/coui_preset_on_primary</item>
+        <item name="colorPrimaryContainer">@color/coui_preset_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/coui_preset_on_primary_container</item>
+        <item name="colorPrimaryInverse">@color/coui_preset_inverse_primary</item>
+        <item name="colorSecondary">@color/coui_preset_secondary</item>
+        <item name="colorOnSecondary">@color/coui_preset_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/coui_preset_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/coui_preset_on_secondary_container</item>
+        <item name="colorTertiary">@color/coui_preset_tertiary</item>
+        <item name="colorOnTertiary">@color/coui_preset_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/coui_preset_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/coui_preset_on_tertiary_container</item>
+        <item name="colorError">@color/coui_preset_error</item>
+        <item name="colorOnError">@color/coui_preset_on_error</item>
+        <item name="colorErrorContainer">@color/coui_preset_error_container</item>
+        <item name="colorOnErrorContainer">@color/coui_preset_on_error_container</item>
+
+        <!-- SPEC_2025：Fixed 角色（深浅色恒定）与表面明度阶 -->
+        <item name="colorPrimaryFixed">@color/coui_preset_primary_fixed</item>
+        <item name="colorPrimaryFixedDim">@color/coui_preset_primary_fixed_dim</item>
+        <item name="colorOnPrimaryFixed">@color/coui_preset_on_primary_fixed</item>
+        <item name="colorOnPrimaryFixedVariant">@color/coui_preset_on_primary_fixed_variant</item>
+        <item name="colorSecondaryFixed">@color/coui_preset_secondary_fixed</item>
+        <item name="colorSecondaryFixedDim">@color/coui_preset_secondary_fixed_dim</item>
+        <item name="colorOnSecondaryFixed">@color/coui_preset_on_secondary_fixed</item>
+        <item name="colorOnSecondaryFixedVariant">@color/coui_preset_on_secondary_fixed_variant</item>
+        <item name="colorTertiaryFixed">@color/coui_preset_tertiary_fixed</item>
+        <item name="colorTertiaryFixedDim">@color/coui_preset_tertiary_fixed_dim</item>
+        <item name="colorOnTertiaryFixed">@color/coui_preset_on_tertiary_fixed</item>
+        <item name="colorOnTertiaryFixedVariant">@color/coui_preset_on_tertiary_fixed_variant</item>
+        <item name="colorSurfaceDim">@color/coui_preset_surface_dim</item>
+        <item name="colorSurfaceBright">@color/coui_preset_surface_bright</item>
+        <item name="colorSurfaceContainerLowest">@color/coui_preset_surface_container_lowest</item>
+
+        <item name="android:colorBackground">@color/coui_preset_background</item>
+        <item name="colorOnBackground">@color/coui_preset_on_background</item>
+        <item name="colorSurface">@color/coui_preset_surface</item>
+        <item name="colorOnSurface">@color/coui_preset_on_surface</item>
+        <item name="colorSurfaceVariant">@color/coui_preset_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/coui_preset_on_surface_variant</item>
+        <item name="colorSurfaceContainerLow">@color/coui_preset_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/coui_preset_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/coui_preset_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/coui_preset_surface_container_highest</item>
+        <item name="colorSurfaceInverse">@color/coui_preset_inverse_surface</item>
+        <item name="colorOnSurfaceInverse">@color/coui_preset_inverse_on_surface</item>
+        <item name="colorOutline">@color/coui_preset_outline</item>
+        <item name="colorOutlineVariant">@color/coui_preset_outline_variant</item>
+        <item name="android:windowBackground">@color/coui_preset_background</item>
+        <item name="android:statusBarColor">@color/coui_preset_surface</item>
+        <item name="android:navigationBarColor">@color/coui_preset_surface</item>
+    </style>
+
+    <!-- COUI 开关：纯净胶囊轨道 + 纯白圆形拇指（开/关均为纯白拇指，无勾选图标与轨道边框） -->
+    <style name="Widget.ClassicWiki.Switch.Coui" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="thumbIcon">@null</item>
+        <item name="thumbTint">@color/coui_switch_thumb_tint</item>
+        <item name="trackTint">@color/coui_switch_track_tint</item>
+        <item name="trackDecorationTint">@android:color/transparent</item>
+    </style>
+
+    <!-- COUI 输入框：柔和 16dp 圆角，保持原有高度与校验结构 -->
+    <style name="Widget.ClassicWiki.TextInput.Coui" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxCornerRadiusTopStart">16dp</item>
+        <item name="boxCornerRadiusTopEnd">16dp</item>
+        <item name="boxCornerRadiusBottomStart">16dp</item>
+        <item name="boxCornerRadiusBottomEnd">16dp</item>
+    </style>
+
+    <!-- COUI 胶囊标签：柔和全圆角，贴合 ColorOS 选择芯片质感 -->
+    <style name="Widget.ClassicWiki.Chip.Coui" parent="Widget.Material3.Chip.Filter">
+        <item name="chipCornerRadius">18dp</item>
+    </style>
+
+    <!-- COUI 滑块：未激活轨道采用冷灰控制轨道令牌，避免在纯白卡片上融隐 -->
+    <style name="Widget.ClassicWiki.Slider.Coui" parent="Widget.Material3.Slider">
+        <item name="trackColorInactive">?attr/twControlTrackColor</item>
+    </style>
+
+    <!-- COUI 对话框：24dp 圆角 -->
+    <style name="ThemeOverlay.ClassicWiki.MaterialAlertDialog.Coui" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.ClassicWiki.Dialog.Coui</item>
+    </style>
+
+    <style name="ShapeAppearance.ClassicWiki.Dialog.Coui" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">24dp</item>
+    </style>
+</resources>

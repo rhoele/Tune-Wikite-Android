@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- COUI 开关拇指色：无论开/关均保持纯净白色圆点，禁用态柔和降淡 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.65" android:color="#FFFFFF" android:state_enabled="false" />
+    <item android:color="#FFFFFF" />
+</selector>

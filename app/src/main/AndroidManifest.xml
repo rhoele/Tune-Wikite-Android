@@ -2,6 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!--
+      COUI 模糊模块（coui-blur）自身声明 minSdkVersion 33：它的所有效果都建立在
+      RuntimeShader 之上。本项目要保持 minSdk 26，因此在这里显式覆盖该声明，
+      并在运行时（Build.VERSION.SDK_INT >= 33 且 isRuntimeShaderSupported()）才触达
+      相关类；Android 26–32 走 COUI 的不透明材质回退，不会执行这些代码路径。
+    -->
+    <uses-sdk tools:overrideLibrary="io.github.suqi8.coui.kmp.blur" />
+
     <!-- 基础网络权限 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -140,6 +148,94 @@
             android:label="@string/settings_title"
             android:parentActivityName=".MainActivity" />
 
+        <!-- 设置一级目录（COUI 界面）：与 SettingsActivity 共用同一份设置存储 -->
+        <activity
+            android:name=".coui.CouiSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+
+        <!-- 设置二级页（COUI 界面）：外观（颜色模式 / 调色板 / 字体 / 交互与动效） -->
+        <activity
+            android:name=".coui.CouiAppearanceActivity"
+            android:exported="false"
+            android:label="@string/appearance_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+
+        <!-- 设置二级页（COUI 界面）：下载与存储 / 通知 / 账号与凭据 / 关于 -->
+        <activity
+            android:name=".CouiDownloadSettingsActivity"
+            android:exported="false"
+            android:label="@string/download_settings_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".coui.CouiNotificationSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_group_notification"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".coui.CouiAccountSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_group_account"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".coui.CouiAboutSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_group_about"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".CouiDisplaySettingsActivity"
+            android:exported="false"
+            android:label="@string/display_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".CouiAuditSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_group_audit"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".CouiContributionSettingsActivity"
+            android:exported="false"
+            android:label="@string/contrib_settings_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".CouiWhitelistActivity"
+            android:exported="false"
+            android:label="@string/whitelist_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".CouiRejectReasonsActivity"
+            android:exported="false"
+            android:label="@string/reject_archive_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+        <activity
+            android:name=".CouiAudioManagerActivity"
+            android:exported="false"
+            android:label="@string/download_audio_title"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.ClassicWiki" />
+
+        <!-- COUI 主界面：官方 FloatingNavigationBar + COUI 贡献页（与原版共用数据层） -->
+        <activity
+            android:name=".coui.CouiMainActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.ClassicWiki"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 设置二级页：外观（MD3 主题 / 调色板 / 字体大小） -->
         <activity
             android:name=".AppearanceSettingsActivity"
@@ -197,6 +293,20 @@
             android:exported="false"
             android:label="@string/download_settings_title"
             android:parentActivityName=".SettingsActivity" />
+
+        <!-- 设置二级页：贡献与互动（卡片手势 / 歌单 / 固定评论 / 白名单入口） -->
+        <activity
+            android:name=".ContributionSettingsActivity"
+            android:exported="false"
+            android:label="@string/contrib_settings_title"
+            android:parentActivityName=".SettingsActivity" />
+
+        <!-- 白名单进度与官方规则 -->
+        <activity
+            android:name=".WhitelistActivity"
+            android:exported="false"
+            android:label="@string/whitelist_title"
+            android:parentActivityName=".ContributionSettingsActivity" />
 
         <!-- 下载音频文件管理：元信息列表与批量迁移 -->
         <activity

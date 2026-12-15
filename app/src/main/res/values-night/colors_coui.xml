@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- COUI 风格深色设计令牌：不是简单反色，而是重新压暗画布、抬起卡片、收窄描边对比 -->
+<resources>
+    <!-- 表面与描边辅助色（深色统一冷灰） -->
+    <color name="coui_rim_light_stroke">#24FFFFFF</color>
+    <color name="coui_divider">#18FFFFFF</color>
+    <color name="coui_control_track">#292C36</color>
+    <color name="coui_switch_off_track">#474B58</color>
+    <color name="coui_toolbar_back_bg">#252832</color>
+    <!-- 深色下圆底返回按钮靠浅色描边与更深的投影衬托 -->
+    <color name="coui_back_border">#30FFFFFF</color>
+    <color name="coui_back_shadow">#40000000</color>
+
+    <!-- COUI 原生预设配色（深色，SPEC_2025 高辨识度对比） -->
+    <color name="coui_preset_primary">#5E9BFF</color>
+    <color name="coui_preset_on_primary">#002669</color>
+    <color name="coui_preset_primary_container">#173F8A</color>
+    <color name="coui_preset_on_primary_container">#DEE9FF</color>
+    <color name="coui_preset_inverse_primary">#0A59F7</color>
+
+    <color name="coui_preset_secondary">#B5C4DE</color>
+    <color name="coui_preset_on_secondary">#1E2E47</color>
+    <color name="coui_preset_secondary_container">#2B3B54</color>
+    <color name="coui_preset_on_secondary_container">#E0E9F8</color>
+
+    <color name="coui_preset_tertiary">#4AD2C0</color>
+    <color name="coui_preset_on_tertiary">#003730</color>
+    <color name="coui_preset_tertiary_container">#0A5048</color>
+    <color name="coui_preset_on_tertiary_container">#C6F7F0</color>
+
+    <color name="coui_preset_error">#F87171</color>
+    <color name="coui_preset_on_error">#5C0A05</color>
+    <color name="coui_preset_error_container">#7F1D1D</color>
+    <color name="coui_preset_on_error_container">#FEE2E2</color>
+
+    <color name="coui_preset_background">#0F1116</color>
+    <color name="coui_preset_on_background">#F2F4F8</color>
+    <color name="coui_preset_surface">#0F1116</color>
+    <color name="coui_preset_on_surface">#F2F4F8</color>
+    <color name="coui_preset_surface_variant">#252832</color>
+    <color name="coui_preset_on_surface_variant">#A4AAB8</color>
+    <color name="coui_preset_surface_dim">#0A0B0F</color>
+    <color name="coui_preset_surface_bright">#383C48</color>
+    <color name="coui_preset_surface_container_lowest">#0B0D11</color>
+    <color name="coui_preset_surface_container_low">#151820</color>
+    <color name="coui_preset_surface_container">#1A1D26</color>
+    <color name="coui_preset_surface_container_high">#1F232D</color>
+    <color name="coui_preset_surface_container_highest">#252A36</color>
+    <color name="coui_preset_inverse_surface">#ECEEF3</color>
+    <color name="coui_preset_inverse_on_surface">#16181D</color>
+    <color name="coui_preset_outline">#565C6B</color>
+    <color name="coui_preset_outline_variant">#2E323E</color>
+</resources>

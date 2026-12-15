@@ -1,0 +1,809 @@
+﻿package com.auramusic.wiki.classic.coui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.auramusic.wiki.classic.AlbumUploadState
+import com.auramusic.wiki.classic.AppearanceManager
+import com.auramusic.wiki.classic.AudioPreviewRequest
+import com.auramusic.wiki.classic.AuditPollingService
+import com.auramusic.wiki.classic.ContributionChromeState
+import com.auramusic.wiki.classic.ContributionFilterBar
+import com.auramusic.wiki.classic.ContributionRepository
+import com.auramusic.wiki.classic.ContributionUiStateHolder
+import com.auramusic.wiki.classic.CouiContributionPage
+import com.auramusic.wiki.classic.CouiContributionPager
+import com.auramusic.wiki.classic.CouiDownloadPage
+import com.auramusic.wiki.classic.CouiSettingsBridge
+import com.auramusic.wiki.classic.CouiShellAudioPreviewHost
+import com.auramusic.wiki.classic.CouiUploadPage
+import com.auramusic.wiki.classic.CouiWikiPage
+import com.auramusic.wiki.classic.CoverCropActivity
+import com.auramusic.wiki.classic.FcmManager
+import com.auramusic.wiki.classic.Feedback
+import com.auramusic.wiki.classic.MainActivity
+import com.auramusic.wiki.classic.NotificationHelper
+import com.auramusic.wiki.classic.R
+import com.auramusic.wiki.classic.SoundCloudDownloadState
+import com.auramusic.wiki.classic.WikiQueryStateHolder
+import io.github.suqi8.coui.kmp.basic.FloatingNavigationBar
+import io.github.suqi8.coui.kmp.basic.FloatingNavigationBarItem
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.EmptyState
+import io.github.suqi8.coui.kmp.basic.SnackbarHostState
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Download
+import io.github.suqi8.coui.kmp.icon.extended.Refresh
+import io.github.suqi8.coui.kmp.icon.extended.UploadCloud
+import io.github.suqi8.coui.kmp.icon.extended.UploadCloud
+import io.github.suqi8.coui.kmp.icon.extended.Search
+import io.github.suqi8.coui.kmp.icon.extended.Community
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
+
+/** COUI 主界面的四个导航目的地。id 稳定，不随显示文案变化。 */
+enum class CouiTab(val id: String, val labelRes: Int, val icon: ImageVector, val migrated: Boolean) {
+    Download("download", R.string.nav_download, COUIIcons.Download, true),
+    Upload("upload", R.string.nav_album_upload, COUIIcons.UploadCloud, true),
+    Wiki("wiki", R.string.nav_wiki, COUIIcons.Search, true),
+    Contribute("contribute", R.string.nav_contributions, COUIIcons.Community, true),
+}
+
+/**
+ * COUI 主界面外壳：官方 `FloatingNavigationBar` + COUI 顶栏与材质桥接。
+ *
+ * 「声云下载」「专辑上传」「歌曲百科」「我的贡献」均已完成 COUI 接入并与原版共用业务层。
+ */
+class CouiMainActivity : CouiActivity() {
+
+    private val repository = ContributionRepository()
+    private val contributionHolder by lazy { ContributionUiStateHolder(repository) }
+    private val wikiHolder by lazy { WikiQueryStateHolder() }
+    private val downloadState by lazy { SoundCloudDownloadState(this, this) }
+    private val uploadState by lazy { AlbumUploadState(this, this) }
+
+    /** 选择封面原图后进入原版裁剪页；仅在用户确认裁剪（RESULT_OK）时回填并上传。 */
+    private val coverCrop = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val path = result.data?.getStringExtra(CoverCropActivity.EXTRA_RESULT) ?: return@registerForActivityResult
+        val square = java.io.File(path)
+        uploadState.applyCover(uploadState.pendingRawCover, square)
+    }
+
+    /**
+     * 封面来源与原版 `chooseCoverSource()` 一致：系统图库（Photo Picker）或本地存储（文档选择器）。
+     * 两个入口各自持有独立契约实例，互不覆盖请求，也不共用可变 MIME。
+     */
+    private val pickCoverGallery = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { startCoverCrop(it) }
+    }
+
+    private val pickCoverDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { startCoverCrop(it) }
+    }
+
+    private fun startCoverCrop(uri: Uri) {
+        if (!uploadState.prepareCoverSource(uri)) return
+        coverCrop.launch(
+            Intent(this, CoverCropActivity::class.java)
+                .putExtra(CoverCropActivity.EXTRA_SOURCE, uri.toString()),
+        )
+    }
+
+    /** 音频导入：多选音频文档（与原版 `pickAudio` 一致，契约与 MIME 都独立固定）。 */
+    private val pickAudio = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (!uris.isNullOrEmpty()) uploadState.importAudio(uris)
+    }
+
+    /** 文件夹导入：目录树选择器（与原版 `pickFolder` 一致）。 */
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) uploadState.importFolder(uri)
+    }
+
+    /** 单曲换音频：与批量导入共用多选契约，但响应只取第一条（与原版一致）。 */
+    private val replaceAudio = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val uri = uris.firstOrNull() ?: return@registerForActivityResult
+        uploadState.replaceAudioForPending(uri)
+    }
+
+    /** 已应用的外观修订号：从设置页返回时据此决定是否需要重建（配色 / 字体） */
+    private var appliedRevision = -1
+
+    /**
+     * 已应用的深浅色模式。颜色模式由 `AppCompatDelegate` 驱动，不会推进外观修订号，
+     * 且对非 AppCompat 的 COUI 页面不生效，所以必须单独记录一份。
+     */
+    private var appliedThemeMode = AppearanceManager.THEME_SYSTEM
+
+    /** 待消费的外部/通知/推送跳转 Intent（由 onCreate 与 onNewIntent 写入，CouiMainShell 幂等消费）。 */
+    private var pendingRouteIntent by mutableStateOf<Intent?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        appliedRevision = AppearanceManager.revision(this)
+        appliedThemeMode = AppearanceManager.themeMode(this)
+        super.onCreate(savedInstanceState)
+        pendingRouteIntent = intent
+        // 完整对齐原版 MainActivity 通知与后台服务生命周期
+        NotificationHelper.ensureChannels(this)
+        requestNotificationPermission()
+        FcmManager.ensureToken(this)
+        AuditPollingService.startIfEnabled(this)
+        CouiSettingsBridge.maybeAutoCleanDownloads(this)
+        CouiSettingsBridge.checkUpdateSilently(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingRouteIntent = Intent(intent)
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
+    }
+
+    @Composable
+    override fun Content() {
+        CouiMainShell(
+            holder = contributionHolder,
+            wikiHolder = wikiHolder,
+            downloadState = downloadState,
+            uploadState = uploadState,
+            pendingIntent = pendingRouteIntent,
+            onConsumeIntent = { pendingRouteIntent = null },
+            onPickCoverGallery = {
+                pickCoverGallery.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
+            onPickCoverStorage = { pickCoverDocument.launch(arrayOf("image/*")) },
+            onPickAudio = { pickAudio.launch(arrayOf("audio/*")) },
+            onPickFolder = { pickFolder.launch(null) },
+            onReplaceAudio = { replaceAudio.launch(arrayOf("audio/*")) },
+            onOpenSettings = {
+                startActivity(Intent(this, CouiSettingsActivity::class.java))
+            },
+            onSwitchToClassic = { switchToClassic() },
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 界面风格可能在设置页被切回原版：COUI 外壳不能继续存活，否则返回栈里会残留旧界面。
+        if (!AppearanceManager.isCoui(this)) {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            )
+            finish()
+            return
+        }
+        // 登录 / 授权返回后确保后台审核轮询正常运行并触发一次即时检查（与原版 MainActivity.onResume 一致）
+        AuditPollingService.startIfEnabled(this)
+        CouiSettingsBridge.checkAuditNow(this)
+        FcmManager.ensureToken(this)
+        // 设置页里改深浅色 / 配色 / 字体后返回时需要重建。COUI 侧不在 BaseActivity 体系内，
+        // AppCompatDelegate 不会替它重建，必须自己比对。
+        val revision = AppearanceManager.revision(this)
+        val themeMode = AppearanceManager.themeMode(this)
+        if (revision != appliedRevision || themeMode != appliedThemeMode) {
+            appliedRevision = revision
+            appliedThemeMode = themeMode
+            recreate()
+        }
+    }
+
+    override fun onDestroy() {
+        repository.cancel()
+        wikiHolder.cancel()
+        downloadState.cancel()
+        uploadState.cancel()
+        super.onDestroy()
+    }
+
+    /** 切回原版：写回界面风格后回到原版主界面（清空整个 COUI 任务栈）。 */
+    private fun switchToClassic() {
+        AppearanceManager.setUiStyle(this, AppearanceManager.UI_STYLE_CLASSIC)
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        )
+        finish()
+    }
+}
+
+@Composable
+internal fun CouiMainShell(
+    holder: ContributionUiStateHolder,
+    wikiHolder: WikiQueryStateHolder,
+    downloadState: SoundCloudDownloadState,
+    uploadState: AlbumUploadState,
+    pendingIntent: Intent?,
+    onConsumeIntent: () -> Unit,
+    onPickCoverGallery: () -> Unit,
+    onPickCoverStorage: () -> Unit,
+    onPickAudio: () -> Unit,
+    onPickFolder: () -> Unit,
+    onReplaceAudio: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSwitchToClassic: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    var tabId by rememberSaveable { mutableStateOf(CouiTab.Contribute.id) }
+    val tab = CouiTab.entries.firstOrNull { it.id == tabId } ?: CouiTab.Contribute
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val showShellMessage: (String) -> Unit = remember(snackbarHostState, coroutineScope) {
+        { text ->
+            coroutineScope.launch {
+                val latest = snackbarHostState.newestSnackbarData()
+                if (latest != null && latest.visuals.message != text) {
+                    latest.dismiss()
+                }
+                snackbarHostState.showSnackbar(text)
+            }
+        }
+    }
+    // 实时监听 AuditInbox 未读审核消息：驱动顶栏铃铛红点角标与未读消息抽屉
+    var inboxVersion by remember { mutableIntStateOf(0) }
+    var showAuditInbox by remember { mutableStateOf(false) }
+    // 方向 3：跨 Tab 音频预览提升至主壳层，最小化后切换至百科/下载/上传页仍可悬浮听歌并一键展开
+    var shellAudioRequest by remember { mutableStateOf<AudioPreviewRequest?>(null) }
+    var shellAudioMinimized by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        val unregister = CouiSettingsBridge.addInboxListener { inboxVersion++ }
+        onDispose { unregister() }
+    }
+    val inboxEntries = remember(inboxVersion) { CouiSettingsBridge.inboxEntries(context) }
+    val unreadCount = inboxEntries.size
+    // 注：Feedback.attachHost 已下沉至 CouiPageScaffold 统一管理（主壳层 + 全部子页共享同一宿主栈）
+    // 已访问过的 Tab 保持组合树存活，避免每次切页冷重建整页导致 250–450ms 停顿
+    val visitedTabs = remember { mutableStateListOf(tab) }
+    LaunchedEffect(tab) {
+        if (tab !in visitedTabs) visitedTabs.add(tab)
+        if (tab == CouiTab.Upload) uploadState.consumeTransferStash()
+    }
+    // 消费来自系统审核通知、FCM 推送与「未通过原因」长按跳转的 Intent（幂等，只执行一次）
+    LaunchedEffect(pendingIntent) {
+        val incoming = pendingIntent ?: return@LaunchedEffect
+        onConsumeIntent()
+        val songQuery = incoming.getStringExtra(MainActivity.EXTRA_SONG_QUERY)?.trim().orEmpty()
+        if (songQuery.isNotEmpty()) {
+            incoming.removeExtra(MainActivity.EXTRA_SONG_QUERY)
+            if (CouiTab.Wiki !in visitedTabs) visitedTabs.add(CouiTab.Wiki)
+            tabId = CouiTab.Wiki.id
+            wikiHolder.query = songQuery
+            wikiHolder.submit(context, songQuery)
+            return@LaunchedEffect
+        }
+        val focusKey = incoming.getStringExtra(MainActivity.EXTRA_FOCUS_KEY)?.trim().orEmpty()
+        val focusAlbum = incoming.getStringExtra(MainActivity.EXTRA_FOCUS_ALBUM)?.trim().orEmpty()
+        if (focusKey.isNotEmpty()) {
+            val focusType = incoming.getIntExtra(MainActivity.EXTRA_FOCUS_TYPE, 0)
+            val focusSubmit = incoming.getLongExtra(MainActivity.EXTRA_FOCUS_SUBMIT, 0L)
+            incoming.removeExtra(MainActivity.EXTRA_FOCUS_KEY)
+            incoming.removeExtra(MainActivity.EXTRA_FOCUS_TYPE)
+            incoming.removeExtra(MainActivity.EXTRA_FOCUS_SUBMIT)
+            if (CouiTab.Contribute !in visitedTabs) visitedTabs.add(CouiTab.Contribute)
+            tabId = CouiTab.Contribute.id
+            holder.focusByKey(context, focusKey, focusAlbum, focusType, focusSubmit, showShellMessage)
+            return@LaunchedEffect
+        }
+        if (focusAlbum.isNotEmpty()) {
+            val focusTime = incoming.getLongExtra(MainActivity.EXTRA_FOCUS_TIME, 0L)
+            val focusCategory = incoming.getIntExtra(
+                MainActivity.EXTRA_FOCUS_CATEGORY,
+                CouiSettingsBridge.rejectCategoryOther,
+            )
+            incoming.removeExtra(MainActivity.EXTRA_FOCUS_ALBUM)
+            incoming.removeExtra(MainActivity.EXTRA_FOCUS_TIME)
+            incoming.removeExtra(MainActivity.EXTRA_FOCUS_CATEGORY)
+            if (CouiTab.Contribute !in visitedTabs) visitedTabs.add(CouiTab.Contribute)
+            tabId = CouiTab.Contribute.id
+            holder.focusByAlbum(context, focusAlbum, focusTime, focusCategory, showShellMessage)
+            return@LaunchedEffect
+        }
+        if (incoming.hasExtra(MainActivity.EXTRA_DESTINATION)) {
+            val dest = incoming.getIntExtra(MainActivity.EXTRA_DESTINATION, MainActivity.DEST_CONTRIBUTIONS)
+            incoming.removeExtra(MainActivity.EXTRA_DESTINATION)
+            val target = when (dest) {
+                MainActivity.DEST_WIKI -> CouiTab.Wiki
+                MainActivity.DEST_DOWNLOAD -> CouiTab.Download
+                MainActivity.DEST_ALBUM_UPLOAD -> CouiTab.Upload
+                else -> CouiTab.Contribute
+            }
+            if (target !in visitedTabs) visitedTabs.add(target)
+            tabId = target.id
+        }
+    }
+
+    // 列表滚动位置提升到外壳层：切换目的地再切回来时回到原位置，
+    // 而不是重新从顶部开始（saveable 同时覆盖 Activity 重建）。
+    val contributionListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val wikiListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val downloadListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val uploadListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val contribChrome = remember { ContributionChromeState() }
+    // 每个 Tab 拥有独立的顶栏折叠与光晕状态，彻底杜绝贡献页下滑后切到其他页顶栏卡死在小标题态
+    val contributeScrollBehavior = io.github.suqi8.coui.kmp.basic.COUIScrollBehavior()
+    val wikiScrollBehavior = io.github.suqi8.coui.kmp.basic.COUIScrollBehavior()
+    val downloadScrollBehavior = io.github.suqi8.coui.kmp.basic.COUIScrollBehavior()
+    val uploadScrollBehavior = io.github.suqi8.coui.kmp.basic.COUIScrollBehavior()
+    val activeScrollBehavior = when (tab) {
+        CouiTab.Contribute -> contributeScrollBehavior
+        CouiTab.Wiki -> wikiScrollBehavior
+        CouiTab.Download -> downloadScrollBehavior
+        CouiTab.Upload -> uploadScrollBehavior
+    }
+    val activeListState = when (tab) {
+        CouiTab.Contribute -> contributionListState
+        CouiTab.Wiki -> wikiListState
+        CouiTab.Download -> downloadListState
+        CouiTab.Upload -> uploadListState
+    }
+    var navBarHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val audioShellState = com.auramusic.wiki.classic.rememberCouiAudioShellState(
+        audioRequest = shellAudioRequest,
+        minimized = shellAudioMinimized,
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+    CouiPageScaffold(
+        title = stringResource(tab.labelRes),
+        wide = isWideWindow(),
+        snackbarHostState = snackbarHostState,
+        scrollBehavior = activeScrollBehavior,
+        listState = activeListState,
+        // 延迟到 Snackbar 活跃时才读取 statusRowCollapsed / navBarHeightPx，杜绝滚动期整页重组
+        snackbarBottomClearance = {
+            val pagerVisible = tab == CouiTab.Contribute &&
+                holder.items.isNotEmpty() &&
+                !holder.notLoggedIn &&
+                !contribChrome.statusRowCollapsed
+            with(density) { navBarHeightPx.toDp() } + (if (pagerVisible) 52.dp else 0.dp)
+        },
+        actions = {
+            // 严格对齐原版 MainActivity.onCreateOptionsMenu（order: settings=0, messages=4, submit=50）
+            // 从左到右顺序：设置 → 审核消息（带红点角标）→ [专辑上传页] 提交审核，图标与前景色完全统一；
+            // 全部位于 CouiPageTopBar 无垂直拖拽抢占的 overlay Row，原生内置 materialPanel 360° 全方向形变位移。
+            // 1）全局「设置」圆钮（对应原版 R.id.action_settings，order=0）
+            IconButton(
+                onClick = onOpenSettings,
+                material = true,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings),
+                    contentDescription = stringResource(R.string.settings_title),
+                    tint = COUITheme.colorScheme.labelPrimary,
+                )
+            }
+            // 2）全局「审核消息」未读收件箱圆钮 + COUI 原生数字红点角标（对应原版 R.id.action_messages，order=4）
+            IconButton(
+                onClick = { showAuditInbox = true },
+                material = true,
+                redDot = if (unreadCount > 0) unreadCount else null,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_notifications),
+                    contentDescription = stringResource(R.string.msg_title),
+                    tint = COUITheme.colorScheme.labelPrimary,
+                )
+            }
+            // 3）专辑上传页「提交审核」圆钮（对应原版 R.id.action_submit_album，order=50）
+            if (tab == CouiTab.Upload) {
+                IconButton(
+                    onClick = {
+                        val started = uploadState.submit()
+                        if (!started && uploadState.status.isNotBlank()) {
+                            showShellMessage(uploadState.status)
+                        }
+                    },
+                    enabled = !uploadState.submitting,
+                    material = true,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check_circle),
+                        contentDescription = stringResource(R.string.au_action_submit),
+                        tint = if (uploadState.submitting) {
+                            COUITheme.colorScheme.disable
+                        } else {
+                            COUITheme.colorScheme.labelPrimary
+                        },
+                    )
+                }
+            }
+        },
+        // 顶栏下方仅承载全局上传进度条，保持原版「通道/账号/搜索 → 筛选标签 → 贡献卡片」顺序
+        topBarBottomContent = {
+            if (uploadState.uploadActive) {
+                CouiSmoothLinearProgress(
+                    progress = uploadState.uploadPercent / 100f,
+                    height = 4.dp,
+                )
+            }
+        },
+        // 贡献页吸顶筛选栏位于 Scaffold 之外的最顶层（高于 TopAppBarGlow 绝不切头），
+        // 仅当列表内联 filter_header 滚至顶栏底边时无缝接管，采样页面 backdrop 施加清晰磨砂分界。
+        topOverlay = { topInsetPx ->
+            if (tab == CouiTab.Contribute && contribChrome.isFilterPinned) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, topInsetPx()) },
+                ) {
+                    ContributionFilterBar(
+                        selectedType = holder.type,
+                        selectedStatus = holder.status,
+                        showStatusRow = !contribChrome.statusRowCollapsed,
+                        pinned = true,
+                        typeListState = contribChrome.pinnedTypeListState,
+                        statusScrollState = contribChrome.pinnedStatusScrollState,
+                        onSelectType = {
+                            if (it == holder.type && contribChrome.statusRowCollapsed) {
+                                contribChrome.statusRowCollapsed = false
+                            } else {
+                                holder.selectType(context, it)
+                            }
+                        },
+                        onSelectStatus = { holder.selectStatus(context, it) },
+                        onExpandStatusRow = { contribChrome.statusRowCollapsed = false },
+                    )
+                }
+            }
+        },
+        // 保持 COUI 原生悬浮底栏 + 居中紧凑官方 FloatingToolbar 分页胶囊（内置原生 couiTouchMotion + 防穿透）；
+        // 页码抽屉提升至 CouiContributionPage 内渲染，避免在 floatingToolbar 槽位里发生坐标错位。
+        floatingToolbar = {
+            val bottomOffset = with(density) { (navBarHeightPx.toDp() - 4.dp).coerceAtLeast(0.dp) }
+            val pagerVisible = tab == CouiTab.Contribute &&
+                holder.items.isNotEmpty() &&
+                !holder.notLoggedIn &&
+                !contribChrome.statusRowCollapsed
+            CouiContributionPager(
+                holder = holder,
+                visible = pagerVisible,
+                onOpenPagePicker = { contribChrome.showPagePicker = true },
+                modifier = Modifier.padding(bottom = bottomOffset),
+            )
+        },
+        bottomBar = {
+            Box(
+                modifier = Modifier.onSizeChanged { size ->
+                    if (size.height != navBarHeightPx) {
+                        navBarHeightPx = size.height
+                    }
+                },
+            ) {
+                FloatingNavigationBar {
+                    CouiTab.entries.forEach { item ->
+                        FloatingNavigationBarItem(
+                            selected = item.id == tab.id,
+                            onClick = {
+                                if (item.id == tab.id) {
+                                    // 再次点击当前已选中的底栏标签：快速平滑回顶并恢复大标题与副标签栏
+                                    val targetList = when (item) {
+                                        CouiTab.Contribute -> contributionListState
+                                        CouiTab.Wiki -> wikiListState
+                                        CouiTab.Download -> downloadListState
+                                        CouiTab.Upload -> uploadListState
+                                    }
+                                    val targetBehavior = when (item) {
+                                        CouiTab.Contribute -> contributeScrollBehavior
+                                        CouiTab.Wiki -> wikiScrollBehavior
+                                        CouiTab.Download -> downloadScrollBehavior
+                                        CouiTab.Upload -> uploadScrollBehavior
+                                    }
+                                    if (item == CouiTab.Contribute) {
+                                        contribChrome.statusRowCollapsed = false
+                                    }
+                                    targetBehavior.state.heightOffset = 0f
+                                    targetBehavior.state.contentOffset = 0f
+                                    coroutineScope.launch { targetList.animateScrollToItem(0) }
+                                } else {
+                                    if (item !in visitedTabs) visitedTabs.add(item)
+                                    tabId = item.id
+                                }
+                            },
+                            icon = item.icon,
+                            label = stringResource(item.labelRes),
+                        )
+                    }
+                }
+            }
+        },
+        floatingOverlay = {
+            // COUI 原生「审核消息」未读收件箱抽屉（位于 layerBackdrop 之外，享有完整页面 backdrop 模糊）
+            CouiAuditInboxSheet(
+                show = showAuditInbox,
+                entries = inboxEntries,
+                onSelectEntry = { entry ->
+                    showAuditInbox = false
+                    CouiSettingsBridge.markInboxRead(context, entry.key)
+                    if (CouiTab.Contribute !in visitedTabs) visitedTabs.add(CouiTab.Contribute)
+                    tabId = CouiTab.Contribute.id
+                    if (!entry.key.startsWith("push:")) {
+                        holder.focusByKey(
+                            context = context,
+                            key = entry.key,
+                            name = entry.name,
+                            queryType = entry.type,
+                            submitTime = entry.time,
+                            onMessage = showShellMessage,
+                        )
+                    }
+                },
+                onMarkAllRead = {
+                    CouiSettingsBridge.markAllInboxRead(context)
+                    showAuditInbox = false
+                },
+                onDismiss = { showAuditInbox = false },
+            )
+            // 音频预览与评论抽屉留在 floatingOverlay 内，保留页面毛玻璃与弹窗层级。
+            com.auramusic.wiki.classic.CouiShellAudioSheetsHost(
+                shellState = audioShellState,
+                onMinimize = { shellAudioMinimized = true },
+                onDismissAudio = {
+                    shellAudioRequest = null
+                    shellAudioMinimized = false
+                },
+                onShowMessage = showShellMessage,
+            )
+        },
+    ) { scope ->
+        // 页面切换过渡与离场模糊（r35 严格参照原版 MotionManager.crossFade() 实现，彻底消除闪动跳变）：
+        // 1) 同步捕捉 tab 变更：首帧即同步置位 outgoingTab 与 progress=0f，杜绝 LaunchedEffect 延迟 1 帧导致的先闪新页再闪回旧页；
+        // 2) 离场页使用恒定 16dp 硬件 BlurEffect（API 31+），与原版 BLUR_RADIUS_DP=16f 完全一致，在单个 graphicsLayer 内动态读写，
+        //    不增删 Modifier 节点，杜绝每帧重建 RenderEffect 引发的重绘闪烁；
+        // 3) 时长 300ms * motionScale、位移 12dp * motionScale、M3 Emphasized 曲线，入场页 zIndex(1f) 叠于离场页之上；
+        // 4) 静止与列表滚动期间 renderEffect=null、alpha=1f、translationY=0f，零额外 GPU/CPU 负担。
+        val pageTransitionBlur = LocalCouiPageTransitionBlurEnabled.current
+        val motionScale = LocalCouiMotionScale.current
+        val motionsOn = motionScale > AppearanceManager.MOTION_OFF + 0.01f
+        var committedTab by remember { mutableStateOf(tab) }
+        var outgoingTab by remember { mutableStateOf<CouiTab?>(null) }
+        var transitionToken by remember { mutableIntStateOf(0) }
+        var transitionProgress by remember { mutableFloatStateOf(1f) }
+        if (tab != committedTab) {
+            val from = committedTab
+            committedTab = tab
+            if (motionsOn) {
+                outgoingTab = from
+                transitionProgress = 0f
+                transitionToken++
+            } else {
+                outgoingTab = null
+                transitionProgress = 1f
+            }
+        }
+        val emphasizedEasing = remember { CubicBezierEasing(0.2f, 0f, 0f, 1f) }
+        LaunchedEffect(transitionToken) {
+            if (transitionToken > 0 && outgoingTab != null) {
+                val durationMs = (300f * motionScale).toInt().coerceIn(140, 450)
+                animate(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = durationMs, easing = emphasizedEasing),
+                ) { value, _ ->
+                    transitionProgress = value
+                }
+                outgoingTab = null
+                transitionProgress = 1f
+            }
+        }
+        val travelPx = with(density) { (12f * motionScale).dp.toPx() }
+        val blurRadiusPx = with(density) { 16.dp.toPx() }
+        val outgoingBlurEffect = remember(blurRadiusPx) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)
+            } else {
+                null
+            }
+        }
+
+        Box(Modifier.fillMaxSize()) {
+            visitedTabs.forEach { visited ->
+                key(visited.id) {
+                    val active = visited == tab
+                    val isOutgoing = visited == outgoingTab && transitionProgress < 0.999f
+                    val shouldPlace = active || isOutgoing
+                    val shouldPlaceState = rememberUpdatedState(shouldPlace)
+                    val tabScrollBehavior = when (visited) {
+                        CouiTab.Contribute -> contributeScrollBehavior
+                        CouiTab.Wiki -> wikiScrollBehavior
+                        CouiTab.Download -> downloadScrollBehavior
+                        CouiTab.Upload -> uploadScrollBehavior
+                    }
+                    val currentTabScope = remember(scope.contentPadding, tabScrollBehavior, scope.backdrop) {
+                        CouiPageContentScope(scope.contentPadding, tabScrollBehavior, scope.backdrop)
+                    }
+                    // 非活跃页冻结 scope 引用，避免当前页滚动引起顶栏高度变化时波及后台保活页重组/重测
+                    val frozenScope = remember { mutableStateOf(currentTabScope) }
+                    if (active && frozenScope.value != currentTabScope) {
+                        frozenScope.value = currentTabScope
+                    }
+                    val activeState = rememberUpdatedState(active)
+                    val outgoingState = rememberUpdatedState(isOutgoing)
+                    val blurOnState = rememberUpdatedState(pageTransitionBlur)
+                    // 仅在切页过渡窗口（outgoingTab != null）挂载图形层；静止与列表滚动期零 graphicsLayer 开销（回稳至 r34 帧耗时）
+                    val isTransitioning = outgoingTab != null && (active || isOutgoing)
+                    val transitionModifier = if (isTransitioning) {
+                        Modifier
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer {
+                                val p = transitionProgress
+                                if (outgoingState.value) {
+                                    alpha = (1f - p).coerceIn(0f, 1f)
+                                    translationY = 0f
+                                    renderEffect = if (blurOnState.value) outgoingBlurEffect else null
+                                } else if (activeState.value) {
+                                    alpha = p.coerceIn(0f, 1f)
+                                    translationY = (1f - p) * travelPx
+                                    renderEffect = null
+                                }
+                            }
+                    } else {
+                        Modifier
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layout { measurable, constraints ->
+                                // 保留已测量的子项（Compose 在输入不变时直接复用缓存），防止 LazyColumn 回收重 subcompose；
+                                // 非活跃且非离场页跳过 place 放置：零绘制、零触摸、切回时 < 2ms 瞬时恢复。
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    if (shouldPlaceState.value) placeable.place(0, 0)
+                                }
+                            }
+                            .then(transitionModifier),
+                    ) {
+                        val pageScope = frozenScope.value
+                        when (visited) {
+                            CouiTab.Contribute -> CouiContributionPage(
+                                scope = pageScope,
+                                holder = holder,
+                                listState = contributionListState,
+                                snackbarHostState = snackbarHostState,
+                                chromeState = contribChrome,
+                                onOpenAudioPreview = { req ->
+                                    shellAudioRequest = req
+                                    shellAudioMinimized = false
+                                },
+                            )
+                            CouiTab.Wiki -> CouiWikiPage(pageScope, wikiHolder, wikiListState, snackbarHostState)
+                            CouiTab.Download -> CouiDownloadPage(
+                                scope = pageScope,
+                                state = downloadState,
+                                listState = downloadListState,
+                                snackbarHostState = snackbarHostState,
+                                onTransferToAlbum = {
+                                    uploadState.consumeTransferStash()
+                                    if (CouiTab.Upload !in visitedTabs) visitedTabs.add(CouiTab.Upload)
+                                    tabId = CouiTab.Upload.id
+                                },
+                            )
+                            CouiTab.Upload -> CouiUploadPage(
+                                scope = pageScope,
+                                state = uploadState,
+                                listState = uploadListState,
+                                snackbarHostState = snackbarHostState,
+                                onPickCoverGallery = onPickCoverGallery,
+                                onPickCoverStorage = onPickCoverStorage,
+                                onPickAudio = onPickAudio,
+                                onPickFolder = onPickFolder,
+                                onReplaceAudio = onReplaceAudio,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 将音频预览最小化悬浮球与形变层置于 Scaffold 之外的根 Box 顶层（zIndex 30f），
+    // 彻底避免被 Scaffold 内 topBar 文字、圆形按钮与 bottomBar 导航栏遮挡。
+    if (shellAudioRequest != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(30f),
+        ) {
+            com.auramusic.wiki.classic.CouiShellAudioFloatingOverlay(
+                shellState = audioShellState,
+                onExpand = { shellAudioMinimized = false },
+                onDismissAudio = {
+                    shellAudioRequest = null
+                    shellAudioMinimized = false
+                },
+                bottomClearancePx = navBarHeightPx.toFloat(),
+            )
+        }
+    }
+    }
+}
+
+/** 未迁移板块的明确占位：不是演示数据，也不冒充已经完成。 */
+@Composable
+private fun CouiUnmigratedPage(
+    scope: CouiPageContentScope,
+    tab: CouiTab,
+    onSwitchToClassic: () -> Unit,
+    activity: Activity?,
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        EmptyState(
+            title = stringResource(R.string.coui_unmigrated_title, stringResource(tab.labelRes)),
+            subtitle = stringResource(R.string.coui_unmigrated_desc),
+            actionText = stringResource(R.string.coui_switch_to_classic),
+            onActionClick = onSwitchToClassic,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    top = scope.contentPadding.calculateTopPadding() + 48.dp,
+                    start = 24.dp,
+                    end = 24.dp,
+                ),
+        )
+    }
+}

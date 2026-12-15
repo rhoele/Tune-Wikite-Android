@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  COUI 风格浅色设计令牌。
+
+  色彩规格：Material 3 Expressive / SPEC_2025（高彩度 TonalSpot）。
+  与旧 MD3（彩度 36）相比：
+    - 主色 / 容器色的彩度提升到 48 以上，保证在浅底上更"有颜色"；
+    - 引入 Fixed 系列角色（primaryFixed / FixedDim / onFixed…），
+      它们在深浅色下保持不变，是 M3E 新增的持久强调色；
+    - 引入 SurfaceDim / SurfaceBright / ContainerLowest，补齐表面明度阶。
+  画布略偏冷灰以衬托纯白卡片，描边用极淡白色内光（轮廓光）。
+-->
+<resources>
+    <!-- 表面与描边辅助色（统一冷中性色温） -->
+    <color name="coui_rim_light_stroke">#1A0A1E3D</color>
+    <color name="coui_divider">#120A1830</color>
+    <color name="coui_control_track">#E8ECF4</color>
+    <color name="coui_switch_off_track">#CFD5E0</color>
+    <color name="coui_toolbar_back_bg">#FFFFFF</color>
+    <!-- 顶栏圆底返回按钮：浅色下靠清晰微描边在冷灰或彩色画布上保持辨识度 -->
+    <color name="coui_back_border">#200A1E3D</color>
+    <color name="coui_back_shadow">#14000000</color>
+
+    <!-- COUI 原生预设配色（关闭「跟随 Material 配色」时覆盖全部语义色） -->
+    <color name="coui_preset_primary">#0A59F7</color>
+    <color name="coui_preset_on_primary">#FFFFFF</color>
+    <color name="coui_preset_primary_container">#D6E4FF</color>
+    <color name="coui_preset_on_primary_container">#002B75</color>
+    <color name="coui_preset_inverse_primary">#9EBEFF</color>
+
+    <color name="coui_preset_secondary">#4C5F80</color>
+    <color name="coui_preset_on_secondary">#FFFFFF</color>
+    <color name="coui_preset_secondary_container">#E2E9F8</color>
+    <color name="coui_preset_on_secondary_container">#16243B</color>
+
+    <color name="coui_preset_tertiary">#0C8C7B</color>
+    <color name="coui_preset_on_tertiary">#FFFFFF</color>
+    <color name="coui_preset_tertiary_container">#D0F4EE</color>
+    <color name="coui_preset_on_tertiary_container">#00201C</color>
+
+    <!-- SPEC_2025 新增：Fixed 角色（深浅色恒定，持久强调） -->
+    <color name="coui_preset_primary_fixed">#D7E3FF</color>
+    <color name="coui_preset_primary_fixed_dim">#A9C4FF</color>
+    <color name="coui_preset_on_primary_fixed">#001A41</color>
+    <color name="coui_preset_on_primary_fixed_variant">#004494</color>
+    <color name="coui_preset_secondary_fixed">#E4E9F5</color>
+    <color name="coui_preset_secondary_fixed_dim">#D5DDEE</color>
+    <color name="coui_preset_on_secondary_fixed">#131B2C</color>
+    <color name="coui_preset_on_secondary_fixed_variant">#3B4661</color>
+    <color name="coui_preset_tertiary_fixed">#C9F3ED</color>
+    <color name="coui_preset_tertiary_fixed_dim">#A6DDD6</color>
+    <color name="coui_preset_on_tertiary_fixed">#00201C</color>
+    <color name="coui_preset_on_tertiary_fixed_variant">#005049</color>
+
+    <color name="coui_preset_error">#D93025</color>
+    <color name="coui_preset_on_error">#FFFFFF</color>
+    <color name="coui_preset_error_container">#FDE4E2</color>
+    <color name="coui_preset_on_error_container">#5C0A05</color>
+
+    <color name="coui_preset_background">#F2F4F8</color>
+    <color name="coui_preset_on_background">#16181D</color>
+    <color name="coui_preset_surface">#F2F4F8</color>
+    <color name="coui_preset_on_surface">#16181D</color>
+    <color name="coui_preset_surface_variant">#E4E8F1</color>
+    <color name="coui_preset_on_surface_variant">#555B68</color>
+    <color name="coui_preset_surface_dim">#DFE4EE</color>
+    <color name="coui_preset_surface_bright">#FFFFFF</color>
+    <color name="coui_preset_surface_container_lowest">#FFFFFF</color>
+    <color name="coui_preset_surface_container_low">#EAEFF7</color>
+    <color name="coui_preset_surface_container">#F7F9FC</color>
+    <color name="coui_preset_surface_container_high">#FFFFFF</color>
+    <color name="coui_preset_surface_container_highest">#FFFFFF</color>
+    <color name="coui_preset_inverse_surface">#22252C</color>
+    <color name="coui_preset_inverse_on_surface">#F2F4F8</color>
+    <color name="coui_preset_outline">#A4ABB8</color>
+    <color name="coui_preset_outline_variant">#DCE1EB</color>
+</resources>

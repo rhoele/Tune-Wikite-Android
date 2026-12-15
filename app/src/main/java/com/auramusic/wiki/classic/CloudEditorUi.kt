@@ -53,6 +53,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -137,12 +138,25 @@ fun WikiComposeTheme(content: @Composable () -> Unit) {
     val night = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
+    val coui = AppearanceManager.isCoui(context)
+    val couiShapes = if (coui) Shapes(
+        extraSmall = RoundedCornerShape(8.dp),
+        small = RoundedCornerShape(12.dp),
+        medium = RoundedCornerShape(16.dp),
+        large = RoundedCornerShape(20.dp),
+        extraLarge = RoundedCornerShape(28.dp)
+    ) else MaterialTheme.shapes
+
     // 与 XML 页面共用「动态取色」开关：开启且系统支持时直接用壁纸取色，
-    // 否则回落到主题里定义好的 MD3 调色板
-    if (AppearanceManager.isDynamicPalette(context) && AppearanceManager.dynamicColorSupported()) {
+    // 否则回落到主题里定义好的 MD3 调色板。
+    // COUI 关闭「跟随 Material 配色」时不能走动态取色，否则预设色会被壁纸色覆盖。
+    val couiOwnPalette = coui && !AppearanceManager.couiFollowMaterial(context)
+    if (!couiOwnPalette && AppearanceManager.isDynamicPalette(context)
+        && AppearanceManager.dynamicColorSupported()) {
         MaterialTheme(
             colorScheme = if (night) dynamicDarkColorScheme(context)
             else dynamicLightColorScheme(context),
+            shapes = couiShapes,
             content = content
         )
         return
@@ -160,10 +174,14 @@ fun WikiComposeTheme(content: @Composable () -> Unit) {
         token(com.google.android.material.R.attr.colorPrimaryContainer, primary)
     val onPrimaryContainer =
         token(com.google.android.material.R.attr.colorOnPrimaryContainer, onPrimary)
+    val secondary = token(com.google.android.material.R.attr.colorSecondary, primary)
+    val onSecondary = token(com.google.android.material.R.attr.colorOnSecondary, onPrimary)
     val secondaryContainer =
         token(com.google.android.material.R.attr.colorSecondaryContainer, primaryContainer)
     val onSecondaryContainer =
         token(com.google.android.material.R.attr.colorOnSecondaryContainer, onPrimaryContainer)
+    val tertiary = token(com.google.android.material.R.attr.colorTertiary, secondary)
+    val onTertiary = token(com.google.android.material.R.attr.colorOnTertiary, onSecondary)
     val tertiaryContainer =
         token(com.google.android.material.R.attr.colorTertiaryContainer, secondaryContainer)
     val onTertiaryContainer =
@@ -174,7 +192,19 @@ fun WikiComposeTheme(content: @Composable () -> Unit) {
         token(com.google.android.material.R.attr.colorSurfaceVariant, Color(0xFFE7E0EC))
     val onSurfaceVariant =
         token(com.google.android.material.R.attr.colorOnSurfaceVariant, Color(0xFF49454F))
+    val surfaceContainerLowest =
+        token(com.google.android.material.R.attr.colorSurfaceContainerLowest, surface)
+    val surfaceContainerLow =
+        token(com.google.android.material.R.attr.colorSurfaceContainerLow, surface)
+    val surfaceContainer =
+        token(com.google.android.material.R.attr.colorSurfaceContainer, surface)
+    val surfaceContainerHigh =
+        token(com.google.android.material.R.attr.colorSurfaceContainerHigh, surfaceContainer)
+    val surfaceContainerHighest =
+        token(com.google.android.material.R.attr.colorSurfaceContainerHighest, surfaceContainerHigh)
     val outline = token(com.google.android.material.R.attr.colorOutline, onSurfaceVariant)
+    val outlineVariant =
+        token(com.google.android.material.R.attr.colorOutlineVariant, surfaceVariant)
     val error = token(androidx.appcompat.R.attr.colorError, Color(0xFFB3261E))
     val onError = token(com.google.android.material.R.attr.colorOnError, Color.White)
 
@@ -184,15 +214,25 @@ fun WikiComposeTheme(content: @Composable () -> Unit) {
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = onSecondary,
             secondaryContainer = secondaryContainer,
             onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = onTertiary,
             tertiaryContainer = tertiaryContainer,
             onTertiaryContainer = onTertiaryContainer,
             surface = surface,
             onSurface = onSurface,
             surfaceVariant = surfaceVariant,
             onSurfaceVariant = onSurfaceVariant,
+            surfaceContainerLowest = surfaceContainerLowest,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+            surfaceContainerHighest = surfaceContainerHighest,
             outline = outline,
+            outlineVariant = outlineVariant,
             error = error,
             onError = onError,
             background = surface,
@@ -204,15 +244,25 @@ fun WikiComposeTheme(content: @Composable () -> Unit) {
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = onSecondary,
             secondaryContainer = secondaryContainer,
             onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = onTertiary,
             tertiaryContainer = tertiaryContainer,
             onTertiaryContainer = onTertiaryContainer,
             surface = surface,
             onSurface = onSurface,
             surfaceVariant = surfaceVariant,
             onSurfaceVariant = onSurfaceVariant,
+            surfaceContainerLowest = surfaceContainerLowest,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+            surfaceContainerHighest = surfaceContainerHighest,
             outline = outline,
+            outlineVariant = outlineVariant,
             error = error,
             onError = onError,
             background = surface,
@@ -220,7 +270,11 @@ fun WikiComposeTheme(content: @Composable () -> Unit) {
         )
     }
 
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(
+        colorScheme = scheme,
+        shapes = couiShapes,
+        content = content
+    )
 }
 
 @Composable
@@ -235,10 +289,15 @@ fun CloudEditorScreen(
     onSelectTab: (Int) -> Unit,
     onToggleAutoLottery: (Boolean) -> Unit,
     onDismissLottery: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    listContentPadding: PaddingValues = PaddingValues(bottom = 28.dp),
+    listModifier: Modifier = Modifier,
 ) {
     if (!ui.loggedIn) {
-        LoginRequired(onLogin = onLogin, modifier = modifier)
+        LoginRequired(
+            onLogin = onLogin,
+            modifier = modifier.padding(top = listContentPadding.calculateTopPadding()),
+        )
         return
     }
 
@@ -256,9 +315,9 @@ fun CloudEditorScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(listModifier),
                 flingBehavior = fasterFlingBehavior(),
-                contentPadding = PaddingValues(bottom = 28.dp),
+                contentPadding = listContentPadding,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item(key = "dashboard") {
@@ -316,10 +375,12 @@ fun CloudEditorScreen(
                     flowSection(ui, skeleton, skeletonAlpha)
                 }
             }
-            // 刷新进度条叠在顶部，避免出现/消失时把整页内容顶下去
+            // 刷新进度条叠在顶栏底边下方，避免出现/消失时把整页内容顶下去或被 COUI 顶栏遮挡
             AnimatedVisibility(
                 visible = ui.refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = listContentPadding.calculateTopPadding()),
                 enter = fadeIn(tween(120)),
                 exit = fadeOut(tween(120))
             ) {

@@ -54,6 +54,18 @@ public class CoverLoaderTest {
         assertFalse(CoverLoader.isAllowed("https://ne.cdgz.top.evil.example/a.jpg"));
     }
 
+    /** P3-07：canLoad 统一 http→https 升级口径，同时保持对非白名单与非法协议的严格拒绝 */
+    @Test
+    public void canLoadUpgradesAllowedHttpAndRejectsOthers() {
+        assertTrue(CoverLoader.canLoad("http://p2.music.126.net/abc.jpg"));
+        assertTrue(CoverLoader.canLoad("HTTP://p1.music.126.net/abc.jpg"));
+        assertTrue(CoverLoader.canLoad("https://ne.cdgz.top/cover/abc.png"));
+        assertFalse(CoverLoader.canLoad("http://evil.example/a.jpg"));
+        assertFalse(CoverLoader.canLoad("ftp://p1.music.126.net/a.jpg"));
+        assertFalse(CoverLoader.canLoad(null));
+        assertFalse(CoverLoader.canLoad(""));
+    }
+
     /** 磁盘缓存键必须区分目标边长，避免小图挡住之后的高清请求 */
     @Test
     public void diskKeySeparatesTargetSize() {

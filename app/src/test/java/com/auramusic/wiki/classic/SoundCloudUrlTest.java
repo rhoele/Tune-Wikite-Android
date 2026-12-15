@@ -33,4 +33,13 @@ public class SoundCloudUrlTest {
         assertFalse(SoundCloudSetClient.looksLikeSet(
                 "https://soundcloud.com/user/track#sets/heartwood"));
     }
+
+    @Test
+    public void extractsShortAndFullLinksFromShareCopy() {
+        org.junit.Assert.assertEquals(
+                "https://on.soundcloud.com/AbCd123",
+                SoundCloudCoverClient.extractUrl("Listen to Track on #SoundCloud https://on.soundcloud.com/AbCd123"));
+        assertFalse(SoundCloudSetClient.isExplicitSet("https://on.soundcloud.com/AbCd123"));
+        assertTrue(SoundCloudSetClient.isExplicitSet("https://soundcloud.com/user/sets/ep-1"));
+    }
 }

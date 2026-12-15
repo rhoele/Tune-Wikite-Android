@@ -53,4 +53,37 @@ public class DownloadRulesTest {
         assertTrue("服务端未给类型时不预判", CronetHttp.isDownloadableType(null));
         assertTrue(CronetHttp.isDownloadableType(""));
     }
+
+    /** P3-03：LucidaBrowser.ensureOrigin 仅放行 lucida.to 主域与合法子域 */
+    @Test
+    public void validatesLucidaBrowserOriginHost() {
+        assertTrue(LucidaBrowser.isAllowedHost("lucida.to"));
+        assertTrue(LucidaBrowser.isAllowedHost("hund.lucida.to"));
+        assertTrue(LucidaBrowser.isAllowedHost("KATZE.LUCIDA.TO"));
+        assertFalse(LucidaBrowser.isAllowedHost(null));
+        assertFalse(LucidaBrowser.isAllowedHost(""));
+        assertFalse(LucidaBrowser.isAllowedHost("evil.example"));
+        assertFalse(LucidaBrowser.isAllowedHost("evillucida.to"));
+        assertFalse(LucidaBrowser.isAllowedHost("lucida.to.evil.example"));
+        assertFalse(LucidaBrowser.isAllowedHost("evil.example/@hund.lucida.to"));
+        assertFalse(LucidaBrowser.isAllowedHost("hund.lucida.to:443/path"));
+        assertFalse(LucidaBrowser.isAllowedHost(".lucida.to"));
+    }
+
+    /** P3-04：上传凭证失败响应摘要进 UI 前必须脱敏凭据字段 */
+    @Test
+    public void sanitizesSensitiveFieldsInNosBrief() {
+        String raw = "{\"code\":403,\"token\":\"SECRET_TOK_123\",\"nosToken\":\"ABC999\",\"objectKey\":\"obj/key\",\"msg\":\"denied\"}";
+        String out = NosUploader.sanitizeBrief(raw);
+        assertFalse(out.contains("SECRET_TOK_123"));
+        assertFalse(out.contains("ABC999"));
+        assertFalse(out.contains("obj/key"));
+        assertTrue(out.contains("\"token\":\"***\""));
+        assertTrue(out.contains("denied"));
+
+        String kv = "Set-Cookie: MUSIC_U=abcdef123456; Path=/";
+        String kvOut = NosUploader.sanitizeBrief(kv);
+        assertFalse(kvOut.contains("abcdef123456"));
+        assertTrue(kvOut.contains("MUSIC_U=***"));
+    }
 }

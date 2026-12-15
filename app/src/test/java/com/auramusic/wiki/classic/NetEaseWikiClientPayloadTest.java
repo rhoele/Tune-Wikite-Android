@@ -170,6 +170,21 @@ public class NetEaseWikiClientPayloadTest {
         assertEquals(1, NetEaseWikiClient.mergeAndDedupe(withNull).size());
     }
 
+    /** 多路归并单页切片必须严格截断至 pageSize，避免稀疏旧歌词/翻译拖尾 */
+    @Test
+    public void sliceWithinLimitCapsMergedPageSize() throws Exception {
+        List<Contribution> merged = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            int type = i < 20 ? NetEaseWikiClient.TYPE_SONG : NetEaseWikiClient.TYPE_LYRIC;
+            merged.add(item("{\"id\":" + i + ",\"bizId\":" + (1000 + i) + ",\"name\":\"Item " + i
+                    + "\",\"type\":" + type + ",\"createTime\":" + (10000L - i) + "}", type));
+        }
+        List<Contribution> page1 = NetEaseWikiClient.sliceWithinLimit(merged, 20);
+        assertEquals(20, page1.size());
+        assertEquals(NetEaseWikiClient.TYPE_SONG, page1.get(0).routeType());
+        assertEquals(NetEaseWikiClient.TYPE_SONG, page1.get(19).routeType());
+    }
+
     private static Contribution item(String json, int sourceType) throws Exception {
         Contribution c = Contribution.fromJson(new JSONObject(json));
         c.sourceType = sourceType;

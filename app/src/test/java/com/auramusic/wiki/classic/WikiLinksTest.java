@@ -33,11 +33,47 @@ public class WikiLinksTest {
                 WikiLinks.urlFor(NetEaseWikiClient.TYPE_ALBUM, 385281824L));
     }
 
-    /** 补充专辑条目 → 专辑页 */
+    /**
+     * 补充专辑在类型层面按专辑页拼链接（{@link WikiLinks#urlFor(int, long)} 只认类型）。
+     *
+     * <p>条目级调用请用 {@link WikiLinks#urlFor(Contribution)}：它会按审核状态分流，
+     * 见 {@link #supplementAlbumRoutesByStatus()}。
+     */
     @Test
     public void albumSupplementRoutesToAlbumPage() {
         assertEquals("https://music.163.com/album?id=12894129",
                 WikiLinks.urlFor(NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT, 12894129L));
+    }
+
+    /**
+     * 补充专辑按审核状态分流。
+     *
+     * <p>真机接口实测：待审核条目 {@code bizId} 是艺人 ID（99627332 → 廣嵜工業），
+     * 审核通过后换成新建的专辑 ID（407387322 → Frisky/Doggy Door (E-meow Remix)）。
+     */
+    @Test
+    public void supplementAlbumRoutesByStatus() {
+        assertEquals("https://music.163.com/album?id=407387322",
+                WikiLinks.urlFor(supplement(Contribution.STATUS_APPROVED, 407387322L)));
+        assertEquals("https://music.163.com/artist?id=99627332",
+                WikiLinks.urlFor(supplement(Contribution.STATUS_PENDING, 99627332L)));
+        assertEquals("https://music.163.com/artist?id=99627332",
+                WikiLinks.urlFor(supplement(Contribution.STATUS_AUDITING, 99627332L)));
+        assertEquals("https://music.163.com/artist?id=99627332",
+                WikiLinks.urlFor(supplement(Contribution.STATUS_REJECTED, 99627332L)));
+    }
+
+    /** 普通专辑不随状态变化，始终指向专辑页 */
+    @Test
+    public void albumRoutesToAlbumPageRegardlessOfStatus() {
+        Contribution album = new Contribution();
+        album.type = NetEaseWikiClient.TYPE_ALBUM;
+        album.targetId = "385281824";
+        album.status = Contribution.STATUS_PENDING;
+        assertEquals("https://music.163.com/album?id=385281824", WikiLinks.urlFor(album));
+
+        album.status = Contribution.STATUS_APPROVED;
+        assertEquals("https://music.163.com/album?id=385281824", WikiLinks.urlFor(album));
     }
 
     /** 歌曲 / 歌词 / 翻译歌词 → 单曲页（歌词与翻译依附于歌曲） */
@@ -117,5 +153,13 @@ public class WikiLinksTest {
 
     private static Contribution item(String json) throws Exception {
         return Contribution.fromJson(new JSONObject(json));
+    }
+
+    private static Contribution supplement(int status, long bizId) {
+        Contribution item = new Contribution();
+        item.type = NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT;
+        item.status = status;
+        item.targetId = String.valueOf(bizId);
+        return item;
     }
 }

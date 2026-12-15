@@ -33,6 +33,11 @@ public final class AppearanceManager {
     public static final int THEME_LIGHT = 1;
     public static final int THEME_DARK = 2;
 
+    /** 界面风格：Tune Wikite 原版（默认） */
+    public static final String UI_STYLE_CLASSIC = "classic";
+    /** 界面风格：COUI 风格（可选） */
+    public static final String UI_STYLE_COUI = "coui";
+
     public static final String PALETTE_DYNAMIC = "dynamic";
     public static final String PALETTE_RED = "red";
     public static final String PALETTE_BLUE = "blue";
@@ -80,6 +85,13 @@ public final class AppearanceManager {
     public static final int HAPTIC_STANDARD = 1;
     /** 振动强度：强 */
     public static final int HAPTIC_STRONG = 2;
+
+    /** COUI 17 实时材质模糊强度：轻（更通透） */
+    public static final int BLUR_STRENGTH_LIGHT = 0;
+    /** COUI 17 实时材质模糊强度：标准（ColorOS 17 原生） */
+    public static final int BLUR_STRENGTH_STANDARD = 1;
+    /** COUI 17 实时材质模糊强度：浓（更柔和磨砂） */
+    public static final int BLUR_STRENGTH_HEAVY = 2;
 
     /** 动效强度：关闭（不播放任何动画） */
     public static final float MOTION_OFF = 0f;
@@ -323,6 +335,62 @@ public final class AppearanceManager {
     }
 
     // ------------------------------------------------------------------
+    // 界面风格（原版 / COUI）
+    //
+    // 风格与深浅色、调色板、字体完全正交：这里只记录「用哪套视觉规范」，
+    // 具体表现由 CouiStyleHelper 在主题叠加层与窗口装饰层实现。
+    // ------------------------------------------------------------------
+
+    /** 当前界面风格；默认原版，任何异常值都回落到原版。 */
+    public static String uiStyle(Context context) {
+        String value = prefs(context).getString(WikiPrefs.KEY_UI_STYLE, UI_STYLE_CLASSIC);
+        return UI_STYLE_COUI.equals(value) ? UI_STYLE_COUI : UI_STYLE_CLASSIC;
+    }
+
+    public static boolean isCoui(Context context) {
+        return UI_STYLE_COUI.equals(uiStyle(context));
+    }
+
+    /** 切换界面风格；推进外观修订号，返回栈中的页面会在 onResume 时重建。 */
+    public static void setUiStyle(Context context, String style) {
+        String normalized = UI_STYLE_COUI.equals(style) ? UI_STYLE_COUI : UI_STYLE_CLASSIC;
+        prefs(context).edit()
+                .putString(WikiPrefs.KEY_UI_STYLE, normalized)
+                .putInt(KEY_REVISION, revision(context) + 1)
+                .commit();
+    }
+
+    public static int uiStyleLabelRes(String style) {
+        return UI_STYLE_COUI.equals(style)
+                ? R.string.appearance_ui_style_coui
+                : R.string.appearance_ui_style_classic;
+    }
+
+    /** COUI 是否跟随上方 Material 调色板（默认关闭：启用 COUI 即得到完整蓝灰观感）。 */
+    public static boolean couiFollowMaterial(Context context) {
+        return prefs(context).getBoolean(WikiPrefs.KEY_COUI_FOLLOW_MATERIAL, false);
+    }
+
+    public static void setCouiFollowMaterial(Context context, boolean follow) {
+        prefs(context).edit()
+                .putBoolean(WikiPrefs.KEY_COUI_FOLLOW_MATERIAL, follow)
+                .putInt(KEY_REVISION, revision(context) + 1)
+                .commit();
+    }
+
+    /** COUI 组件表面的轮廓光（描边 + 内光晕），默认开启。 */
+    public static boolean couiRimLightEnabled(Context context) {
+        return prefs(context).getBoolean(WikiPrefs.KEY_COUI_RIM_LIGHT, true);
+    }
+
+    public static void setCouiRimLightEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(WikiPrefs.KEY_COUI_RIM_LIGHT, enabled)
+                .putInt(KEY_REVISION, revision(context) + 1)
+                .commit();
+    }
+
+    // ------------------------------------------------------------------
     // 写（均同步提交，避免切换后立即读回旧值）
     // ------------------------------------------------------------------
 
@@ -405,6 +473,62 @@ public final class AppearanceManager {
         prefs(context).edit().putBoolean(WikiPrefs.KEY_BLUR, enabled).apply();
     }
 
+    /** COUI 17 实时材质模糊开关（顶栏/底栏/弹窗毛玻璃），与「页面切换模糊」彻底解耦，默认开启。 */
+    public static boolean couiMaterialBlurEnabled(Context context) {
+        return prefs(context).getBoolean(WikiPrefs.KEY_COUI_MATERIAL_BLUR, true);
+    }
+
+    public static void setCouiMaterialBlurEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(WikiPrefs.KEY_COUI_MATERIAL_BLUR, enabled).apply();
+    }
+
+    /** COUI 17 实时材质模糊强度档位（默认标准）。 */
+    public static int couiBlurStrength(Context context) {
+        int v = prefs(context).getInt(WikiPrefs.KEY_COUI_BLUR_STRENGTH, BLUR_STRENGTH_STANDARD);
+        return v < BLUR_STRENGTH_LIGHT || v > BLUR_STRENGTH_HEAVY ? BLUR_STRENGTH_STANDARD : v;
+    }
+
+    public static void setCouiBlurStrength(Context context, int strength) {
+        int safe = strength < BLUR_STRENGTH_LIGHT || strength > BLUR_STRENGTH_HEAVY
+                ? BLUR_STRENGTH_STANDARD : strength;
+        prefs(context).edit().putInt(WikiPrefs.KEY_COUI_BLUR_STRENGTH, safe).apply();
+    }
+
+    /** 把材质模糊档位折算为模糊半径缩放系数（纯函数，便于单测）。 */
+    public static float couiBlurStrengthScale(int strength) {
+        switch (strength) {
+            case BLUR_STRENGTH_LIGHT:
+                return 0.68f;
+            case BLUR_STRENGTH_HEAVY:
+                return 1.38f;
+            default:
+                return 1.0f;
+        }
+    }
+
+    public static int couiBlurStrengthLabelRes(int strength) {
+        switch (strength) {
+            case BLUR_STRENGTH_LIGHT:
+                return R.string.appearance_blur_strength_light;
+            case BLUR_STRENGTH_HEAVY:
+                return R.string.appearance_blur_strength_heavy;
+            default:
+                return R.string.appearance_blur_strength_standard;
+        }
+    }
+
+    /** 指定触感场景是否开启（总开关关闭时一律返回 false）。 */
+    public static boolean hapticSceneEnabled(Context context, String sceneKey) {
+        if (!hapticsEnabled(context)) {
+            return false;
+        }
+        return prefs(context).getBoolean(sceneKey, true);
+    }
+
+    public static void setHapticSceneEnabled(Context context, String sceneKey, boolean enabled) {
+        prefs(context).edit().putBoolean(sceneKey, enabled).apply();
+    }
+
     /**
      * 设置行的前导图标是否使用彩色底托（Expressive 风格，默认开启）。
      *
@@ -436,7 +560,10 @@ public final class AppearanceManager {
     }
 
     public static void setDensityScale(Context context, float scale) {
-        prefs(context).edit().putFloat(WikiPrefs.KEY_LIST_DENSITY, scale).apply();
+        prefs(context).edit()
+                .putFloat(WikiPrefs.KEY_LIST_DENSITY, scale)
+                .putInt(KEY_REVISION, revision(context) + 1)
+                .commit();
     }
 
     /** 设置项是否使用「每项一张独立圆角卡」的布局（默认关闭，保持整卡分组）。 */
@@ -447,6 +574,7 @@ public final class AppearanceManager {
     public static void setRowsAsCards(Context context, boolean asCards) {
         prefs(context).edit()
                 .putString(WikiPrefs.KEY_ROW_STYLE, asCards ? "separate" : "grouped")
+                .putInt(KEY_REVISION, revision(context) + 1)
                 .commit();
     }
 
@@ -579,6 +707,14 @@ public final class AppearanceManager {
             default:
                 return R.string.appearance_theme_system;
         }
+    }
+
+    /** 当前实际生效的配色方案展示名称：COUI 预设覆盖态返回「COUI 预设 · 晴空蓝」，否则返回调色板名。 */
+    public static int activePaletteLabelRes(Context context) {
+        if (isCoui(context) && !couiFollowMaterial(context)) {
+            return R.string.appearance_coui_preset_label;
+        }
+        return paletteLabelRes(paletteKey(palette(context), variant(context)));
     }
 
     public static int paletteLabelRes(String palette) {

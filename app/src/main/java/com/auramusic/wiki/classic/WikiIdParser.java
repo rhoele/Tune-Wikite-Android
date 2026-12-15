@@ -21,6 +21,10 @@ public final class WikiIdParser {
     private static final Pattern LINK_ID =
             Pattern.compile("(?:[?&#]id=|songId=)([1-9][0-9]{0,19})(?![0-9])");
 
+    /** 网易云短链（如 https://163cn.tv/bnbuncmN），需 302 展开后提取真实歌曲/专辑 ID */
+    private static final Pattern SHORT_LINK_PATTERN =
+            Pattern.compile("(?i)https?://163cn\\.tv/[A-Za-z0-9_-]+");
+
     /** 兜底：任意 6 位以上数字串（分享口令中常见纯 ID 片段） */
     private static final Pattern LOOSE_ID = Pattern.compile("(?<![0-9])([1-9][0-9]{5,19})(?![0-9])");
 
@@ -84,27 +88,85 @@ public final class WikiIdParser {
         return -1L;
     }
 
+    /** 提取文本中内嵌的 163cn.tv 短链；没有则返回 null。 */
+    public static String extractShortUrl(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        Matcher m = SHORT_LINK_PATTERN.matcher(raw);
+        return m.find() ? trimTrailingPunctuation(m.group()) : null;
+    }
+
+    /**
+     * 解析歌曲 ID（支持在工作线程展开 {@code 163cn.tv} 分享短链 302 重定向）。
+     * 先尝试纯本地 {@link #parse(String)}，失败且存在 163cn.tv 短链时最多跟随 3 跳重定向提取 ID。
+     */
+    public static long resolveSongId(String raw, Http.CancelToken token) {
+        long direct = parse(raw);
+        if (isValid(direct)) {
+            return direct;
+        }
+        String current = extractShortUrl(raw);
+        if (current == null) {
+            return -1L;
+        }
+        for (int hop = 0; hop < 3; hop++) {
+            if (token != null && token.isCancelled()) {
+                return -1L;
+            }
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(current).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36");
+                int code = conn.getResponseCode();
+                String location = conn.getHeaderField("Location");
+                if (location == null || location.trim().isEmpty()) {
+                    return -1L;
+                }
+                location = location.trim();
+                long resolved = parse(location);
+                if (isValid(resolved)) {
+                    return resolved;
+                }
+                if (code >= 300 && code < 400 && location.startsWith("http")) {
+                    current = location;
+                    continue;
+                }
+                return -1L;
+            } catch (Exception ignored) {
+                return -1L;
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }
+        return -1L;
+    }
+
     /** 是否为可直接使用的合法 ID */
     public static boolean isValid(long id) {
         return id > 0L;
     }
 
     /**
-     * 从艺人分享文本中解析艺人 ID。
+     * 仅从明确的网易云艺人链接 / 分享口令中解析艺人 ID（不含纯数字串）。
      *
-     * @param raw 用户粘贴的分享口令、艺人链接或纯数字 ID
-     * @return 艺人 ID；文本中没有可识别的艺人链接时返回 -1
+     * <p>用于区分「粘贴完整分享链接时可自动解析选中」与「用户逐个敲入纯数字 ID 时仅把匹配结果置顶供手动点选」，
+     * 避免每敲一个数字就被自动选中并清空输入框或关闭抽屉。
      */
-    public static long parseArtistId(String raw) {
+    public static long parseArtistLinkId(String raw) {
         if (raw == null) {
             return -1L;
         }
         String input = raw.trim();
         if (input.isEmpty()) {
             return -1L;
-        }
-        if (PURE_ARTIST_ID.matcher(input).matches()) {
-            return safeParse(input);
         }
         Matcher urls = URL_PATTERN.matcher(input);
         while (urls.find()) {
@@ -114,6 +176,32 @@ public final class WikiIdParser {
             }
         }
         return -1L;
+    }
+
+    /** 仅识别纯数字艺人 ID；非纯数字返回 -1。 */
+    public static long parsePureArtistId(String raw) {
+        if (raw == null) {
+            return -1L;
+        }
+        String input = raw.trim();
+        if (input.isEmpty() || !PURE_ARTIST_ID.matcher(input).matches()) {
+            return -1L;
+        }
+        return safeParse(input);
+    }
+
+    /**
+     * 从艺人分享文本中解析艺人 ID（兼容纯数字 ID 与艺人分享链接）。
+     *
+     * @param raw 用户粘贴的分享口令、艺人链接或纯数字 ID
+     * @return 艺人 ID；文本中没有可识别的艺人 ID 时返回 -1
+     */
+    public static long parseArtistId(String raw) {
+        long pure = parsePureArtistId(raw);
+        if (pure > 0L) {
+            return pure;
+        }
+        return parseArtistLinkId(raw);
     }
 
     /** 从单条 URL 中判定是否为网易云艺人链接，并取出 {@code id} 参数。 */

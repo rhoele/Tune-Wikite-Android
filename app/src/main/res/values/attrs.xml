@@ -34,4 +34,23 @@
             <enum name="switch_link" value="5" />
         </attr>
     </declare-styleable>
+
+    <!--
+      COUI 风格令牌：由主题叠加层 ThemeOverlay.ClassicWiki.Coui 提供，
+      组件读取这些属性而不是各自写死色值与圆角。
+    -->
+    <!-- 当前是否处于 COUI 风格（供自定义 View 判断） -->
+    <attr name="twCouiEnabled" format="boolean" />
+    <!-- 卡片统一圆角 -->
+    <attr name="twCardCornerRadius" format="dimension" />
+    <!-- 卡片轮廓光描边色 -->
+    <attr name="twCardRimStrokeColor" format="color" />
+    <!-- 卡片内分割线色 -->
+    <attr name="twCardDividerColor" format="color" />
+    <!-- 分段控件轨道底色 -->
+    <attr name="twControlTrackColor" format="color" />
+    <!-- 开关关闭态轨道色 -->
+    <attr name="twSwitchOffTrackColor" format="color" />
+    <!-- 顶栏圆底返回按钮背景 -->
+    <attr name="twToolbarBackBgColor" format="color" />
 </resources>

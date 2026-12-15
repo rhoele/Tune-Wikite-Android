@@ -24,7 +24,31 @@ import com.google.android.material.snackbar.Snackbar;
  * <p>Snackbar 挂在 {@code android.R.id.content} 上，因此与页面切换无关，
  * 即使当前页面正在淡入淡出也不会丢。
  */
-final class Feedback {
+public final class Feedback {
+
+    /** COUI 外壳与独立 Dialog 窗口挂载的反馈承接栈；栈顶优先，未挂载（原版界面）时继续走 M3 Snackbar。 */
+    public interface Host {
+        void show(@NonNull String text);
+        void dismiss();
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<Host> HOSTS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public static void attachHost(@NonNull Host value) {
+        HOSTS.remove(value);
+        HOSTS.add(value);
+    }
+
+    public static void detachHost(@NonNull Host value) {
+        HOSTS.remove(value);
+    }
+
+    @Nullable
+    private static Host activeHost() {
+        int size = HOSTS.size();
+        return size > 0 ? HOSTS.get(size - 1) : null;
+    }
 
     /**
      * 最近一次展示的提示。
@@ -40,6 +64,10 @@ final class Feedback {
 
     /** 收起当前提示（没有则忽略）。 */
     static void dismiss() {
+        Host activeHost = activeHost();
+        if (activeHost != null) {
+            activeHost.dismiss();
+        }
         Snackbar bar = current;
         current = null;
         if (bar != null) {
@@ -90,7 +118,20 @@ final class Feedback {
         bar.show();
     }
 
+    /** 带动作的长提示（动态文案 + 撤销 / 重试）。 */
+    static void action(@NonNull View anchor, CharSequence text,
+                       @StringRes int actionRes, @NonNull Runnable action) {
+        Snackbar bar = build(anchor, text, Snackbar.LENGTH_LONG);
+        bar.setAction(actionRes, v -> action.run());
+        bar.show();
+    }
+
     private static void show(View anchor, CharSequence text, int duration) {
+        Host activeHost = activeHost();
+        if (activeHost != null) {
+            activeHost.show(text != null ? text.toString() : "");
+            return;
+        }
         build(anchor, text, duration).show();
     }
 

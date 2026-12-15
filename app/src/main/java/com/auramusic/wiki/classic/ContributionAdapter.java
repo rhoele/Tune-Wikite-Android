@@ -3,12 +3,19 @@ package com.auramusic.wiki.classic;
 import android.content.res.ColorStateList;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import androidx.core.widget.ImageViewCompat;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.DiffUtil;
@@ -46,13 +53,38 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
         void onItemLongClick(Contribution item);
     }
 
+    /** 卡片手势命中后的回调：把手势与解析出的动作一起交给上层执行。 */
+    public interface OnCardGesture {
+        void onCardGesture(Contribution item, ContributionGesture gesture,
+                           ContributionAction action);
+    }
+
+    /** 手势 → 动作的解析器（由设置页偏好驱动，每次手势实时读取）。 */
+    public interface ActionResolver {
+        ContributionAction resolve(ContributionGesture gesture);
+    }
+
     private static final SimpleDateFormat TIME_FORMAT =
             new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
+
+    /**
+     * 触发比例：卡片必须拖到滑动限度（{@link R.dimen#swipe_action_width}）才算数。
+     * 留 2% 余量，避免浮点误差导致「明明拉满却不触发」。
+     */
+    private static final float TRIGGER_PROGRESS = 0.98f;
+    /** 松手后卡片回弹的时长 */
+    private static final long SETTLE_MS = 150L;
 
     private final OnItemClick clickListener;
 
     /** 长按回调，未设置时不响应长按 */
     private OnItemLongClick longClickListener;
+
+    /** 手势动作回调（默认行为由 {@link #actionResolver} 决定） */
+    private OnCardGesture gestureListener;
+
+    /** 手势 → 动作解析器；默认映射来自 {@link ContributionAction#defaultFor} */
+    private ActionResolver actionResolver = ContributionAction::defaultFor;
 
     /** 主线程消息队列，用于把刷新调度到当前布局/滚动周期之外 */
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -155,6 +187,14 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
         this.longClickListener = listener;
     }
 
+    public void setGestureListener(OnCardGesture listener) {
+        this.gestureListener = listener;
+    }
+
+    public void setActionResolver(ActionResolver resolver) {
+        this.actionResolver = resolver == null ? ContributionAction::defaultFor : resolver;
+    }
+
     private static final DiffUtil.ItemCallback<Contribution> DIFF =
             new DiffUtil.ItemCallback<Contribution>() {
                 @Override
@@ -180,12 +220,42 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
     public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         View v = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.item_contribution, parent, false);
+        // 列表项是运行时膨胀的，页面级遍历覆盖不到，这里单独施加 COUI 卡片几何
+        CouiStyleHelper.applyCardsIn(parent.getContext(), v);
         return new VH(v);
     }
 
     @Override
     public void onBindViewHolder(@NonNull VH holder, int position) {
         holder.bind(getItem(position), clickListener, this);
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull VH holder) {
+        super.onViewRecycled(holder);
+        // 回收时清掉长按 / 单击延时任务与滑动状态，避免旧卡片的回调打到新数据上
+        holder.cancelGestureTasks();
+        holder.resetSwipe();
+        if (openedHolder == holder) {
+            openedHolder = null;
+        }
+    }
+
+    /** 当前停在「显露操作区」状态的卡片；同一时刻最多一张。 */
+    private VH openedHolder;
+
+    void openExclusive(VH holder) {
+        VH previous = openedHolder;
+        openedHolder = holder;
+        if (previous != null && previous != holder) {
+            previous.closeSwipe(true);
+        }
+    }
+
+    void clearOpened(VH holder) {
+        if (openedHolder == holder) {
+            openedHolder = null;
+        }
     }
 
     static class VH extends RecyclerView.ViewHolder {
@@ -198,6 +268,38 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
         private final TextView tvStatus;
         private final TextView tvNew;
         private final TextView tvTime;
+        private final LinearLayout swipeAudio;
+        private final LinearLayout swipePlaylist;
+        private final ImageView swipeAudioIcon;
+        private final ImageView swipePlaylistIcon;
+        private final TextView swipeAudioLabel;
+        private final TextView swipePlaylistLabel;
+
+        /** 每张卡片独立的手势状态：RecyclerView 复用不会串卡 */
+        private final ContributionGestureState gestureState;
+        private final Handler gestureHandler = new Handler(Looper.getMainLooper());
+        private Runnable longPressTask;
+        private Runnable tapCommitTask;
+
+        /** 滑动限度（px）：卡片最多平移到这个距离，松手达到即触发 */
+        private final int panelWidth;
+        /** 允许的越界拖动距离（px），超出后阻尼 */
+        private final int overdrag;
+        /** 图标从卡片边缘「浮出」时朝外移动的距离（px） */
+        private final int iconDrift;
+        /** 是否正在水平拖动 */
+        private boolean dragging;
+        /** 拖动方向：-1 左滑（右侧音频），+1 右滑（左侧歌单），0 未锁定 */
+        private int dragDirection;
+        /**
+         * 手指按下时的屏幕横坐标（{@link MotionEvent#getRawX()}）。
+         *
+         * <p>拖动时卡片自己在平移，子视图收到的 {@code getX()} 会被父容器按
+         * {@code translationX} 反向换算；若拿局部坐标算位移，卡片位移越大下一帧算出的
+         * 位移越小，来回修正就会表现为「卡片在两个水平位置之间闪」。改用屏幕坐标后
+         * 位移严格跟手，不会自激。
+         */
+        private float downRawX;
 
         VH(@NonNull View itemView) {
             super(itemView);
@@ -209,6 +311,88 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
             tvStatus = itemView.findViewById(R.id.tv_status);
             tvNew = itemView.findViewById(R.id.tv_new);
             tvTime = itemView.findViewById(R.id.tv_time);
+            swipeAudio = itemView.findViewById(R.id.action_audio);
+            swipePlaylist = itemView.findViewById(R.id.action_playlist);
+            swipeAudioIcon = swipeAudio == null ? null
+                    : (ImageView) ((ViewGroup) swipeAudio).getChildAt(0);
+            swipePlaylistIcon = swipePlaylist == null ? null
+                    : (ImageView) ((ViewGroup) swipePlaylist).getChildAt(0);
+            swipeAudioLabel = itemView.findViewById(R.id.tv_action_audio);
+            swipePlaylistLabel = itemView.findViewById(R.id.tv_action_playlist);
+
+            ViewConfiguration configuration = ViewConfiguration.get(itemView.getContext());
+            gestureState = new ContributionGestureState(configuration.getScaledTouchSlop(),
+                    ViewConfiguration.getLongPressTimeout(),
+                    ViewConfiguration.getDoubleTapTimeout());
+            panelWidth = itemView.getResources().getDimensionPixelSize(R.dimen.swipe_action_width);
+            overdrag = Math.round(16f * itemView.getResources().getDisplayMetrics().density);
+            iconDrift = Math.round(10f * itemView.getResources().getDisplayMetrics().density);
+
+            tintSwipePanels();
+        }
+
+        /** 操作区配色：音频 = primaryContainer，歌单 = secondaryContainer，与卡片形成层次。 */
+        private void tintSwipePanels() {
+            tintPanel(swipeAudio, swipeAudioIcon, swipeAudioLabel, true, true);
+            tintPanel(swipePlaylist, swipePlaylistIcon, swipePlaylistLabel, false, true);
+        }
+
+        /**
+         * 给显露区上色。
+         *
+         * @param applicable 当前条目能否执行该动作；不可执行（例如艺人条目的音频预览）
+         *                   时降为中性容器色，避免让人以为“滑开就能播”
+         */
+        private void tintPanel(View panel, ImageView icon, TextView label,
+                               boolean audio, boolean applicable) {
+            if (panel == null) {
+                return;
+            }
+            int bgAttr;
+            int fgAttr;
+            if (!applicable) {
+                bgAttr = com.google.android.material.R.attr.colorSurfaceContainerHighest;
+                fgAttr = com.google.android.material.R.attr.colorOnSurfaceVariant;
+            } else if (audio) {
+                bgAttr = com.google.android.material.R.attr.colorPrimaryContainer;
+                fgAttr = com.google.android.material.R.attr.colorOnPrimaryContainer;
+            } else {
+                bgAttr = com.google.android.material.R.attr.colorSecondaryContainer;
+                fgAttr = com.google.android.material.R.attr.colorOnSecondaryContainer;
+            }
+            panel.setBackgroundTintList(ColorStateList.valueOf(
+                    MaterialColors.getColor(panel, bgAttr)));
+            if (icon != null) {
+                ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(
+                        MaterialColors.getColor(icon, fgAttr)));
+            }
+            if (label != null) {
+                label.setTextColor(MaterialColors.getColor(label, fgAttr));
+            }
+        }
+
+        /**
+         * 按当前手势绑定的动作，刷新显露区里的图标与文字。
+         *
+         * <p>左右滑各绑哪个动作由设置页决定，随时可能变化，因此内容不能写死在布局里：
+         * 每次开始拖动都按最新绑定刷新一次，改完设置立刻生效。
+         * 当前条目执行不了该动作时（例如艺人条目的音频预览），色块降为中性色。
+         */
+        private void bindSwipePanel(boolean audio, ContributionAction action, Contribution item) {
+            View panel = audio ? swipeAudio : swipePlaylist;
+            ImageView icon = audio ? swipeAudioIcon : swipePlaylistIcon;
+            TextView label = audio ? swipeAudioLabel : swipePlaylistLabel;
+            if (icon != null) {
+                icon.setImageResource(ContributionSettingsActivity.actionIconRes(action));
+            }
+            if (label != null) {
+                label.setText(ContributionSettingsActivity.actionShortLabelRes(action));
+            }
+            if (panel != null && label != null) {
+                panel.setContentDescription(label.getText());
+            }
+            tintPanel(panel, icon, label, audio,
+                    ContributionActions.isApplicable(itemView.getContext(), item, action));
         }
 
         void bind(final Contribution item, final OnItemClick listener,
@@ -234,24 +418,461 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
 
                 bindCover(item, adapter);
 
-                itemView.setOnClickListener(v -> {
-                    HapticsManager.tap(v);
-                    if (listener != null) {
-                        listener.onItemClick(item);
-                    }
-                });
-
-                itemView.setOnLongClickListener(v -> {
-                    if (adapter == null || adapter.longClickListener == null) {
-                        return false;
-                    }
-                    HapticsManager.longPress(v);
-                    adapter.longClickListener.onItemLongClick(item);
-                    return true;
-                });
+                bindGestures(item, adapter);
             } catch (Exception e) {
                 android.util.Log.e(TAG, "条目渲染失败，已降级为默认样式", e);
             }
+        }
+
+        /** 当前绑定的适配器（用于独占打开状态的登记） */
+        private ContributionAdapter adapterRef;
+
+        /**
+         * 本次触摸开始时锁定的条目。
+         *
+         * <p>后台轮询会触发列表刷新并重新绑定 ViewHolder；如果这时手指还按着，
+         * 新绑定的 item 可能已经换成另一条贡献，松手后动作就会落到错误的条目上。
+         * 因此按下时记下条目，整个手势过程都用它分发。
+         */
+        private Contribution activeItem;
+
+        /** 手势接入：单击 / 双击 / 长按交给状态机，左右滑动进入「显露操作区」。 */
+        private void bindGestures(final Contribution item, final ContributionAdapter adapter) {
+            // 手势进行中（按下 / 拖动）不要清状态：否则长按永远不触发、待提交的单击也会丢
+            boolean gestureActive = dragging || activeItem != null;
+            if (!gestureActive) {
+                cancelGestureTasks();
+                gestureState.reset();
+                resetSwipe();
+            }
+            adapterRef = adapter;
+            // 触摸监听必须挂在卡片本体上：FrameLayout 的点击事件会先交给可点击的子卡片，
+            // 挂在根布局上收不到 DOWN，双击 / 滑动都无法成立。
+            View touchTarget = card != null ? card : itemView;
+            touchTarget.setOnTouchListener((v, event) -> onCardTouch(v, event, item, adapter));
+            configureSwipePanel(swipeAudio, swipeAudioIcon, swipeAudioLabel,
+                    adapter, item, ContributionGesture.SWIPE_LEFT, true);
+            configureSwipePanel(swipePlaylist, swipePlaylistIcon, swipePlaylistLabel,
+                    adapter, item, ContributionGesture.SWIPE_RIGHT, false);
+            // 松手即执行：色块只做视觉反馈，不再接受点击（避免“露出来等点击”的旧交互）
+            if (swipeAudio != null) {
+                swipeAudio.setClickable(false);
+            }
+            if (swipePlaylist != null) {
+                swipePlaylist.setClickable(false);
+            }
+        }
+
+        /** 把用户为该方向配置的动作映射到显露区（图标 + 文案）；不适用时保持低调。 */
+        private void configureSwipePanel(View panel, ImageView icon, TextView label,
+                                         ContributionAdapter adapter, Contribution item,
+                                         ContributionGesture gesture, boolean audio) {
+            if (panel == null || adapter == null) {
+                return;
+            }
+            ContributionAction action = adapter.actionResolver.resolve(gesture);
+            if (label != null) {
+                label.setText(ContributionSettingsActivity.actionLabel(panel.getContext(), action));
+            }
+            if (icon != null) {
+                icon.setImageResource(ContributionSettingsActivity.actionIconRes(action));
+            }
+            boolean applicable = action != null && action != ContributionAction.NONE
+                    && ContributionActions.isApplicable(panel.getContext(), item, action);
+            // 不适用（例如艺人条目配置了音频预览）时仍允许滑开，但色块降为中性色，
+            // 点击后由分发层给出「该类型没有可播放目标」的说明
+            panel.setEnabled(true);
+            tintPanel(panel, icon, label, audio, applicable);
+        }
+
+        /** 手势分发用按下时锁定的条目，避免刷新重绑后把动作落到别的贡献上。 */
+        private Contribution gestureTarget(Contribution fallback) {
+            return activeItem != null ? activeItem : fallback;
+        }
+
+        private boolean onCardTouch(View v, MotionEvent event, Contribution item,
+                                    ContributionAdapter adapter) {
+            if (adapter == null) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    // 上一次的松手动画可能还在跑，先停住，避免从中间位置继续漂移
+                    if (card != null) {
+                        card.animate().cancel();
+                        card.setTranslationX(0f);
+                        resetPanelContent();
+                    }
+                    // 双击窗口已结束但延时任务尚未执行的单击：先补发，避免丢点击
+                    if (gestureState.awaitingTapCommit()
+                            && gestureState.commitPendingTap(SystemClock.uptimeMillis())
+                            == ContributionGestureState.Event.TAP) {
+                        dispatch(gestureTarget(item), adapter, ContributionGesture.TAP);
+                    }
+                    cancelGestureTasks();
+                    // 卡片内部的链接 / 按钮优先；卡片本身不参与该判断（否则手势永远拿不到事件）
+                    if (card != null && hitsInteractiveChild(card,
+                            event.getX(), event.getY())) {
+                        return false;
+                    }
+                    // 注意：这里不能 reset，否则会清掉「等待双击」的状态，双击永远无法成立
+                    activeItem = item;
+                    ContributionGestureState.Event down = gestureState.onDown(
+                            event.getX(), event.getY(), event.getEventTime());
+                    downRawX = event.getRawX();
+                    dragging = false;
+                    dragDirection = 0;
+                    if (down == ContributionGestureState.Event.DOUBLE_TAP) {
+                        dispatch(gestureTarget(item), adapter, ContributionGesture.DOUBLE_TAP);
+                        return true;
+                    }
+                    // 按下就先挡住外层横向容器（分类标签条等），否则它会先把横向拖动抢走，
+                    // 表现为卡片在两个水平位置来回闪。纵向滚动在判定后立刻交还。
+                    allowParentIntercept(v, false);
+                    scheduleLongPress(item, adapter);
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (dragging) {
+                        applySwipeDrag(event.getRawX());
+                        return true;
+                    }
+                    ContributionGestureState.Event move = gestureState.onMove(
+                            event.getX(), event.getY(), event.getEventTime());
+                    if (move == ContributionGestureState.Event.SWIPE_LEFT
+                            || move == ContributionGestureState.Event.SWIPE_RIGHT) {
+                        cancelGestureTasks();
+                        ContributionGesture gesture =
+                                move == ContributionGestureState.Event.SWIPE_LEFT
+                                        ? ContributionGesture.SWIPE_LEFT
+                                        : ContributionGesture.SWIPE_RIGHT;
+                        ContributionAction action = adapter.actionResolver.resolve(gesture);
+                        if (action == null || action == ContributionAction.NONE) {
+                            // 该方向配置为无操作：不显露，也不再触发点击
+                            gestureState.reset();
+                            return true;
+                        }
+                        dragging = true;
+                        dragDirection = move == ContributionGestureState.Event.SWIPE_LEFT
+                                ? -1 : 1;
+                        allowParentIntercept(v, false);
+                        if (adapterRef != null) {
+                            adapterRef.openExclusive(this);
+                        }
+                        // 显露区的内容跟着设置里的绑定走：每次拖动都按最新绑定刷新
+                        bindSwipePanel(dragDirection < 0, action, item);
+                        applySwipeDrag(event.getRawX());
+                    } else if (move == ContributionGestureState.Event.VERTICAL_SCROLL) {
+                        // 纵向位移交还给列表：否则卡片会吞掉滚动
+                        cancelGestureTasks();
+                        allowParentIntercept(v, true);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP: {
+                    cancelGestureTasks();
+                    allowParentIntercept(v, true);
+                    if (dragging) {
+                        settleSwipe(gestureTarget(item), adapter);
+                        dragging = false;
+                        activeItem = null;
+                        return true;
+                    }
+                    if (gestureState.onUp(event.getX(), event.getY(), event.getEventTime())
+                            == ContributionGestureState.Event.TAP_PENDING) {
+                        scheduleTapCommit(gestureTarget(item), adapter);
+                    }
+                    activeItem = null;
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL: {
+                    cancelGestureTasks();
+                    allowParentIntercept(v, true);
+                    if (dragging) {
+                        resetSwipe();
+                        dragging = false;
+                        activeItem = null;
+                        return true;
+                    }
+                    gestureState.onCancel();
+                    activeItem = null;
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 滑动显露操作区
+        // ------------------------------------------------------------------
+
+        /**
+         * 手指拖动：只平移卡片，并让显露出一侧的色块内容随进度淡入 / 放大。
+         *
+         * <p>两侧色块常驻在卡片下面（被卡片完全盖住），拖动时不需要改 visibility；
+         * 只调整叶子视图的 alpha / scale / translation，代价极低，也不会拖影。
+         */
+        private void applySwipeDrag(float rawX) {
+            if (card == null) {
+                return;
+            }
+            float raw = rawX - downRawX;
+            float max = panelWidth;
+            float translation;
+            if (dragDirection < 0) {
+                translation = Math.max(-(max + overdrag), Math.min(0f, raw));
+            } else {
+                translation = Math.min(max + overdrag, Math.max(0f, raw));
+            }
+            // 超过滑动限度后阻力递增：越往外拖，同样的手指位移换来的卡片位移越小
+            float abs = Math.abs(translation);
+            if (abs > max) {
+                float extra = abs - max;
+                translation = Math.signum(translation)
+                        * (max + max * 0.25f * (float) Math.log1p(extra / max));
+            }
+            card.setTranslationX(translation);
+            float finalAbs = Math.abs(translation);
+            float progress = Math.min(1f, finalAbs / panelWidth);
+            // 越过滑动限度后显露区会变得更宽，内容要多外移半个超出量才仍落在可见区中央
+            float overDrag = Math.max(0f, finalAbs - max) / 2f;
+            boolean audio = dragDirection < 0;
+            setPanelContent(audio ? swipeAudioIcon : swipePlaylistIcon,
+                    audio ? swipeAudioLabel : swipePlaylistLabel, progress, audio, overDrag);
+        }
+
+        /**
+         * 把显现进度（0~1）映射为图标 / 文字的透明度、缩放与外移量。
+         *
+         * <p>从完全透明、缩小状态开始，随拖动逐步放大到实心，最终停在色块靠外的一端。
+         */
+        private void setPanelContent(ImageView icon, TextView label,
+                                     float eased, boolean audio, float overDrag) {
+            float alpha = eased;
+            float drift = (1f - eased) * iconDrift * (audio ? 1f : -1f);
+            // 可见区随越界拖动变宽，内容跟着它的中心外移，避免看起来偏向卡片一侧
+            drift += audio ? -overDrag : overDrag;
+            // 图标与文字用同一段位移，拖动过程中两者中心始终对齐
+            applyContent(icon, alpha, 0.45f + 0.55f * eased, drift);
+            applyContent(label, alpha, 0.8f + 0.2f * eased, drift);
+        }
+
+        private void applyContent(View view, float alpha, float scale, float translationX) {
+            if (view == null) {
+                return;
+            }
+            view.setAlpha(alpha);
+            view.setScaleX(scale);
+            view.setScaleY(scale);
+            view.setTranslationX(translationX);
+        }
+
+        /** 松手不触发：色块内容先淡出，再随卡片一起回位。 */
+        private void fadeOutPanelContent(boolean audio, long duration) {
+            fadeOutContent(audio ? swipeAudioIcon : swipePlaylistIcon, duration);
+            fadeOutContent(audio ? swipeAudioLabel : swipePlaylistLabel, duration);
+        }
+
+        private void fadeOutContent(View view, long duration) {
+            if (view == null) {
+                return;
+            }
+            view.animate().cancel();
+            view.animate()
+                    .alpha(0f)
+                    .scaleX(0.85f)
+                    .scaleY(0.85f)
+                    .setDuration(duration)
+                    .setInterpolator(MotionManager.standard(itemView.getContext()))
+                    .start();
+        }
+
+        private void resetPanelContent() {
+            resetContent(swipeAudioIcon);
+            resetContent(swipeAudioLabel);
+            resetContent(swipePlaylistIcon);
+            resetContent(swipePlaylistLabel);
+        }
+
+        private void resetContent(View view) {
+            if (view == null) {
+                return;
+            }
+            view.animate().cancel();
+            view.setAlpha(1f);
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+            view.setTranslationX(0f);
+        }
+
+        /**
+         * 松手结算：只有拖到滑动限度才触发动作。
+         *
+         * <p>无论是否触发，都先播卡片回弹复位动画；触发时等复位动画结束再执行动作，
+         * 避免抽屉 / 提示与回弹动画同帧出现。色块内容在回弹时同步淡出。
+         */
+        private void settleSwipe(final Contribution item, final ContributionAdapter adapter) {
+            if (card == null) {
+                return;
+            }
+            float progress = Math.abs(card.getTranslationX()) / panelWidth;
+            boolean audio = dragDirection < 0;
+            long duration = MotionManager.controlDuration(itemView.getContext());
+            fadeOutPanelContent(audio, Math.min(duration, SETTLE_MS));
+            if (progress >= TRIGGER_PROGRESS) {
+                HapticsManager.swipe(itemView);
+                final ContributionGesture gesture = audio
+                        ? ContributionGesture.SWIPE_LEFT : ContributionGesture.SWIPE_RIGHT;
+                animateCardTo(0f, SETTLE_MS, () -> {
+                    resetPanelContent();
+                    dispatch(item, adapter, gesture);
+                });
+                return;
+            }
+            animateCardTo(0f, duration, this::resetPanelContent);
+        }
+
+        void closeSwipe(boolean animate) {
+            if (card == null) {
+                return;
+            }
+            if (animate) {
+                animateCardTo(0f, MotionManager.controlDuration(itemView.getContext()),
+                        this::resetPanelContent);
+            } else {
+                card.animate().cancel();
+                card.setTranslationX(0f);
+                resetPanelContent();
+            }
+        }
+
+        /** 复用到新数据时无条件复位，避免上一张卡片的位移串到下一条。 */
+        void resetSwipe() {
+            dragging = false;
+            dragDirection = 0;
+            if (card == null) {
+                return;
+            }
+            card.animate().cancel();
+            card.setTranslationX(0f);
+            resetPanelContent();
+        }
+
+        private void animateCardTo(float translation, long duration, Runnable endAction) {
+            if (card == null) {
+                if (endAction != null) {
+                    endAction.run();
+                }
+                return;
+            }
+            card.animate()
+                    .translationX(translation)
+                    .setDuration(duration)
+                    .setInterpolator(MotionManager.standard(itemView.getContext()))
+                    .withEndAction(endAction)
+                    .start();
+        }
+
+        private void scheduleLongPress(final Contribution item, final ContributionAdapter adapter) {
+            longPressTask = () -> {
+                if (gestureState.checkLongPress(SystemClock.uptimeMillis())
+                        == ContributionGestureState.Event.LONG_PRESS) {
+                    dispatch(item, adapter, ContributionGesture.LONG_PRESS);
+                }
+            };
+            // 多等一帧，确保状态机内部的「已按住时长」确实越过阈值
+            gestureHandler.postDelayed(longPressTask,
+                    ViewConfiguration.getLongPressTimeout() + 16L);
+        }
+
+        private void scheduleTapCommit(final Contribution item, final ContributionAdapter adapter) {
+            tapCommitTask = () -> {
+                if (gestureState.commitPendingTap(SystemClock.uptimeMillis())
+                        == ContributionGestureState.Event.TAP) {
+                    dispatch(item, adapter, ContributionGesture.TAP);
+                }
+            };
+            gestureHandler.postDelayed(tapCommitTask,
+                    ViewConfiguration.getDoubleTapTimeout() + 16L);
+        }
+
+        private void dispatch(Contribution item, ContributionAdapter adapter,
+                              ContributionGesture gesture) {
+            switch (gesture) {
+                case LONG_PRESS:
+                    HapticsManager.longPress(itemView);
+                    break;
+                case SWIPE_LEFT:
+                case SWIPE_RIGHT:
+                    HapticsManager.swipe(itemView);
+                    break;
+                default:
+                    HapticsManager.tap(itemView);
+                    break;
+            }
+            if (adapter.gestureListener != null) {
+                ContributionAction action = adapter.actionResolver.resolve(gesture);
+                if (action == null || action == ContributionAction.NONE) {
+                    return;
+                }
+                adapter.gestureListener.onCardGesture(item, gesture, action);
+                return;
+            }
+            // 未接入动作回调时保持旧行为（单击跳转 / 长按复制），便于局部降级
+            if (gesture == ContributionGesture.TAP && adapter.clickListener != null) {
+                adapter.clickListener.onItemClick(item);
+            } else if (gesture == ContributionGesture.LONG_PRESS
+                    && adapter.longClickListener != null) {
+                adapter.longClickListener.onItemLongClick(item);
+            }
+        }
+
+        void cancelGestureTasks() {
+            if (longPressTask != null) {
+                gestureHandler.removeCallbacks(longPressTask);
+                longPressTask = null;
+            }
+            if (tapCommitTask != null) {
+                gestureHandler.removeCallbacks(tapCommitTask);
+                tapCommitTask = null;
+            }
+        }
+
+        private void allowParentIntercept(View v, boolean allow) {
+            ViewParent parent = v.getParent();
+            if (parent != null) {
+                parent.requestDisallowInterceptTouchEvent(!allow);
+            }
+        }
+
+        /**
+         * 触摸点是否落在可点击子控件上。
+         *
+         * <p>从卡片向外层逐级换算坐标，命中可点击 / 可长按的子控件时返回 true，
+         * 由子控件处理事件，卡片手势不参与，避免吞掉「更多」按钮等内部控件的点击。
+         */
+        private static boolean hitsInteractiveChild(ViewGroup parent, float x, float y) {
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                float localX = x - child.getLeft() + child.getScrollX();
+                float localY = y - child.getTop() + child.getScrollY();
+                if (localX < 0 || localY < 0
+                        || localX > child.getWidth() || localY > child.getHeight()) {
+                    continue;
+                }
+                if (child.isClickable() || child.isLongClickable()) {
+                    return true;
+                }
+                if (child instanceof ViewGroup
+                        && hitsInteractiveChild((ViewGroup) child, localX, localY)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /**
@@ -275,7 +896,7 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
             if (item.coverUrl == null || !item.coverUrl.equals(ivCover.getTag())) {
                 ivCover.setImageResource(R.drawable.ic_album_muted);
             }
-            if (item.coverUrl != null && CoverLoader.isAllowed(item.coverUrl)) {
+            if (item.coverUrl != null && CoverLoader.canLoad(item.coverUrl)) {
                 CoverLoader.get().load(ivCover, item.coverUrl, size);
             } else {
                 ivCover.setTag(null);

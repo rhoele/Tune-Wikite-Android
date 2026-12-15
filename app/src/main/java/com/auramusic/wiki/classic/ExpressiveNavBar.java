@@ -2,6 +2,7 @@ package com.auramusic.wiki.classic;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.util.AttributeSet;
@@ -11,6 +12,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -33,20 +35,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * M3 Expressive 底部导航栏。
+ * M3 Expressive / COUI 底部导航栏。
  *
- * <p>相比 {@code BottomNavigationView}，这里用自绘的「选中底板」取代固定尺寸的 active
- * indicator，从而支持三项 Expressive 行为：
  * <ul>
- *   <li><b>底板包裹图标 + 文字</b>：底板高度跟随整条底栏，而不是只罩住 24dp 图标；</li>
- *   <li><b>下拉拖动</b>：横向拖动时底板实时跟随手指移动，越过相邻标签即切换预览，
- *       松手后吸附到最近的标签（Expressive 的「可拖动指示器」）；</li>
- *   <li><b>描边 / 填充双态图标</b>：选中项用 Filled 字形，未选中用 Outlined 字形，
- *       两层图标做交叉淡入淡出，颜色在 onSecondaryContainer / onSurfaceVariant 间切换。</li>
+ *   <li><b>原版（Expressive）</b>：保留完整选中胶囊底板、横向拖拽吸附与双态描边/填充图标；</li>
+ *   <li><b>COUI 风格</b>：彻底隐藏选中项背景椭圆，静态保持纯净高对比实心图标（无全局静态光晕）；
+ *       手指按压或向任意方向拖动时，在手指当前位置亮起并实时跟随的动态高光，配合 2D 流体形变、
+ *       橡胶微位移与物理弹簧果冻回弹，松手高光淡出归零。</li>
  * </ul>
- *
- * <p>无障碍：每个标签是一个可点击的 Tab 节点，暴露 {@code android.widget.Tab} 语义与
- * 选中状态；底板本身不参与焦点遍历。
  */
 public class ExpressiveNavBar extends ViewGroup {
 
@@ -77,7 +73,7 @@ public class ExpressiveNavBar extends ViewGroup {
     private final List<Item> items = new ArrayList<>();
     private final List<ItemView> itemViews = new ArrayList<>();
 
-    /** 选中底板：一个圆角矩形，位置与宽度随标签切换 / 拖动而变化 */
+    /** 原版选中底板（COUI 模式下完全隐藏，不显示背景椭圆） */
     private final View indicator;
 
     private final int insetH;
@@ -85,6 +81,18 @@ public class ExpressiveNavBar extends ViewGroup {
     private final int iconSize;
     private final int labelGap;
     private final int touchSlop;
+    /**
+     * 跟手位移上限（横向 / 纵向分开）。
+     *
+     * <p>底栏是「宽而矮」的一条，纵向位移过大就会整体漂移、并顶到覆盖层可视边界，
+     * 因此纵向只保留很小的橡胶位移，把主要观感交给拉伸压缩（形变）。
+     */
+    private final float maxFluidOffsetX;
+    private final float maxFluidOffsetY;
+    /** 流体拉伸比例：位移主要转化为形变，而不是整体平移 */
+    private static final float FLUID_STRETCH = 0.088f;
+    /** 拖动基准缩放：轻微内收，松手弹簧回弹 */
+    private static final float FLUID_BASE_SCALE = 0.986f;
 
     private final int activeTint;
     private final int inactiveTint;
@@ -94,7 +102,27 @@ public class ExpressiveNavBar extends ViewGroup {
     /** 拖动过程中的临时选中项（>=0 时优先于 selectedIndex 显示） */
     private int previewIndex = -1;
 
+    /** COUI：隐藏背景椭圆，启用跟手位置高光 + 全向 2D 流体形变 */
+    private final boolean coui;
+    @Nullable
+    private final CouiTouchGlowDrawable touchGlow;
+
+    /** 默认参与形变的视图：外层胶囊卡片（存在时）或底栏自身 */
+    private View deformSurface;
+    /** 合并态（如贡献页页面选择器展开时）外部指定的整体形变表面（overlayContent） */
+    @Nullable
+    private View deformSurfaceOverride;
+    /** 联动同步形变的外部背景层（例如开启玻璃模式时的 BackdropBlurView） */
+    @Nullable
+    private View externalDeformTarget;
+    /** 当前是否处于 COUI 按压形变中 */
+    private boolean pressDeformed;
+
+    private final float[] fluidOut = new float[4];
     private float downX;
+    private float downY;
+    private float downRawX;
+    private float downRawY;
     private boolean dragging;
 
     public ExpressiveNavBar(Context context) {
@@ -109,9 +137,22 @@ public class ExpressiveNavBar extends ViewGroup {
         iconSize = Math.round(24f * density);
         labelGap = Math.round(2f * density);
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        maxFluidOffsetX = 5f * density;
+        maxFluidOffsetY = 2.5f * density;
 
-        activeTint = MaterialColors.getColor(this,
-                com.google.android.material.R.attr.colorOnSecondaryContainer);
+        boolean coui = AppearanceManager.isCoui(context);
+        this.coui = coui;
+        boolean nightMode = CouiTouchGlowDrawable.isNight(context);
+        int primaryColor = MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary);
+
+        // COUI 选中态：深色高对比亮白、浅色鲜明主色；原版保持 secondaryContainer 胶囊语义
+        activeTint = coui
+                ? (nightMode
+                        ? MaterialColors.getColor(this,
+                                com.google.android.material.R.attr.colorOnSurface)
+                        : primaryColor)
+                : MaterialColors.getColor(this,
+                        com.google.android.material.R.attr.colorOnSecondaryContainer);
         inactiveTint = MaterialColors.getColor(this,
                 com.google.android.material.R.attr.colorOnSurfaceVariant);
         int pillColor = MaterialColors.getColor(this,
@@ -123,9 +164,68 @@ public class ExpressiveNavBar extends ViewGroup {
         indicator.setBackground(background);
         indicator.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(indicator);
+        // COUI 彻底隐藏选中项背景椭圆
+        if (coui) {
+            indicator.setVisibility(GONE);
+            touchGlow = new CouiTouchGlowDrawable(context, this);
+            touchGlow.setCallback(this);
+        } else {
+            touchGlow = null;
+        }
 
         setClipChildren(true);
         setClipToPadding(false);
+    }
+
+    @Override
+    protected boolean verifyDrawable(@NonNull android.graphics.drawable.Drawable who) {
+        return who == touchGlow || super.verifyDrawable(who);
+    }
+
+    /** 绑定与底栏同步缩放/位移的外部背景层（例如毛玻璃层），消除前景与玻璃脱节。 */
+    public void setExternalDeformTarget(@Nullable View target) {
+        this.externalDeformTarget = target;
+    }
+
+    /**
+     * 指定合并态的整体形变表面（例如贡献页展开页面选择器时传入 {@code overlayContent}），
+     * 让底栏与页面选择器作为一块完整液态胶囊同步做 2D 流体形变与回弹。
+     */
+    public void setDeformSurfaceOverride(@Nullable View surface) {
+        if (this.deformSurfaceOverride == surface) {
+            return;
+        }
+        View old = activeDeformSurface();
+        if (old != null) {
+            CouiMotionHelper.cancelSprings(old);
+            old.setScaleX(1f);
+            old.setScaleY(1f);
+            old.setTranslationX(0f);
+            old.setTranslationY(0f);
+        }
+        this.deformSurfaceOverride = surface;
+    }
+
+    /** 供外部合并控件（页面选择器）复用同一套 2D 全向流体驱动。 */
+    public void applyExternalFluid(float dx, float dy) {
+        if (!couiMotionEnabled()) {
+            return;
+        }
+        CouiMotionHelper.computeFluidTransform(dx, dy,
+                maxFluidOffsetX, maxFluidOffsetY, FLUID_STRETCH, FLUID_BASE_SCALE, fluidOut);
+        springShellFluid(fluidOut[0], fluidOut[1], fluidOut[2], fluidOut[3],
+                CouiMotionHelper.STIFFNESS_FLUID_TRACK,
+                CouiMotionHelper.DAMPING_FLUID_TRACK);
+    }
+
+    /** 供外部合并控件（页面选择器）触发松手 4 轴物理弹簧回弹。 */
+    public void resetExternalFluid() {
+        if (!coui) {
+            return;
+        }
+        springShellFluid(1f, 1f, 0f, 0f,
+                CouiMotionHelper.STIFFNESS_FLUID_RELEASE,
+                CouiMotionHelper.DAMPING_FLUID_RELEASE);
     }
 
     // ------------------------------------------------------------------
@@ -182,10 +282,14 @@ public class ExpressiveNavBar extends ViewGroup {
     }
 
     // ------------------------------------------------------------------
-    // 选中 / 底板动画
+    // 选中 / 底板动画 / 跟手位置高光绘制
     // ------------------------------------------------------------------
 
     private void select(int index, boolean notify) {
+        select(index, notify, false);
+    }
+
+    private void select(int index, boolean notify, boolean fromDrag) {
         if (index < 0 || index >= items.size()) {
             return;
         }
@@ -194,6 +298,9 @@ public class ExpressiveNavBar extends ViewGroup {
         previewIndex = -1;
         applyItemStates(true);
         animateIndicatorTo(index, true);
+        if (changed && !fromDrag) {
+            bounceItem(index);
+        }
         if (notify && changed && listener != null) {
             listener.onItemSelected(items.get(index).id);
         }
@@ -232,7 +339,7 @@ public class ExpressiveNavBar extends ViewGroup {
     }
 
     private void animateIndicatorTo(int index, boolean animate) {
-        if (index < 0 || indicator.getWidth() == 0) {
+        if (coui || index < 0 || indicator.getWidth() == 0) {
             return;
         }
         float target = indicatorLeftFor(index);
@@ -246,6 +353,162 @@ public class ExpressiveNavBar extends ViewGroup {
                 .setDuration(MotionManager.controlDuration(getContext()))
                 .setInterpolator(MotionManager.emphasized(getContext()))
                 .start();
+    }
+
+    @Override
+    protected void dispatchDraw(@NonNull Canvas canvas) {
+        super.dispatchDraw(canvas);
+        // 仅在手指按压/拖动期间绘制跟手高光，常态强度为 0 完全静默不绘制
+        if (touchGlow != null) {
+            touchGlow.draw(canvas);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // COUI：全向 2D 物理弹簧流体形变
+    // ------------------------------------------------------------------
+
+    private boolean couiMotionEnabled() {
+        return coui && CouiMotionHelper.enabled(getContext());
+    }
+
+    /** 仅悬浮胶囊形态才对整条底栏外壳施加位移与缩放，贴底通栏固定贴边不露黑边。 */
+    private boolean canDeformShell() {
+        return AppearanceManager.isFloatingNav(getContext());
+    }
+
+    private View activeDeformSurface() {
+        if (deformSurfaceOverride != null) {
+            return deformSurfaceOverride;
+        }
+        if (deformSurface == null) {
+            ViewParent parent = getParent();
+            deformSurface = parent instanceof View ? (View) parent : this;
+        }
+        return deformSurface;
+    }
+
+    private void springShellFluid(float sx, float sy, float tx, float ty,
+                                  float stiffness, float damping) {
+        if (!canDeformShell()) {
+            return;
+        }
+        View surface = activeDeformSurface();
+        if (surface.getWidth() > 0 && surface.getHeight() > 0) {
+            surface.setPivotX(surface.getWidth() / 2f);
+            surface.setPivotY(surface.getHeight() / 2f);
+        }
+        CouiMotionHelper.springToFluid(surface, sx, sy, tx, ty, stiffness, damping);
+        if (externalDeformTarget != null && externalDeformTarget != surface
+                && externalDeformTarget.getVisibility() == VISIBLE) {
+            externalDeformTarget.setPivotX(externalDeformTarget.getWidth() / 2f);
+            externalDeformTarget.setPivotY(externalDeformTarget.getHeight() / 2f);
+            CouiMotionHelper.springToFluid(externalDeformTarget, sx, sy, tx, ty,
+                    stiffness, damping);
+        }
+    }
+
+    private void startPressDeform(float x, float y) {
+        if (!couiMotionEnabled()) {
+            return;
+        }
+        pressDeformed = true;
+        if (touchGlow != null) {
+            touchGlow.onTouchDown(getContext(), x, y);
+        }
+        springShellFluid(1.008f, 0.968f, 0f, 0f,
+                CouiMotionHelper.STIFFNESS_PRESS, CouiMotionHelper.DAMPING_PRESS);
+    }
+
+    private void endPressDeform() {
+        if (touchGlow != null) {
+            touchGlow.onTouchUp(getContext());
+        }
+        if (!pressDeformed && !dragging) {
+            return;
+        }
+        pressDeformed = false;
+        if (!coui) {
+            return;
+        }
+        View surface = activeDeformSurface();
+        CouiMotionHelper.resetFluid(surface);
+        if (externalDeformTarget != null && externalDeformTarget != surface) {
+            CouiMotionHelper.resetFluid(externalDeformTarget);
+        }
+        for (ItemView item : itemViews) {
+            CouiMotionHelper.springToScale(item.iconBox, 1f, 1f,
+                    CouiMotionHelper.STIFFNESS_RELEASE, CouiMotionHelper.DAMPING_RELEASE);
+        }
+    }
+
+    /**
+     * 任意方向拖动：在手指位置实时跟随高光，同时根据 2D 矢量 (dx, dy) 驱动胶囊
+     * （含合并的页面选择器与毛玻璃）产生全向流体拉伸与橡胶微位移；手指下方图标等比柔和放大。
+     */
+    private void applyDragDeform(float localX, float localY, float dx, float dy) {
+        if (!couiMotionEnabled()) {
+            return;
+        }
+        int cell = cellWidth();
+        if (cell <= 0) {
+            return;
+        }
+        if (touchGlow != null) {
+            touchGlow.onTouchMove(getContext(), localX, localY);
+        }
+        CouiMotionHelper.computeFluidTransform(dx, dy,
+                maxFluidOffsetX, maxFluidOffsetY, FLUID_STRETCH, FLUID_BASE_SCALE, fluidOut);
+        springShellFluid(fluidOut[0], fluidOut[1], fluidOut[2], fluidOut[3],
+                CouiMotionHelper.STIFFNESS_FLUID_TRACK,
+                CouiMotionHelper.DAMPING_FLUID_TRACK);
+
+        for (int i = 0; i < itemViews.size(); i++) {
+            float distance = Math.abs(cellCenterX(i) - localX) / cell;
+            float influence = Math.max(0f, 1f - distance);
+            float bulge = influence * influence;
+            float iconScale = 1f + 0.16f * bulge;
+            CouiMotionHelper.springToScale(itemViews.get(i).iconBox, iconScale, iconScale,
+                    CouiMotionHelper.STIFFNESS_FLUID_TRACK, CouiMotionHelper.DAMPING_FLUID_TRACK);
+        }
+    }
+
+    /** 选中项的轻盈图标微弹：仅缩放图标盒，文字保持清晰锐利。 */
+    private void bounceItem(int index) {
+        if (!couiMotionEnabled() || index < 0 || index >= itemViews.size()) {
+            return;
+        }
+        CouiMotionHelper.bounceScale(itemViews.get(index).iconBox, 0.88f);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (coui) {
+            pressDeformed = false;
+            dragging = false;
+            if (touchGlow != null) {
+                touchGlow.resetImmediate();
+            }
+            View surface = activeDeformSurface();
+            CouiMotionHelper.cancelSprings(surface);
+            surface.setScaleX(1f);
+            surface.setScaleY(1f);
+            surface.setTranslationX(0f);
+            surface.setTranslationY(0f);
+            if (externalDeformTarget != null) {
+                CouiMotionHelper.cancelSprings(externalDeformTarget);
+                externalDeformTarget.setScaleX(1f);
+                externalDeformTarget.setScaleY(1f);
+                externalDeformTarget.setTranslationX(0f);
+                externalDeformTarget.setTranslationY(0f);
+            }
+            for (ItemView item : itemViews) {
+                CouiMotionHelper.cancelSprings(item.iconBox);
+                item.iconBox.setScaleX(1f);
+                item.iconBox.setScaleY(1f);
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -326,17 +589,20 @@ public class ExpressiveNavBar extends ViewGroup {
         int pillHeight = Math.max(0, height - 2 * insetV);
         indicator.layout(0, top + insetV, pillWidth, top + insetV + pillHeight);
         MaterialShapeDrawable background = (MaterialShapeDrawable) indicator.getBackground();
-        // Expressive 的选中底板跟随底栏胶囊的圆角（28dp）：高度不足时退化为半高胶囊，
-        // 这样底板边缘与外壳内缘的弧度一致，不会出现「外圆内方」的错位感
         float radius = Math.min(pillHeight / 2f,
                 Math.round(28f * getResources().getDisplayMetrics().density));
         background.setShapeAppearanceModel(background.getShapeAppearanceModel().toBuilder()
                 .setAllCornerSizes(radius)
                 .build());
-        // 拖动过程中禁止按「最近标签」重排底板：切换预览项会让文字变粗并触发一次 layout，
-        // 若这里再吸附到标签中心，就会出现「闪到 tab 正中又跳回手指位置」的抖动
+        if (touchGlow != null) {
+            touchGlow.setBounds(0, 0, getWidth(), getHeight());
+            float shellRadius = AppearanceManager.isFloatingNav(getContext())
+                    ? Math.round(28f * getResources().getDisplayMetrics().density) : 0f;
+            touchGlow.setCornerRadius(shellRadius);
+        }
         if (!dragging) {
-            indicator.setTranslationX(indicatorLeftFor(Math.max(0, activeIndex())) - indicator.getLeft());
+            int active = Math.max(0, activeIndex());
+            indicator.setTranslationX(indicatorLeftFor(active) - indicator.getLeft());
         }
     }
 
@@ -347,7 +613,7 @@ public class ExpressiveNavBar extends ViewGroup {
     }
 
     // ------------------------------------------------------------------
-    // 拖动
+    // 任意方向拖动与滑选
     // ------------------------------------------------------------------
 
     @Override
@@ -358,15 +624,31 @@ public class ExpressiveNavBar extends ViewGroup {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downX = event.getX();
+                downY = event.getY();
+                downRawX = event.getRawX();
+                downRawY = event.getRawY();
                 dragging = false;
+                startPressDeform(downX, downY);
                 break;
             case MotionEvent.ACTION_MOVE:
-                if (!dragging && Math.abs(event.getX() - downX) > touchSlop) {
+                float dx = event.getRawX() - downRawX;
+                float dy = event.getRawY() - downRawY;
+                boolean crossed = coui
+                        ? Math.hypot(dx, dy) > touchSlop
+                        : Math.abs(event.getX() - downX) > touchSlop;
+                if (!dragging && crossed) {
                     dragging = true;
                     indicator.animate().cancel();
-                    dragTo(event.getX());
+                    float localX = downX + dx;
+                    float localY = downY + dy;
+                    dragTo(localX);
+                    applyDragDeform(localX, localY, dx, dy);
                     return true;
                 }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                endPressDeform();
                 break;
             default:
                 break;
@@ -377,44 +659,71 @@ public class ExpressiveNavBar extends ViewGroup {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_DOWN:
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getRawX() - downRawX;
+                float dy = event.getRawY() - downRawY;
+                boolean crossed = coui
+                        ? Math.hypot(dx, dy) > touchSlop
+                        : Math.abs(event.getX() - downX) > touchSlop;
+                if (!dragging && crossed) {
+                    dragging = true;
+                    indicator.animate().cancel();
+                }
                 if (dragging) {
-                    dragTo(event.getX());
+                    float localX = downX + dx;
+                    float localY = downY + dy;
+                    dragTo(localX);
+                    applyDragDeform(localX, localY, dx, dy);
                     return true;
                 }
                 break;
-            case MotionEvent.ACTION_UP:
-                if (dragging) {
-                    dragging = false;
-                    select(nearestIndex(event.getX()), true);
+            }
+            case MotionEvent.ACTION_UP: {
+                boolean wasDragging = dragging;
+                float dx = event.getRawX() - downRawX;
+                float dy = event.getRawY() - downRawY;
+                dragging = false;
+                endPressDeform();
+                if (wasDragging) {
+                    int target = nearestIndex(downX + dx);
+                    // 纯上下拉扯测试流体弹性时（未横跨到其他项），松手优雅回弹不误切页
+                    if (coui && target == selectedIndex && Math.abs(dy) > Math.abs(dx) * 1.3f) {
+                        previewIndex = -1;
+                        applyItemStates(true);
+                    } else {
+                        select(target, true, true);
+                    }
                     return true;
                 }
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                if (dragging) {
-                    // 手势被打断：底板回到原选中项，不做切换
-                    dragging = false;
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL: {
+                boolean cancelledDrag = dragging;
+                dragging = false;
+                endPressDeform();
+                if (cancelledDrag) {
                     previewIndex = -1;
                     applyItemStates(true);
                     animateIndicatorTo(selectedIndex, true);
                     return true;
                 }
-                break;
+                return true;
+            }
             default:
                 break;
         }
         return super.onTouchEvent(event);
     }
 
-    private void dragTo(float x) {
-        if (indicator.getWidth() == 0) {
-            return;
+    private void dragTo(float localX) {
+        if (!coui && indicator.getWidth() > 0) {
+            float target = localX - indicator.getWidth() / 2f;
+            indicator.setTranslationX(Math.max(minIndicatorLeft(),
+                    Math.min(maxIndicatorLeft(), target)) - indicator.getLeft());
         }
-        float target = x - indicator.getWidth() / 2f;
-        indicator.setTranslationX(Math.max(minIndicatorLeft(),
-                Math.min(maxIndicatorLeft(), target)) - indicator.getLeft());
-
-        int index = nearestIndex(x);
+        int index = nearestIndex(localX);
         if (index != previewIndex) {
             previewIndex = index;
             applyItemStates(true);
@@ -442,6 +751,7 @@ public class ExpressiveNavBar extends ViewGroup {
 
     private final class ItemView extends LinearLayout {
 
+        final FrameLayout iconBox;
         final ImageView outline;
         final ImageView filled;
         final TextView label;
@@ -462,7 +772,7 @@ public class ExpressiveNavBar extends ViewGroup {
                 setBackgroundResource(ripple.resourceId);
             }
 
-            FrameLayout iconBox = new FrameLayout(context);
+            iconBox = new FrameLayout(context);
             outline = new ImageView(context);
             outline.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             outline.setImageResource(item.iconOutline);

@@ -104,9 +104,15 @@ public final class CoverLoader {
      */
     private final Map<String, Inflight> inflight = new HashMap<>();
 
+    /** 纯位图异步回调（供 Compose 侧直接复用三级缓存与在途合并，避免内嵌 AndroidView）。 */
+    public interface BitmapCallback {
+        void onBitmap(@Nullable Bitmap bitmap);
+    }
+
     private static final class Inflight {
         final List<WeakReference<ImageView>> views = new java.util.ArrayList<>(2);
         final List<Callback> callbacks = new java.util.ArrayList<>(2);
+        final List<BitmapCallback> bitmapCallbacks = new java.util.ArrayList<>(2);
     }
 
     private volatile File diskDir;
@@ -141,6 +147,15 @@ public final class CoverLoader {
             instance = new CoverLoader();
         }
         return instance;
+    }
+
+    /**
+     * 统一业务侧「该地址是否可加载」判定口径（P3-07）：先执行 {@link #httpsize} 协议升级，
+     * 再复用 {@link #isAllowed} 域名白名单校验，与 {@link #load} / {@link #preload} 完全一致。
+     * 不会放行非白名单或非 http/https 协议，实际网络请求始终只走 HTTPS。
+     */
+    public static boolean canLoad(@Nullable String url) {
+        return isAllowed(httpsize(url));
     }
 
     /** 域名白名单校验：按 URL 解析出的 host 精确比对，只允许 HTTPS。 */
@@ -265,6 +280,51 @@ public final class CoverLoader {
         }
     }
 
+    /** 同步读取内存缓存中的封面位图（命中即免重组闪烁，未命中返回 null）。 */
+    @Nullable
+    public Bitmap cachedBitmap(@Nullable final String url, final int target) {
+        final String safeUrl = httpsize(url);
+        if (!isAllowed(safeUrl) || target <= 0) {
+            return null;
+        }
+        Bitmap cached = memoryCache.get(memoryKey(safeUrl, target));
+        return (cached != null && !cached.isRecycled()) ? cached : null;
+    }
+
+    /** 异步加载封面位图并通过主线程回调返回，与 ImageView 路径共用同一三级缓存与在途合并。 */
+    public void loadBitmapAsync(@Nullable final String url, final int target,
+                                @Nullable final BitmapCallback callback) {
+        if (callback == null) {
+            return;
+        }
+        final String safeUrl = httpsize(url);
+        if (!isAllowed(safeUrl) || target <= 0) {
+            mainHandler.post(() -> callback.onBitmap(null));
+            return;
+        }
+        final String memKey = memoryKey(safeUrl, target);
+        Bitmap cached = memoryCache.get(memKey);
+        if (cached != null && !cached.isRecycled()) {
+            callback.onBitmap(cached);
+            return;
+        }
+        Inflight job;
+        boolean lead = false;
+        synchronized (inflight) {
+            job = inflight.get(memKey);
+            if (job == null) {
+                job = new Inflight();
+                inflight.put(memKey, job);
+                lead = true;
+            }
+            job.bitmapCallbacks.add(callback);
+        }
+        if (lead) {
+            final Inflight task = job;
+            executor.execute(() -> decodeInto(memKey, safeUrl, target, task));
+        }
+    }
+
     /**
      * 预热封面缓存（首屏 / 翻页完成后调用）。
      *
@@ -345,6 +405,13 @@ public final class CoverLoader {
                 callback.onResult(bitmap != null);
             } catch (Exception e) {
                 android.util.Log.w(TAG, "封面回调执行失败，已忽略", e);
+            }
+        }
+        for (BitmapCallback callback : task.bitmapCallbacks) {
+            try {
+                callback.onBitmap(bitmap);
+            } catch (Exception e) {
+                android.util.Log.w(TAG, "封面位图回调执行失败，已忽略", e);
             }
         }
     }

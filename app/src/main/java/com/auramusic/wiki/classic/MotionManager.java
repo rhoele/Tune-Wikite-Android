@@ -48,7 +48,7 @@ public final class MotionManager {
     // ------------------------------------------------------------------
 
     public static boolean animationsEnabled(Context context) {
-        return AppearanceManager.motionsEnabled(context);
+        return AppearanceManager.motionsEnabled(context) && ValueAnimator.areAnimatorsEnabled();
     }
 
     /** 目的地切换时长（毫秒），已按用户动效强度缩放。 */
@@ -75,13 +75,14 @@ public final class MotionManager {
         return Math.max(1L, Math.round(baseMs * scale));
     }
 
-    /** 位移量按动效强度缩放（标准 1.0、强调更大）。 */
+    /** 位移量（px）按动效强度缩放（标准 1.0、强调更大）。 */
     public static float travel(Context context, float baseDp) {
         float scale = AppearanceManager.motionScale(context);
         if (scale <= AppearanceManager.MOTION_OFF + 0.01f) {
             return 0f;
         }
-        return baseDp * scale;
+        float density = context.getResources().getDisplayMetrics().density;
+        return baseDp * density * scale;
     }
 
     /** Material 3 「标准」缓动曲线（进入 / 位移类动画）。 */
@@ -187,9 +188,15 @@ public final class MotionManager {
         if (outgoing == null || incoming == null) {
             return;
         }
+        // 先取消进行中的切换动画，避免快速连切时旧的 withEndAction 把刚切回的视图置为 INVISIBLE
+        outgoing.animate().cancel();
+        incoming.animate().cancel();
+        clearBlur(incoming);
         long duration = destinationDuration(context);
-        if (duration <= 0L) {
+        if (duration <= 0L || !ValueAnimator.areAnimatorsEnabled()) {
             outgoing.setVisibility(View.INVISIBLE);
+            outgoing.setAlpha(1f);
+            outgoing.setTranslationY(0f);
             incoming.setVisibility(View.VISIBLE);
             incoming.setAlpha(1f);
             incoming.setTranslationY(0f);

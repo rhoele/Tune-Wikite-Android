@@ -112,6 +112,18 @@ public final class SessionManager {
     }
 
     /**
+     * 只覆盖 Cookie 串，不动登录类型与账号资料。
+     *
+     * <p>用于写操作前补 {@code __csrf} 这类「同一会话的增量字段」，
+     * 避免把登录方式错标成「粘贴 Cookie」。
+     */
+    public static void updateCookie(Context context, String rawCookie) {
+        prefs(context).edit()
+                .putString(WikiPrefs.KEY_COOKIE, sanitizeCookie(rawCookie))
+                .apply();
+    }
+
+    /**
      * 清理账号维度的本地数据（审核收件箱、未通过原因归档、轮询去重集合）。
      *
      * <p>只在「用户主动退出登录 / 切换账号」时调用。登录失效（401）同样会走

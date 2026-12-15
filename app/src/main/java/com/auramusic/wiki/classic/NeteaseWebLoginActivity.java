@@ -14,9 +14,6 @@ import androidx.annotation.Nullable;
 
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
 /**
  * 网易云官方网页登录（手机号 + 验证码 / 密码）。
  *
@@ -39,7 +36,6 @@ public class NeteaseWebLoginActivity extends BaseActivity {
     /** 移动端 Chrome UA：WebView 默认 UA 容易被风控页拦下 */
     private static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
-    private static final Pattern MUSIC_U = Pattern.compile("MUSIC_U=([^;\\s]+)");
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
@@ -52,12 +48,12 @@ public class NeteaseWebLoginActivity extends BaseActivity {
             if (captured || isFinishing() || isDestroyed()) {
                 return;
             }
-            String cookie = musicUCookie();
-            if (!cookie.isEmpty()) {
+            String cookie = sessionCookie();
+            if (cookie.contains(SessionManager.CORE_COOKIE + "=")) {
                 captured = true;
                 CookieManager.getInstance().flush();
                 Intent data = new Intent();
-                data.putExtra(EXTRA_COOKIE, SessionManager.CORE_COOKIE + "=" + cookie);
+                data.putExtra(EXTRA_COOKIE, cookie);
                 setResult(RESULT_OK, data);
                 finish();
                 return;
@@ -111,8 +107,15 @@ public class NeteaseWebLoginActivity extends BaseActivity {
         handler.postDelayed(poll, 800L);
     }
 
-    /** 读取 music.163.com 域下的 MUSIC_U；不存在返回空串。 */
-    private String musicUCookie() {
+    /**
+     * 读取 music.163.com 域下的<b>完整</b> Cookie。
+     *
+     * <p>不能只取 {@code MUSIC_U}：网易云的写操作（发表评论、点赞）会校验
+     * {@code _ntes_nuid} / {@code NMTID} / {@code WNMCID} 这类设备指纹，
+     * 只带 MUSIC_U 会被风控判定为「另一台设备」，返回 250「请切换设备后重试」。
+     * 这些 Cookie 由登录时的浏览器（WebView）下发，必须原样带到后续请求里。
+     */
+    private String sessionCookie() {
         CookieManager cookies = CookieManager.getInstance();
         String header = cookies.getCookie(COOKIE_URL);
         if (TextUtils.isEmpty(header)) {
@@ -121,8 +124,7 @@ public class NeteaseWebLoginActivity extends BaseActivity {
         if (TextUtils.isEmpty(header)) {
             return "";
         }
-        Matcher matcher = MUSIC_U.matcher(header);
-        return matcher.find() ? matcher.group(1).trim() : "";
+        return SessionManager.sanitizeCookie(header);
     }
 
     @Override

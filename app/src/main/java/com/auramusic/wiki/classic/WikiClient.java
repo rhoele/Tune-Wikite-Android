@@ -29,4 +29,30 @@ public final class WikiClient {
         String body = Http.get(url, UA, REFERER, null, token);
         return SongWiki.fromJson(body);
     }
+
+    /**
+     * 异常分级 → 用户可读文案资源（原版与 COUI 共用同一套映射）。
+     *
+     * <p>{@link WikiException.Kind#HTTP} 返回的文案带一个状态码占位符，调用方需自行格式化。
+     */
+    public static int messageRes(WikiException e) {
+        switch (e.getKind()) {
+            case TIMEOUT:
+                return R.string.wiki_timeout;
+            case NO_NETWORK:
+                return R.string.wiki_no_network;
+            case HTTP:
+                return R.string.wiki_http_error;
+            case TOO_LARGE:
+                return R.string.wiki_too_large;
+            case BAD_JSON:
+                return R.string.wiki_bad_json;
+            case EMPTY:
+                return R.string.wiki_not_found;
+            case CANCELLED:
+                return R.string.wiki_cancelled;
+            default:
+                return R.string.wiki_failed;
+        }
+    }
 }

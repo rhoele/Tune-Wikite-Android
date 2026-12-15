@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 手势符号 · 左滑：卡片向右被推开，箭头朝左 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,12L9,7.6V10.6H17.2V13.4H9V16.4ZM18.4,4.5H20.2V19.5H18.4Z" />
+</vector>

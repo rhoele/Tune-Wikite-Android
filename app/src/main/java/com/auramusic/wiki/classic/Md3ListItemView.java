@@ -113,13 +113,15 @@ public class Md3ListItemView extends LinearLayout {
         switchTrailing = findViewById(R.id.switch_item);
         dividerAction = findViewById(R.id.divider_item_action);
 
-        // 记录按下的屏幕坐标（不消费事件）：选择面板据此出现在手指附近
+        // 记录按下的屏幕坐标（不消费事件）：选择面板据此出现在手指附近；
+        // COUI 风格下同一份回调里再驱动一次跟手压扁，不额外占用 OnTouchListener。
         setOnTouchListener((v, event) -> {
             if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
                 lastTouchX = event.getRawX();
                 lastTouchY = event.getRawY();
                 lastTouchAt = android.os.SystemClock.uptimeMillis();
             }
+            CouiMotionHelper.onPressTouch(v, event);
             return false;
         });
 
@@ -172,6 +174,16 @@ public class Md3ListItemView extends LinearLayout {
         return Math.round(base * AppearanceManager.densityScale(getContext()));
     }
 
+    /** 覆盖辅助说明颜色（用于播放器里高亮当前曲目）；传 null 恢复默认语义色。 */
+    public void setSupportingTextColor(@Nullable ColorStateList color) {
+        if (color != null) {
+            tvSupporting.setTextColor(color);
+            return;
+        }
+        tvSupporting.setTextColor(MaterialColors.getColor(tvSupporting,
+                com.google.android.material.R.attr.colorOnSurfaceVariant));
+    }
+
     public void setTrailingValue(CharSequence text) {
         tvValue.setText(text);
     }
@@ -210,6 +222,25 @@ public class Md3ListItemView extends LinearLayout {
         if (tileLeading.getVisibility() == VISIBLE) {
             applyTileTone();
         }
+    }
+
+    /**
+     * 主标题相对行内容起点的水平偏移（px），用于让 COUI 发丝分割线与文字左缘精准对齐。
+     *
+     * <p>会随「是否有前导图标」与「彩色图标底托开关」动态变化，避免关掉底托后分割线错位。
+     */
+    public int getLeadingTextOffsetPx() {
+        if (tileLeading.getVisibility() != VISIBLE) {
+            return 0;
+        }
+        boolean colored = AppearanceManager.iconTilesEnabled(getContext())
+                && tileTone != TILE_NONE;
+        if (colored) {
+            return getResources().getDimensionPixelSize(R.dimen.icon_tile_size)
+                    + getResources().getDimensionPixelSize(R.dimen.spacing_md);
+        }
+        return getResources().getDimensionPixelSize(R.dimen.icon_md)
+                + getResources().getDimensionPixelSize(R.dimen.spacing_lg);
     }
 
     /**

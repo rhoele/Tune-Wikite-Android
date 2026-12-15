@@ -140,6 +140,7 @@ public class WikiQueryView extends LinearLayout {
         tvSongArtist = findViewById(R.id.tv_song_artist);
         tvSongId = findViewById(R.id.tv_song_id);
         bindContentScrollListener();
+        installFocusClearing();
 
         btnQuery.setOnClickListener(v -> {
             HapticsManager.tap(v);
@@ -182,6 +183,36 @@ public class WikiQueryView extends LinearLayout {
 
         renderHistory();
         showEmptyState();
+    }
+
+    /** 点击页面空白处自动收起焦点与输入法，与原版上传/下载页及 COUI 保持一致。 */
+    private void installFocusClearing() {
+        if (contentScroll == null) {
+            return;
+        }
+        contentScroll.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                View focused = findFocus();
+                if (focused instanceof android.widget.EditText) {
+                    int[] loc = new int[2];
+                    focused.getLocationOnScreen(loc);
+                    float rx = event.getRawX();
+                    float ry = event.getRawY();
+                    boolean inside = rx >= loc[0] && rx <= loc[0] + focused.getWidth()
+                            && ry >= loc[1] && ry <= loc[1] + focused.getHeight();
+                    if (!inside) {
+                        focused.clearFocus();
+                        android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager) getContext()
+                                        .getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+                        }
+                    }
+                }
+            }
+            return false;
+        });
     }
 
     // ------------------------------------------------------------------
@@ -322,8 +353,9 @@ public class WikiQueryView extends LinearLayout {
         String input = rawInput == null ? "" : rawInput.trim();
         lastInput = input;
 
-        long songId = WikiIdParser.parse(input);
-        if (!WikiIdParser.isValid(songId)) {
+        final long directId = WikiIdParser.parse(input);
+        final String shortUrl = WikiIdParser.isValid(directId) ? null : WikiIdParser.extractShortUrl(input);
+        if (!WikiIdParser.isValid(directId) && shortUrl == null) {
             showError(getContext().getString(R.string.wiki_id_invalid));
             return;
         }
@@ -333,10 +365,26 @@ public class WikiQueryView extends LinearLayout {
         final Http.CancelToken token = new Http.CancelToken();
         inflight = token;
 
-        showLoading(getContext().getString(R.string.wiki_loading, String.valueOf(songId)));
+        showLoading(getContext().getString(R.string.wiki_loading,
+                WikiIdParser.isValid(directId) ? String.valueOf(directId) : input));
 
         executor.execute(() -> {
             try {
+                final long songId = WikiIdParser.isValid(directId)
+                        ? directId
+                        : WikiIdParser.resolveSongId(input, token);
+                if (!WikiIdParser.isValid(songId)) {
+                    if (disposed || gen != generation) {
+                        return;
+                    }
+                    post(() -> {
+                        if (disposed || gen != generation) {
+                            return;
+                        }
+                        showError(getContext().getString(R.string.wiki_id_invalid));
+                    });
+                    return;
+                }
                 final SongWiki wiki = WikiClient.fetch(songId, token);
                 if (disposed || gen != generation) {
                     return;
@@ -380,27 +428,13 @@ public class WikiQueryView extends LinearLayout {
         }
     }
 
-    /** 异常分级 → 用户可理解文案（对应 F18） */
+    /** 异常分级 → 用户可理解文案（对应 F18；映射与 COUI 页共用 {@link WikiClient#messageRes}） */
     private String describe(WikiException e) {
-        Context ctx = getContext();
-        switch (e.getKind()) {
-            case TIMEOUT:
-                return ctx.getString(R.string.wiki_timeout);
-            case NO_NETWORK:
-                return ctx.getString(R.string.wiki_no_network);
-            case HTTP:
-                return ctx.getString(R.string.wiki_http_error, e.getHttpCode());
-            case TOO_LARGE:
-                return ctx.getString(R.string.wiki_too_large);
-            case BAD_JSON:
-                return ctx.getString(R.string.wiki_bad_json);
-            case EMPTY:
-                return ctx.getString(R.string.wiki_not_found);
-            case CANCELLED:
-                return ctx.getString(R.string.wiki_cancelled);
-            default:
-                return ctx.getString(R.string.wiki_failed);
+        int res = WikiClient.messageRes(e);
+        if (e.getKind() == WikiException.Kind.HTTP) {
+            return getContext().getString(res, e.getHttpCode());
         }
+        return getContext().getString(res);
     }
 
     // ------------------------------------------------------------------
@@ -413,7 +447,7 @@ public class WikiQueryView extends LinearLayout {
         tvSongArtist.setText(w.displayArtists());
         tvSongId.setText(getContext().getString(R.string.field_song_id) + " · "
                 + (w.songId > 0 ? String.valueOf(w.songId) : "—"));
-        if (CoverLoader.isAllowed(w.coverUrl)) {
+        if (CoverLoader.canLoad(w.coverUrl)) {
             ivSongCover.setImageResource(R.drawable.ic_album_muted);
             CoverLoader.get().load(ivSongCover, w.coverUrl,
                     getResources().getDimensionPixelSize(R.dimen.wiki_cover_size));
@@ -499,6 +533,7 @@ public class WikiQueryView extends LinearLayout {
         card.setRadius(getResources().getDimension(R.dimen.card_corner_radius));
         card.setCardBackgroundColor(com.google.android.material.color.MaterialColors.getColor(card,
                 com.google.android.material.R.attr.colorSurfaceContainerLow));
+        CouiStyleHelper.applyCardChrome(card, ctx);
 
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(VERTICAL);

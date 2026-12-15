@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 手势符号 · 单击：触点 + 一圈涟漪 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,3.5A8.5,8.5 0 1,1 12,20.5A8.5,8.5 0 1,1 12,3.5ZM12,5.5A6.5,6.5 0 1,1 12,18.5A6.5,6.5 0 1,1 12,5.5ZM12,9A3,3 0 1,1 12,15A3,3 0 1,1 12,9Z" />
+</vector>

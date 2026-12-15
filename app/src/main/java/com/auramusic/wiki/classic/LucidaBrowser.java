@@ -532,6 +532,28 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         }
     }
 
+    /** 校验 host 是否属于 lucida.to 主域或子域，防止远端响应把 WebView 导向任意外部站点（P3-03）。 */
+    static boolean isAllowedHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        String clean = host.trim().toLowerCase(java.util.Locale.ROOT);
+        if (clean.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+            if (!ok) {
+                return false;
+            }
+        }
+        if (clean.startsWith(".") || clean.endsWith(".") || clean.contains("..")) {
+            return false;
+        }
+        return "lucida.to".equals(clean) || clean.endsWith(".lucida.to");
+    }
+
     /**
      * 把文档上下文切到指定 host。
      *
@@ -540,16 +562,23 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
      * 之后的请求就成了同源请求 —— 与浏览器里手动打开下载链接等价。
      */
     private void ensureOrigin(String host) throws IOException {
-        if (host == null || host.isEmpty() || hostMatches(host)) {
+        if (host == null || host.isEmpty()) {
             return;
         }
-        activity.runOnUiThread(() -> web.loadUrl("https://" + host + "/"));
+        if (!isAllowedHost(host)) {
+            throw new IOException("已拒绝非白名单下载主机：" + host);
+        }
+        if (hostMatches(host)) {
+            return;
+        }
+        final String safeHost = host.trim().toLowerCase(java.util.Locale.ROOT);
+        activity.runOnUiThread(() -> web.loadUrl("https://" + safeHost + "/"));
         long deadline = SystemClock.uptimeMillis() + 20_000L;
         while (SystemClock.uptimeMillis() < deadline) {
             if (closed) {
                 throw new IOException("浏览器通道已关闭");
             }
-            if (hostMatches(host)) {
+            if (hostMatches(safeHost)) {
                 return;
             }
             try {
@@ -559,12 +588,19 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
                 throw new IOException("已中断", e);
             }
         }
-        throw new IOException("无法切换到 " + host);
+        throw new IOException("无法切换到 " + safeHost);
     }
 
     private boolean hostMatches(String host) {
-        String value = evalValue("location.host", 3_000L);
-        return value != null && value.contains(host);
+        String value = evalValue("location.hostname", 3_000L);
+        if (value == null) {
+            return false;
+        }
+        String unquoted = value.trim();
+        if (unquoted.length() >= 2 && unquoted.startsWith("\"") && unquoted.endsWith("\"")) {
+            unquoted = unquoted.substring(1, unquoted.length() - 1);
+        }
+        return unquoted.equalsIgnoreCase(host);
     }
 
     /** 求值并取返回值（只在需要读 JS 结果的场景用）。 */

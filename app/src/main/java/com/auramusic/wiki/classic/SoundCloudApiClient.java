@@ -42,8 +42,10 @@ final class SoundCloudApiClient {
     private static final String HOME = "https://soundcloud.com/";
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-    private static final int CONNECT_TIMEOUT = 15000;
+    private static final int CONNECT_TIMEOUT = 10000;
     private static final int READ_TIMEOUT = 60000;
+    /** 元数据与凭证解析采用更紧凑的读超时，避免单节点卡顿拖住整个解析流程 */
+    private static final int META_READ_TIMEOUT = 14000;
     private static final int MAX_TEXT_BYTES = 8 * 1024 * 1024;
     /** client_id 缓存时长：SoundCloud 会轮换，过期后自动重新抓取 */
     private static final long CLIENT_TTL_MS = 6 * 60 * 60 * 1000L;
@@ -109,8 +111,11 @@ final class SoundCloudApiClient {
     }
 
     private static synchronized String refreshClientId() throws IOException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IOException("解析已取消");
+        }
         // 这里必须真正重新抓取：调用方已经确认缓存的 id 被拒（401/403）或已过期
-        String html = fetchText(HOME, "text/html,application/xhtml+xml", MAX_TEXT_BYTES);
+        String html = fetchText(HOME, "text/html,application/xhtml+xml", MAX_TEXT_BYTES, META_READ_TIMEOUT);
         String id = SoundCloudSetClient.apiClientIdFromHtml(html);
         if (id.isEmpty()) {
             id = scrapeClientId(html);
@@ -118,21 +123,30 @@ final class SoundCloudApiClient {
         if (id.isEmpty()) {
             throw new IOException("无法获取 SoundCloud client_id，请稍后重试");
         }
-        clientId = id;
-        clientIdAt = System.currentTimeMillis();
+        cacheClientId(id);
         return id;
     }
 
-    /** 兜底：从页面引用的 JS 包里找硬编码的 client_id。 */
+    private static void cacheClientId(String id) {
+        if (id != null && !id.isEmpty()) {
+            clientId = id;
+            clientIdAt = System.currentTimeMillis();
+        }
+    }
+
+    /** 兜底：从页面引用的 JS 包里找硬编码的 client_id（每步检测中断，避免取消后空跑 12 个包）。 */
     private static String scrapeClientId(String html) {
         Matcher matcher = SCRIPT_SRC.matcher(html);
         Set<String> scripts = new LinkedHashSet<>();
-        while (matcher.find() && scripts.size() < 12) {
+        while (matcher.find() && scripts.size() < 8) {
             scripts.add(matcher.group());
         }
         for (String script : scripts) {
+            if (Thread.currentThread().isInterrupted()) {
+                return "";
+            }
             try {
-                String js = fetchText(script, "*/*", 4 * 1024 * 1024);
+                String js = fetchText(script, "*/*", 4 * 1024 * 1024, 10000);
                 Matcher id = CLIENT_IN_JS.matcher(js);
                 if (id.find()) {
                     return id.group(1);
@@ -150,7 +164,65 @@ final class SoundCloudApiClient {
 
     static Track resolve(String pageUrl) throws IOException {
         final String url = normalize(pageUrl);
-        return toTrack(trackJson(url), url);
+        // 快速通道 1：已有缓存 client_id 时直打 api-v2 /resolve（一次 JSON 请求即返）
+        boolean hasCachedId = !clientId.isEmpty()
+                && System.currentTimeMillis() - clientIdAt < CLIENT_TTL_MS;
+        if (hasCachedId) {
+            try {
+                return toTrack(trackJson(url), url);
+            } catch (IOException ignored) {
+                // 继续走单曲页 hydration 通道
+            }
+        }
+        // 快速通道 2：单次抓取曲目页 HTML，直接解析 __sc_hydration 的 sound 节点，
+        // 同时把页面内嵌的 apiClient.id 缓存下来，省去首页 + 12 个 JS 包的串行等待！
+        try {
+            if (!Thread.currentThread().isInterrupted()) {
+                String html = fetchText(url, "text/html,application/xhtml+xml",
+                        MAX_TEXT_BYTES, META_READ_TIMEOUT);
+                String embeddedId = SoundCloudSetClient.apiClientIdFromHtml(html);
+                if (!embeddedId.isEmpty()) {
+                    cacheClientId(embeddedId);
+                }
+                JSONObject sound = SoundCloudSetClient.soundJsonFromHtml(html);
+                if (sound != null) {
+                    Track parsed = toTrack(sound, url);
+                    if (!parsed.title.isEmpty() || parsed.id > 0L) {
+                        return parsed;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 页面风控或非桌面页时继续回落 api-v2 / oembed
+        }
+        // 通道 3：api-v2 /resolve（需要时抓取 client_id）
+        IOException apiError = null;
+        try {
+            return toTrack(trackJson(url), url);
+        } catch (IOException e) {
+            apiError = e;
+        }
+        // 通道 4：官方免鉴权 oEmbed 兜底，保证即使 client_id 受限也能拿到标题、艺人与封面
+        try {
+            if (!Thread.currentThread().isInterrupted()) {
+                String oeJson = fetchText(
+                        "https://soundcloud.com/oembed?format=json&url=" + enc(url),
+                        "application/json", 512 * 1024, 10000);
+                JSONObject oe = new JSONObject(oeJson);
+                String title = clean(oe.optString("title"));
+                if (!title.isEmpty()) {
+                    Track t = new Track();
+                    t.title = title;
+                    t.artist = clean(oe.optString("author_name"));
+                    t.url = url;
+                    t.coverUrl = artwork(oe.optString("thumbnail_url"));
+                    return t;
+                }
+            }
+        } catch (Exception ignored) {
+            // 全部通道失败，抛出 apiError
+        }
+        throw apiError != null ? apiError : new IOException("SoundCloud 解析失败");
     }
 
     private static JSONObject trackJson(String pageUrl) throws IOException {
@@ -493,7 +565,7 @@ final class SoundCloudApiClient {
             try {
                 return new JSONObject(fetchText(
                         API + pathAndQuery + sep + "client_id=" + enc(id), "application/json",
-                        MAX_TEXT_BYTES));
+                        MAX_TEXT_BYTES, META_READ_TIMEOUT));
             } catch (IOException e) {
                 last = e;
                 if (!isAuthError(e)) {
@@ -507,9 +579,14 @@ final class SoundCloudApiClient {
     }
 
     private static HttpURLConnection open(String urlStr, String accept) throws IOException {
+        return open(urlStr, accept, READ_TIMEOUT);
+    }
+
+    private static HttpURLConnection open(String urlStr, String accept, int readTimeoutMs)
+            throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT);
-        conn.setReadTimeout(READ_TIMEOUT);
+        conn.setReadTimeout(readTimeoutMs);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", UA);
         conn.setRequestProperty("Referer", HOME);
@@ -519,7 +596,12 @@ final class SoundCloudApiClient {
     }
 
     private static String fetchText(String urlStr, String accept, int maxBytes) throws IOException {
-        HttpURLConnection conn = open(urlStr, accept);
+        return fetchText(urlStr, accept, maxBytes, READ_TIMEOUT);
+    }
+
+    private static String fetchText(String urlStr, String accept, int maxBytes, int readTimeoutMs)
+            throws IOException {
+        HttpURLConnection conn = open(urlStr, accept, readTimeoutMs);
         try {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {

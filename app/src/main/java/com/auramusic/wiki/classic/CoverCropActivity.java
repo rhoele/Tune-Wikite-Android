@@ -7,14 +7,18 @@ import android.net.Uri;
 import android.os.Bundle;
 
 import androidx.annotation.Nullable;
+import androidx.navigationevent.NavigationEventDispatcherOwner;
 
+import com.auramusic.wiki.classic.coui.CouiCoverCropHelper;
 import com.google.android.material.button.MaterialButton;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 
-/** 封面裁剪页：返回裁剪后的本地文件路径。 */
+import kotlin.Unit;
+
+/** 封面裁剪页：返回裁剪后的本地文件路径（双 UI 共用同一裁剪与导出算法）。 */
 public class CoverCropActivity extends BaseActivity {
 
     public static final String EXTRA_SOURCE = "source_uri";
@@ -23,26 +27,71 @@ public class CoverCropActivity extends BaseActivity {
 
     private SquareCropView cropView;
     private Uri source;
+    @Nullable
+    private NavigationEventDispatcherOwner couiNavEvents;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_cover_crop);
-        bindToolbar(R.string.crop_title);
-        cropView = findViewById(R.id.crop_view);
-        MaterialButton done = findViewById(R.id.btn_crop_done);
-
         String raw = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_SOURCE);
         if (raw == null) {
             finish();
             return;
         }
         source = Uri.parse(raw);
-        loadBitmap();
+
+        if (AppearanceManager.isCoui(this)) {
+            Bitmap bitmap = decodeSourceBitmap();
+            if (bitmap == null) {
+                Feedback.show(this, getString(R.string.au_cover_pick_failed));
+                finish();
+                return;
+            }
+            couiNavEvents = CouiCoverCropHelper.install(
+                    this,
+                    bitmap,
+                    view -> {
+                        cropView = view;
+                        return Unit.INSTANCE;
+                    },
+                    () -> {
+                        export();
+                        return Unit.INSTANCE;
+                    },
+                    () -> {
+                        finish();
+                        return Unit.INSTANCE;
+                    }
+            );
+            return;
+        }
+
+        setContentView(R.layout.activity_cover_crop);
+        bindToolbar(R.string.crop_title);
+        cropView = findViewById(R.id.crop_view);
+        MaterialButton done = findViewById(R.id.btn_crop_done);
+
+        Bitmap bitmap = decodeSourceBitmap();
+        if (bitmap == null) {
+            Feedback.show(this, getString(R.string.au_cover_pick_failed));
+            finish();
+            return;
+        }
+        cropView.setBitmap(bitmap);
         done.setOnClickListener(v -> export());
     }
 
-    private void loadBitmap() {
+    @Override
+    protected void onDestroy() {
+        if (couiNavEvents != null) {
+            couiNavEvents.getNavigationEventDispatcher().dispose();
+            couiNavEvents = null;
+        }
+        super.onDestroy();
+    }
+
+    @Nullable
+    private Bitmap decodeSourceBitmap() {
         try {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
@@ -55,22 +104,16 @@ public class CoverCropActivity extends BaseActivity {
             }
             options.inJustDecodeBounds = false;
             options.inSampleSize = sample;
-            Bitmap bitmap;
             try (InputStream in = getContentResolver().openInputStream(source)) {
-                bitmap = BitmapFactory.decodeStream(in, null, options);
+                return BitmapFactory.decodeStream(in, null, options);
             }
-            if (bitmap == null) {
-                throw new IllegalStateException("无法解码图片");
-            }
-            cropView.setBitmap(bitmap);
         } catch (Exception e) {
-            Feedback.show(this, getString(R.string.au_cover_pick_failed));
-            finish();
+            return null;
         }
     }
 
     private void export() {
-        if (!cropView.hasBitmap()) {
+        if (cropView == null || !cropView.hasBitmap()) {
             finish();
             return;
         }

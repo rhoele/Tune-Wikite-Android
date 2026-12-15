@@ -360,8 +360,9 @@ public class AlbumUploadView extends FrameLayout {
                     return;
                 }
                 String keyword = s == null ? "" : s.toString().trim();
-                // 粘贴「分享歌手」口令时直接按链接里的 ID 取艺人，不再走关键词搜索
-                long linkId = WikiIdParser.parseArtistId(keyword);
+                // 仅当粘贴明确的「分享歌手」口令 / 艺人链接时才自动按 ID 取艺人；
+                // 逐个或整段输入纯数字 ID 时走 320ms 防抖搜索并将精确 ID 匹配置顶供手动点击
+                long linkId = WikiIdParser.parseArtistLinkId(keyword);
                 if (linkId > 0) {
                     main.removeCallbacks(searchRunnable);
                     if (linkId != resolvedArtistLinkId || targetArtist == null) {
@@ -835,13 +836,34 @@ public class AlbumUploadView extends FrameLayout {
         MotionManager.animateVisibility(getContext(), artistSearchProgress, true);
         artistEmpty.setVisibility(View.GONE);
         searchExecutor.execute(() -> {
-            List<AlbumDraft.Artist> results = null;
+            List<AlbumDraft.Artist> results = new ArrayList<>();
             String error = null;
             try {
-                results = NetEaseWikiClient.searchArtists(
+                long pureId = WikiIdParser.parsePureArtistId(keyword);
+                if (pureId > 0) {
+                    try {
+                        AlbumDraft.Artist exact = NetEaseWikiClient.fetchArtist(
+                                getContext().getApplicationContext(), pureId, null);
+                        if (exact != null) {
+                            results.add(exact);
+                        }
+                    } catch (Exception ignored) {
+                        // 纯数字 ID 未命中或网络抖动时不阻断关键词搜索
+                    }
+                }
+                List<AlbumDraft.Artist> searched = NetEaseWikiClient.searchArtists(
                         getContext().getApplicationContext(), keyword, null);
+                if (searched != null) {
+                    for (AlbumDraft.Artist artist : searched) {
+                        if (!results.contains(artist)) {
+                            results.add(artist);
+                        }
+                    }
+                }
             } catch (Exception e) {
-                error = messageOf(e);
+                if (results.isEmpty()) {
+                    error = messageOf(e);
+                }
             }
             final List<AlbumDraft.Artist> data = results;
             final String message = error;
@@ -1197,13 +1219,6 @@ public class AlbumUploadView extends FrameLayout {
     }
 
     private void applyCover(File raw, File square) {
-        if (raw != null && (square == null || square.getAbsolutePath()
-                .equals(raw.getAbsolutePath()))) {
-            File generated = makeSquare(raw);
-            if (generated != null) {
-                square = generated;
-            }
-        }
         coverRawFile = raw;
         coverSquareFile = square;
         coverRawNos = null;
@@ -1213,7 +1228,8 @@ public class AlbumUploadView extends FrameLayout {
         coverState.setVisibility(View.VISIBLE);
         coverState.setText(R.string.au_cover_uploading);
         coverButton.setText(R.string.au_cover_change);
-        Bitmap bmp = BitmapFactory.decodeFile(square.getAbsolutePath());
+        File preview = square != null ? square : raw;
+        Bitmap bmp = preview == null ? null : BitmapFactory.decodeFile(preview.getAbsolutePath());
         if (bmp != null) {
             coverView.setPadding(0, 0, 0, 0);
             coverView.setImageBitmap(bmp);
@@ -1223,9 +1239,10 @@ public class AlbumUploadView extends FrameLayout {
         uploadCover();
     }
 
-    /** 把任意封面裁成 1:1（用于下载页传入的封面，保证 1v1 与母带原图都合规）。 */
+    /** 把任意封面裁成 1:1（用于下载页传入的封面，保证 1v1 与母带原图都合规；在工作线程执行）。 */
+    @androidx.annotation.WorkerThread
     @Nullable
-    private File makeSquare(File raw) {
+    private static File makeSquare(File raw, File cacheDir) {
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
@@ -1251,7 +1268,7 @@ public class AlbumUploadView extends FrameLayout {
             if (square != bitmap) {
                 bitmap.recycle();
             }
-            File out = new File(getContext().getCacheDir(),
+            File out = new File(cacheDir,
                     "cover-square-" + System.currentTimeMillis() + ".jpg");
             try (FileOutputStream fos = new FileOutputStream(out)) {
                 square.compress(Bitmap.CompressFormat.JPEG, 92, fos);
@@ -1266,6 +1283,8 @@ public class AlbumUploadView extends FrameLayout {
     private void uploadCover() {
         final File raw = coverRawFile;
         final File square = coverSquareFile;
+        final Context appContext = getContext().getApplicationContext();
+        final File cacheDir = appContext.getCacheDir();
         // 每次换封面都是一次新任务：用独立 key + 代次，避免旧任务结束进度条、
         // 或把上一张封面的 nos 结果写回当前状态
         final Object coverKey = new Object();
@@ -1273,11 +1292,25 @@ public class AlbumUploadView extends FrameLayout {
         beginUploadTask(coverKey);
         uploadExecutor.execute(() -> {
             try {
+                File effectiveSquare = square;
+                if (raw != null && (effectiveSquare == null || effectiveSquare.getAbsolutePath()
+                        .equals(raw.getAbsolutePath()))) {
+                    File generated = makeSquare(raw, cacheDir);
+                    if (generated != null) {
+                        effectiveSquare = generated;
+                        final File cropped = generated;
+                        main.post(() -> {
+                            if (token == coverToken) {
+                                coverSquareFile = cropped;
+                            }
+                        });
+                    }
+                }
                 NosUploader.NosFile rawNos = raw == null ? null
-                        : NosUploader.uploadImage(getContext(), raw, guessMime(raw.getName()),
+                        : NosUploader.uploadImage(appContext, raw, guessMime(raw.getName()),
                         percent -> postUploadProgress(coverKey, percent / 2));
-                NosUploader.NosFile squareNos = square == null ? null
-                        : NosUploader.uploadImage(getContext(), square, "image/jpeg",
+                NosUploader.NosFile squareNos = effectiveSquare == null ? null
+                        : NosUploader.uploadImage(appContext, effectiveSquare, "image/jpeg",
                         percent -> postUploadProgress(coverKey, 50 + percent / 2));
                 main.post(() -> {
                     endUploadTask(coverKey);
@@ -1446,10 +1479,14 @@ public class AlbumUploadView extends FrameLayout {
         statusView.setText("正在读取文件夹…");
         executor.execute(() -> {
             List<File> found = new ArrayList<>();
-            walk(root, found, 0);
+            int[] failedCount = {0};
+            walk(root, found, failedCount, 0);
+            final int failed = failedCount[0];
             main.post(() -> {
                 if (found.isEmpty()) {
-                    statusView.setText(getContext().getString(R.string.au_folder_empty));
+                    statusView.setText(failed > 0
+                            ? getContext().getString(R.string.au_import_partial, failed)
+                            : getContext().getString(R.string.au_folder_empty));
                     return;
                 }
                 int start = songs.size();
@@ -1466,12 +1503,15 @@ public class AlbumUploadView extends FrameLayout {
                     resolveSongName(song);
                     uploadSong(song);
                 }
-                statusView.setText("已导入 " + found.size() + " 个音频");
+                String baseMsg = getContext().getString(R.string.au_folder_imported, found.size());
+                statusView.setText(failed > 0
+                        ? baseMsg + " · " + getContext().getString(R.string.au_import_partial, failed)
+                        : baseMsg);
             });
         });
     }
 
-    private void walk(DocumentFile dir, List<File> out, int depth) {
+    private void walk(DocumentFile dir, List<File> out, int[] failedCount, int depth) {
         if (dir == null || depth > 8 || out.size() >= 300) {
             return;
         }
@@ -1481,13 +1521,14 @@ public class AlbumUploadView extends FrameLayout {
                 return;
             }
             if (child.isDirectory()) {
-                walk(child, out, depth + 1);
+                walk(child, out, failedCount, depth + 1);
             } else if (isAudio(child.getName())) {
                 try {
                     out.add(copyToCache(child.getUri(), "upload-audio",
                             guessAudioExt(child.getUri())));
                 } catch (Exception ignored) {
-                    // 单个文件失败不阻塞整个文件夹
+                    // 单个文件失败不阻塞整个文件夹，但计入失败数如实反馈（P3-05）
+                    failedCount[0]++;
                 }
             }
         }
@@ -2281,21 +2322,37 @@ public class AlbumUploadView extends FrameLayout {
     // 工具
     // ------------------------------------------------------------------
 
-    /** 在目录内取一个不冲突的文件名：重名时追加 (2)、(3)…，保留扩展名。 */
-    private File uniqueFile(File dir, String name) {
-        File out = new File(dir, name);
-        if (!out.exists()) {
-            return out;
+    /**
+     * 在目录内原子占位一个不冲突的文件（P3-05）：重名时追加 (2)、(3)…，保留扩展名；
+     * 使用 {@link File#createNewFile()} 避免并发导入时两个线程拿到同一文件名互相覆盖。
+     */
+    @Nullable
+    static File createUniqueFile(File dir, String name) {
+        if (dir == null || name == null || name.isEmpty()) {
+            return null;
+        }
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            return null;
         }
         int dot = name.lastIndexOf('.');
         String stem = dot > 0 ? name.substring(0, dot) : name;
         String tail = dot > 0 ? name.substring(dot) : "";
-        int index = 1;
-        while (out.exists() && index < 999) {
-            index++;
-            out = new File(dir, stem + " (" + index + ")" + tail);
+        for (int index = 1; index <= 999; index++) {
+            String candidateName = index == 1 ? name : stem + " (" + index + ")" + tail;
+            File candidate = new File(dir, candidateName);
+            try {
+                if (candidate.createNewFile()) {
+                    return candidate;
+                }
+            } catch (Exception ignored) {
+                // 冲突或暂时不可写，尝试下一个序号
+            }
         }
-        return out;
+        try {
+            return File.createTempFile("import-", tail.isEmpty() ? ".tmp" : tail, dir);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private File copyToCache(Uri uri, String dirName, String ext) throws Exception {
@@ -2310,9 +2367,11 @@ public class AlbumUploadView extends FrameLayout {
         if (!name.contains(".")) {
             name = name + "." + ext;
         }
-        // 保留原始文件名（歌名与「当前文件」都要靠它），重名时用序号兜底，
-        // 不再拼毫秒时间戳，否则会把 "1792938469390-" 带进歌名
-        File out = uniqueFile(dir, name);
+        // 保留原始文件名（歌名与「当前文件」都要靠它），重名时原子占位序号兜底（P3-05）
+        File out = createUniqueFile(dir, name);
+        if (out == null) {
+            throw new IllegalStateException("无法分配缓存文件");
+        }
         ContentResolver resolver = getContext().getContentResolver();
         try (InputStream in = resolver.openInputStream(uri);
              OutputStream os = new FileOutputStream(out)) {

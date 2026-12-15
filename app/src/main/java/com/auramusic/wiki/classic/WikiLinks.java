@@ -18,7 +18,10 @@ import androidx.annotation.Nullable;
  * 规则完全一致：
  * <ul>
  *   <li>艺人（1） → {@code /artist?id=}</li>
- *   <li>专辑（2）/ 补充专辑（101） → {@code /album?id=}</li>
+ *   <li>专辑（2） → {@code /album?id=}</li>
+ *   <li>补充专辑（101）→ 按审核状态分流：审核通过后 {@code bizId} 是新建的专辑 ID，
+ *       指向 {@code /album?id=}；待审核 / 审核中 / 未采纳时 {@code bizId} 是艺人 ID，
+ *       指向 {@code /artist?id=}（此时专辑还没被创建）</li>
  *   <li>歌曲（3）/ 歌词（5）/ 翻译歌词（6）→ {@code /song?id=}（歌词与翻译依附于歌曲）</li>
  *   <li>其它未收录类型 / 类型未知 → 兜底 {@code /song?id=}</li>
  * </ul>
@@ -63,14 +66,88 @@ public final class WikiLinks {
         switch (type) {
             case NetEaseWikiClient.TYPE_ARTIST:
                 return artistUrl(String.valueOf(id));
-            case NetEaseWikiClient.TYPE_ALBUM:
             case NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT:
+                // 补充专辑的 bizId 语义随状态变化，具体分流在 urlFor(Contribution)
+                return albumUrl(id);
+            case NetEaseWikiClient.TYPE_ALBUM:
                 return albumUrl(id);
             case NetEaseWikiClient.TYPE_SONG:
             case NetEaseWikiClient.TYPE_LYRIC:
             case NetEaseWikiClient.TYPE_LYRIC_TRANSLATION:
             default:
                 return songUrl(id);
+        }
+    }
+
+    /**
+     * 按条目生成外链（带审核状态判断，供复制链接 / 打开页面 / 表单按钮统一使用）。
+     *
+     * <p>补充专辑在待审核、审核中、未采纳时 {@code bizId} 是艺人 ID（专辑尚未创建），
+     * 只有审核通过后才是专辑 ID。因此这里按状态选择艺人页或专辑页，
+     * 避免复制出打开即 404 的链接。
+     */
+    @Nullable
+    public static String urlFor(Contribution item) {
+        if (item == null) {
+            return null;
+        }
+        long resolvedAlbum = AlbumTargetResolver.cachedAlbumId(item);
+        if (resolvedAlbum > 0L && ContributionActions.isAlbumTarget(item)) {
+            return albumUrl(resolvedAlbum);
+        }
+        long id = WikiIdParser.parse(item.targetId);
+        if (item.routeType() == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT
+                && !AlbumTargetResolver.isResolvableSupplementStatus(item.status)
+                && WikiIdParser.isValid(id)) {
+            return artistUrl(String.valueOf(id));
+        }
+        if (item.routeType() == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT
+                && item.artistId > 0L && id == item.artistId) {
+            // 刚通过但尚未解析出新专辑 ID 时，暂回退到艺人页而非无效的 /album?id=<artistId>
+            return artistUrl(String.valueOf(id));
+        }
+        return urlFor(item.routeType(), id);
+    }
+
+    /**
+     * 生成唤起网易云 App 的深链（{@code orpheus://}）。
+     *
+     * <p>与网页链接一一对应：歌曲 → {@code orpheus://song/<id>}，
+     * 专辑 → {@code orpheus://album/<id>}，艺人 → {@code orpheus://artist/<id>}。
+     * 补充专辑未审核通过时 bizId 是艺人 ID，按艺人页处理；若已解析到真实新专辑 ID 则直达专辑页。
+     *
+     * @return 深链；id 非法时返回 {@code null}
+     */
+    @Nullable
+    public static String appSchemeUrl(Contribution item) {
+        if (item == null) {
+            return null;
+        }
+        long resolvedAlbum = AlbumTargetResolver.cachedAlbumId(item);
+        if (resolvedAlbum > 0L && ContributionActions.isAlbumTarget(item)) {
+            return "orpheus://album/" + resolvedAlbum;
+        }
+        long id = WikiIdParser.parse(item.targetId);
+        if (!WikiIdParser.isValid(id)) {
+            return null;
+        }
+        int type = item.routeType();
+        if (type == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT
+                && (!AlbumTargetResolver.isResolvableSupplementStatus(item.status)
+                || (item.artistId > 0L && id == item.artistId))) {
+            return "orpheus://artist/" + id;
+        }
+        switch (type) {
+            case NetEaseWikiClient.TYPE_ARTIST:
+                return "orpheus://artist/" + id;
+            case NetEaseWikiClient.TYPE_ALBUM:
+            case NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT:
+                return "orpheus://album/" + id;
+            case NetEaseWikiClient.TYPE_SONG:
+            case NetEaseWikiClient.TYPE_LYRIC:
+            case NetEaseWikiClient.TYPE_LYRIC_TRANSLATION:
+            default:
+                return "orpheus://song/" + id;
         }
     }
 

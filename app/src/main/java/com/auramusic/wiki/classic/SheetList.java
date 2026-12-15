@@ -169,6 +169,7 @@ final class SheetList {
             rowHeight = context.getResources().getDimensionPixelSize(R.dimen.item_height_one_line);
             dialog = new BottomSheetDialog(context);
             dialog.setContentView(root);
+            CouiStyleHelper.applyBottomSheetChrome(dialog, root);
         }
 
         /** 列表最多占屏幕 6 成高，超出后在抽屉内部滚动。 */

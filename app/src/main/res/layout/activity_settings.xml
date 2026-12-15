@@ -85,6 +85,18 @@
                         app:md3Title="@string/settings_group_display"
                         app:md3TrailingMode="chevron" />
 
+                    <com.auramusic.wiki.classic.Md3ListItemView
+                        android:id="@+id/entry_contrib"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="@dimen/settings_row_inset"
+                        android:paddingEnd="@dimen/settings_row_inset"
+                        app:md3IconTileColor="tertiary"
+                        app:md3LeadingIcon="@drawable/ic_tune"
+                        app:md3Supporting="@string/settings_contrib_desc"
+                        app:md3Title="@string/settings_group_contrib"
+                        app:md3TrailingMode="chevron" />
+
                 </LinearLayout>
 
             </com.google.android.material.card.MaterialCardView>
@@ -218,6 +230,18 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
+
+                    <com.auramusic.wiki.classic.Md3ListItemView
+                        android:id="@+id/entry_backup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="@dimen/settings_row_inset"
+                        android:paddingEnd="@dimen/settings_row_inset"
+                        app:md3IconTileColor="primary"
+                        app:md3LeadingIcon="@drawable/ic_storage"
+                        app:md3Supporting="@string/settings_backup_summary"
+                        app:md3Title="@string/settings_group_backup"
+                        app:md3TrailingMode="chevron" />
 
                     <com.auramusic.wiki.classic.Md3ListItemView
                         android:id="@+id/entry_update"

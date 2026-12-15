@@ -87,6 +87,7 @@ final class UpdateSheet {
 
         dialog = new BottomSheetDialog(activity);
         dialog.setContentView(root);
+        CouiStyleHelper.applyBottomSheetChrome(dialog, root);
         if (longNotes) {
             // 长说明：内容撑满抽屉可用高度，说明区占满剩余空间并可滚动；
             // 抽屉默认停在半屏，拖杆上拖即可看全文。
@@ -195,6 +196,10 @@ final class UpdateSheet {
 
     static void show(Activity activity, UpdateChecker.Release release) {
         if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        if (AppearanceManager.isCoui(activity)) {
+            CouiBusinessSheets.showUpdate(activity, release);
             return;
         }
         new UpdateSheet(activity, release).present();

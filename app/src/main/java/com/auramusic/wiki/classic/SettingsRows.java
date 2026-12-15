@@ -171,12 +171,18 @@ final class SettingsRows {
             row.setLeadingIcon(iconRes, iconTone);
         }
         MaterialSwitch button = row.setTrailingSwitch();
+        // 每行分配独立 id：所有设置行的开关都叫 switch_item 时，Activity 重建后的
+        // 窗口状态恢复会按同一个 id 把整页开关覆盖成某一行的旧值（表现为点了又弹回去）。
+        button.setId(View.generateViewId());
         button.setChecked(checked);
+        button.setSaveEnabled(false);
         if (listener != null) {
-            button.setOnCheckedChangeListener(listener);
+            // 用「点击」而不是「选中状态变化」作为用户操作信号：
+            // 状态恢复、外部回填等程序化 setChecked 不会再被当成用户操作而反复重建页面。
+            button.setOnClickListener(v -> listener.onCheckedChanged(button, button.isChecked()));
         }
         // 整行可点：与参考应用一致，点文字区域也能切换
-        row.setOnClickListener(v -> button.toggle());
+        row.setOnClickListener(v -> button.performClick());
         attachRow(container, row, asCards);
         return button;
     }
@@ -206,8 +212,11 @@ final class SettingsRows {
      */
     private static MaterialCardView createRowCard(Context context) {
         MaterialCardView card = new MaterialCardView(context);
-        int radius = Math.round(8f * context.getResources().getDisplayMetrics().density);
-        int gap = Math.round(4f * context.getResources().getDisplayMetrics().density);
+        float density = context.getResources().getDisplayMetrics().density;
+        // 初始 8dp：真正的分位置圆角由 applyGroupedCorners 统一收边，
+        // COUI 的轮廓光与 20dp 卡片令牌交给 applyCardChrome（与旧版一致）
+        int radius = Math.round(8f * density);
+        int gap = Math.round(4f * density);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -219,6 +228,9 @@ final class SettingsRows {
         card.setRadius(radius);
         card.setCardElevation(0f);
         card.setStrokeWidth(0);
+        if (AppearanceManager.isCoui(context)) {
+            CouiStyleHelper.applyCardChrome(card, context);
+        }
         // 行内的水波纹是矩形，必须按卡片圆角裁剪，否则按下时会溢出四个角
         card.setClipToOutline(true);
         card.setClipChildren(true);
@@ -271,10 +283,14 @@ final class SettingsRows {
                         com.google.android.material.R.attr.colorSurfaceContainerHighest));
                 host.setStrokeWidth(0);
                 host.setRadius(context.getResources().getDimension(R.dimen.shape_card));
+                // COUI：整卡分组同样收成 20dp 圆角并加轮廓光
+                CouiStyleHelper.applyCardChrome(host, context);
             }
             // 水波纹按分组卡圆角裁剪：首行只圆上角、末行只圆下角，避免矩形水波纹
             // 溢出分组卡的四个圆角（只要 top/bottom 两处是直角就会看到方形）。
             applyGroupedRowRipples(container);
+            // COUI：分组卡内补发丝分割线（参考应用的分组列表特征）
+            applyCouiDividers(container);
             return;
         }
         Context context = container.getContext();
@@ -305,7 +321,8 @@ final class SettingsRows {
             host.setStrokeWidth(0);
             host.setRadius(0f);
         }
-        container.setPadding(0, container.getPaddingTop(), 0, container.getPaddingBottom());
+        // 独立卡片模式下每行自带 4dp 间距与圆角，容器再保留上下内边距会多出一大段空白
+        container.setPadding(0, 0, 0, 0);
         // 分组里的说明文字不是行，不会被包卡；容器取消左右内边距后要自己补回来，
         // 否则会与行卡内的文字列对不齐
         int textInsetV = Math.round(8f * context.getResources().getDisplayMetrics().density);
@@ -319,8 +336,100 @@ final class SettingsRows {
     }
 
     /**
-     * 独立卡片组的圆角：首卡的上两角、末卡的下两角用大圆角（与页面其他卡一致），
-     * 其余相邻缝隙处的角用小圆角，形成「整组一张卡被切开」的观感。
+     * 整卡分组模式下为相邻设置行补一条发丝分割线（仅 COUI）。
+     *
+     * <p>参考应用的分组卡内行与行之间有一条极淡的分割线，这是 COUI 列表最直观的
+     * 形态特征之一；分割线从文字左缘起画（避开前导图标），与行内容列对齐。
+     *
+     * <p>幂等：每次调用先清除上一次插入的分割线，再按当前行顺序重建。
+     */
+    static void applyCouiDividers(@Nullable LinearLayout container) {
+        if (container == null) {
+            return;
+        }
+        final Context context = container.getContext();
+        for (int i = container.getChildCount() - 1; i >= 0; i--) {
+            View child = container.getChildAt(i);
+            if (child.getTag(R.id.tag_cou_divider) != null) {
+                container.removeViewAt(i);
+            }
+        }
+        if (!AppearanceManager.isCoui(context) || AppearanceManager.rowsAsCards(context)) {
+            return;
+        }
+        final float density = context.getResources().getDisplayMetrics().density;
+        final int inset = context.getResources().getDimensionPixelSize(R.dimen.settings_row_inset);
+        final int thickness = Math.max(1, Math.round(0.5f * density));
+        for (int i = container.getChildCount() - 1; i >= 0; i--) {
+            View current = container.getChildAt(i);
+            if (!(current instanceof Md3ListItemView)) {
+                continue;
+            }
+            boolean hasNextRow = false;
+            for (int j = i + 1; j < container.getChildCount(); j++) {
+                if (container.getChildAt(j) instanceof Md3ListItemView) {
+                    hasNextRow = true;
+                    break;
+                }
+            }
+            if (!hasNextRow) {
+                continue;
+            }
+            // 按当前行实际的前导图标 / 彩色底托状态计算文字左缘，开关底托时始终像素级对齐
+            int textInset = inset + ((Md3ListItemView) current).getLeadingTextOffsetPx();
+            View divider = new View(context);
+            divider.setTag(R.id.tag_cou_divider, Boolean.TRUE);
+            divider.setBackgroundColor(CouiStyleHelper.dividerColor(context));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, thickness);
+            lp.setMarginStart(textInset);
+            lp.setMarginEnd(inset);
+            container.addView(divider, i + 1, lp);
+        }
+    }
+
+    /**
+     * 递归刷新页面内所有已挂载 COUI 发丝分割线的分组容器。
+     *
+     * <p>切换「彩色图标底托」开关后，图标区宽度会变化，这里实时重算每条分割线的左缩进。
+     */
+    static void refreshCouiDividers(@Nullable View root) {
+        if (root == null) {
+            return;
+        }
+        if (root instanceof LinearLayout) {
+            LinearLayout group = (LinearLayout) root;
+            boolean hasDivider = false;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (group.getChildAt(i).getTag(R.id.tag_cou_divider) != null) {
+                    hasDivider = true;
+                    break;
+                }
+            }
+            if (hasDivider) {
+                applyCouiDividers(group);
+                return;
+            }
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                refreshCouiDividers(group.getChildAt(i));
+            }
+        }
+    }
+
+    /**
+     * 独立分组卡片的圆角规范（与旧版一致）：
+     *
+     * <ul>
+     *   <li><b>首卡</b>：上两角大圆角（{@code shape_card}），下两角小圆角（{@code shape_sm}）；</li>
+     *   <li><b>中间卡</b>：四角小圆角；</li>
+     *   <li><b>末卡</b>：上两角小圆角，下两角大圆角。</li>
+     * </ul>
+     *
+     * 这样整组读起来是「一张分组卡按行切开、行间留 4dp 缝」，接缝处不会出现
+     * 「大圆角对撞」的突兀感。
      *
      * @param container 由 {@link #attachRow} 以卡片形式填充的容器
      */
@@ -347,21 +456,22 @@ final class SettingsRows {
             }
             boolean first = index == 0;
             boolean last = index == count - 1;
-            ShapeAppearanceModel model = new ShapeAppearanceModel.Builder()
+            MaterialCardView card = (MaterialCardView) child;
+            card.setShapeAppearanceModel(new ShapeAppearanceModel.Builder()
                     .setTopLeftCornerSize(first ? outer : inner)
                     .setTopRightCornerSize(first ? outer : inner)
                     .setBottomLeftCornerSize(last ? outer : inner)
                     .setBottomRightCornerSize(last ? outer : inner)
-                    .build();
-            ((MaterialCardView) child).setShapeAppearanceModel(model);
+                    .build());
+            // 打标记：窗口级的 COUI 卡片几何遍历不得再把这张卡的圆角抹平成统一值
+            card.setTag(R.id.tag_cou_corner, Boolean.TRUE);
             index++;
         }
-        // 行内水波纹同步使用与卡片一致的四角半径（首卡上角大、末卡下角大），
-        // 这样即使子视图绘制不受轮廓裁剪，按下也不会露出矩形边角。
+        // 行内水波纹同步使用与卡片一致的四角半径，按下时不会露出矩形边角
         applyCardRowRipples(container);
     }
 
-    /** 独立卡片模式：让每张卡里的行使用与卡片相同的圆角涟漪。 */
+    /** 独立卡片模式：让每张卡里的行使用与卡片一致的四角圆角涟漪。 */
     private static void applyCardRowRipples(LinearLayout container) {
         int count = 0;
         for (int i = 0; i < container.getChildCount(); i++) {
@@ -444,6 +554,22 @@ final class SettingsRows {
         row.setEnabled(enabled);
         row.setClickable(enabled);
         row.setAlpha(enabled ? 1f : 0.5f);
+    }
+
+    /** 启用 / 置灰一行开关设置项：同步联动整行（避免开关禁用了但点文字区域仍响应或未置灰）。 */
+    static void setSwitchRowEnabled(@Nullable MaterialSwitch sw, boolean enabled) {
+        if (sw == null) {
+            return;
+        }
+        sw.setEnabled(enabled);
+        android.view.ViewParent parent = sw.getParent();
+        while (parent instanceof View) {
+            if (parent instanceof Md3ListItemView) {
+                setRowEnabled((View) parent, enabled);
+                return;
+            }
+            parent = parent.getParent();
+        }
     }
 
     /**

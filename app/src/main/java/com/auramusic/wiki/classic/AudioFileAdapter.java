@@ -210,6 +210,7 @@ final class AudioFileAdapter extends RecyclerView.Adapter<AudioFileAdapter.Holde
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         View view = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.item_audio_file, parent, false);
+        CouiStyleHelper.applyCardsIn(parent.getContext(), view);
         return new Holder(view);
     }
 

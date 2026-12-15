@@ -98,7 +98,7 @@ final class CoverResolver {
             // 列表接口返回的往往是网易云的默认灰底音符占位图，歌词 / 翻译则完全没有封面。
             // 因此除补充专辑外，一律按 bizId 取实体封面覆盖，保证同一首歌在各标签页一致。
             if (item.routeType() == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT
-                    && CoverLoader.isAllowed(item.coverUrl)) {
+                    && CoverLoader.canLoad(item.coverUrl)) {
                 continue;
             }
             String id = item.targetId == null ? "" : item.targetId.trim();
@@ -188,7 +188,7 @@ final class CoverResolver {
             int filled = prefilled;
             for (Map.Entry<String, List<Contribution>> entry : groups.entrySet()) {
                 String url = resolved.get(entry.getKey());
-                if (url == null || url.isEmpty() || !CoverLoader.isAllowed(url)) {
+                if (url == null || url.isEmpty() || !CoverLoader.canLoad(url)) {
                     continue;
                 }
                 cache.put(entry.getKey(), url);

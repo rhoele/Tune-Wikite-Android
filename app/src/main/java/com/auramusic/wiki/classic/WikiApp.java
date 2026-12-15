@@ -21,7 +21,11 @@ public class WikiApp extends Application {
         AppearanceManager.applyDefaultNightMode(this);
 
         DynamicColorsOptions options = new DynamicColorsOptions.Builder()
-                .setPrecondition((activity, theme) -> AppearanceManager.isDynamicPalette(activity))
+                .setPrecondition((activity, theme) -> AppearanceManager.isDynamicPalette(activity)
+                        // COUI 关闭「跟随 Material 配色」时要用自带预设配色，
+                        // 此时不能再让动态取色把语义色覆盖掉
+                        && (!AppearanceManager.isCoui(activity)
+                        || AppearanceManager.couiFollowMaterial(activity)))
                 .build();
         // 仅作用于 Activity 主题，Service 等非界面组件不受影响
         DynamicColors.applyToActivitiesIfAvailable(this, options);

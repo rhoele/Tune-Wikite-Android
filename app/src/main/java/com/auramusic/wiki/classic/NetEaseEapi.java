@@ -1,10 +1,16 @@
 package com.auramusic.wiki.classic;
 
+import android.content.Context;
+
+import androidx.annotation.Nullable;
+
 import org.json.JSONObject;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
@@ -63,14 +69,30 @@ final class NetEaseEapi {
      */
     static JSONObject post(String apiPath, JSONObject payload, String deviceId, String cookie,
                            Http.CancelToken token) throws WikiException {
-        String params = encrypt(apiPath, payload, deviceId, cookie);
+        return post(null, apiPath, payload, deviceId, cookie, token);
+    }
+
+    /**
+     * 发起一次带上下文的 EAPI 加密 POST（写操作传入 {@code context} 以启用 Watchman 实时反作弊令牌）。
+     */
+    static JSONObject post(@Nullable Context context, String apiPath, JSONObject payload,
+                           String deviceId, String cookie, Http.CancelToken token)
+            throws WikiException {
+        // 易盾反作弊 Token：写操作（评论 / 收藏 / 关注）优先通过 Watchman 实时生成，
+        // 失败再降级 /v3/b，详见 NetEaseGuard。
+        String guard = NetEaseGuard.checkToken(context, token);
+        String params = encrypt(apiPath, payload, deviceId, cookie, guard);
         // 参考实现拼的是 "https://interface3.music.163.com/e" + apiPath + "/"，
         // 与 eapi 前缀等价；末尾斜杠保持一致，避免个别网关按严格路径匹配时 404。
         String url = BASE_URL + (apiPath.startsWith(API_PREFIX)
                 ? apiPath.substring(API_PREFIX.length()) : apiPath) + "/";
 
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (!guard.isEmpty()) {
+            headers.put("X-antiCheatToken", guard);
+        }
         String body = Http.postForm(url, "params=" + urlEncode(params), UA, REFERER, null,
-                cookieHeader(deviceId, cookie), token);
+                cookieHeader(deviceId, cookie, guard), token, headers);
         return parse(body);
     }
 
@@ -79,6 +101,17 @@ final class NetEaseEapi {
     /** 供单测校验报文格式；生产路径请走 {@link #post}。 */
     static String encrypt(String apiPath, JSONObject payload, String deviceId, String cookie)
             throws WikiException {
+        return encrypt(apiPath, payload, deviceId, cookie, "");
+    }
+
+    /**
+     * 生成一次 EAPI 加密载荷。
+     *
+     * @param checkToken 易盾反作弊 Token，可为空；非空时同时写进 header 与 Cookie，
+     *                   让服务端在任何一条校验路径上都能取到
+     */
+    static String encrypt(String apiPath, JSONObject payload, String deviceId, String cookie,
+                          String checkToken) throws WikiException {
         try {
             JSONObject body = payload == null ? new JSONObject() : new JSONObject(payload.toString());
 
@@ -97,6 +130,9 @@ final class NetEaseEapi {
             String musicU = cookieValue(cookie, "MUSIC_U", null);
             if (musicU != null) {
                 header.put("MUSIC_U", musicU);
+            }
+            if (checkToken != null && !checkToken.isEmpty()) {
+                header.put("checkToken", checkToken);
             }
             body.put("header", header.toString());
 
@@ -124,9 +160,10 @@ final class NetEaseEapi {
 
     /**
      * 构造请求 Cookie 头：原 APK 固定前置 {@code os=android; appver=...; deviceId=...; channel=xiaomi}，
-     * 再按需追加 {@code MUSIC_U} 与 {@code __csrf}。
+     * 再按需追加 {@code MUSIC_U}、{@code __csrf}、{@code checkToken} 及设备指纹字段，
+     * 避免 App 写通道丢失 {@link NetEaseIdentity} 补齐的会话指纹。
      */
-    private static String cookieHeader(String deviceId, String cookie) {
+    static String cookieHeader(String deviceId, String cookie, String checkToken) {
         StringBuilder sb = new StringBuilder("os=").append(OS)
                 .append("; appver=").append(APP_VER)
                 .append("; deviceId=").append(deviceId)
@@ -138,6 +175,20 @@ final class NetEaseEapi {
         String csrf = cookieValue(cookie, "__csrf", "");
         if (!csrf.isEmpty()) {
             sb.append("; __csrf=").append(csrf);
+        }
+        String[] fingerprints = {
+                "_ntes_nuid", "_ntes_nnid", "WNMCID", "NMTID",
+                "WEVNSM", "__remember_me", "ntes_kaola_ad",
+                "WM_TID", "WM_DID", "WM_NI", "WM_NIKE"
+        };
+        for (String key : fingerprints) {
+            String val = cookieValue(cookie, key, "");
+            if (!val.isEmpty()) {
+                sb.append("; ").append(key).append("=").append(val);
+            }
+        }
+        if (checkToken != null && !checkToken.isEmpty()) {
+            sb.append("; checkToken=").append(checkToken);
         }
         return sb.toString();
     }

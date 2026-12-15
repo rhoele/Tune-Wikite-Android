@@ -71,6 +71,40 @@ public final class WikiPrefs {
     private static final String KEY_CLOUD_LOTTERY_USED = "cloud_editor_lottery_used";
 
     // ------------------------------------------------------------------
+    // 贡献卡片快捷操作 / 歌单 / 固定评论（本轮新增）
+    // ------------------------------------------------------------------
+
+    /** 手势 → 动作映射（JSON 对象，键为 {@link ContributionGesture#id()}） */
+    public static final String KEY_CARD_ACTIONS = "contrib_card_actions_v1";
+    /** 加入歌单方式：{@link #PLAYLIST_MODE_FIXED} / {@link #PLAYLIST_MODE_CHOOSE} */
+    public static final String KEY_PLAYLIST_MODE = "contrib_playlist_mode";
+    /** 固定歌单 ID（long，0 表示未选择） */
+    public static final String KEY_PLAYLIST_ID = "contrib_playlist_id";
+    /** 固定歌单名称（仅用于界面展示，加入时仍以 ID 为准） */
+    public static final String KEY_PLAYLIST_NAME = "contrib_playlist_name";
+    /** 固定歌单封面（仅用于设置页展示） */
+    public static final String KEY_PLAYLIST_COVER = "contrib_playlist_cover";
+    /** 固定歌单集合（JSON 数组，多选；旧版单歌单键在首次读取时迁移进来） */
+    public static final String KEY_PLAYLISTS = "contrib_playlists_v1";
+    /** 歌单抽屉排序方式（default 默认排序 / recent 按最近收藏时间排序） */
+    public static final String KEY_PLAYLIST_SORT = "contrib_playlist_sort";
+    /** 本地近期加入歌单时间戳缓存（JSON 对象：{playlistId: epochMs}），弥补接口缓存延迟 */
+    public static final String KEY_PLAYLIST_RECENT_USAGE = "contrib_playlist_recent_usage_v1";
+    /** 专辑固定评论内容 */
+    public static final String KEY_COMMENT_ALBUM = "contrib_comment_album";
+    /** 单曲固定评论内容 */
+    public static final String KEY_COMMENT_SONG = "contrib_comment_song";
+    /** 是否关注歌词白名单进度（仅本机计划，不代表官方资格） */
+    public static final String KEY_WHITELIST_PLAN_LYRIC = "whitelist_plan_lyric";
+    /** 是否关注翻译白名单进度 */
+    public static final String KEY_WHITELIST_PLAN_TRANSLATION = "whitelist_plan_translation";
+
+    public static final String PLAYLIST_MODE_FIXED = "fixed";
+    public static final String PLAYLIST_MODE_CHOOSE = "choose";
+    public static final String PLAYLIST_SORT_DEFAULT = "default";
+    public static final String PLAYLIST_SORT_RECENT = "recent";
+
+    // ------------------------------------------------------------------
     // 交互与动效（第二阶段：控件体验 / 导航栏 / 转场）
     // ------------------------------------------------------------------
 
@@ -78,6 +112,14 @@ public final class WikiPrefs {
     public static final String KEY_HAPTICS = "ui_haptics_enabled";
     /** 振动强度档位（{@link AppearanceManager#HAPTIC_LIGHT} 等） */
     public static final String KEY_HAPTIC_LEVEL = "ui_haptic_level";
+    /** 场景触感：卡片手势触发（滑动 / 长按 / 快捷动作） */
+    public static final String KEY_HAPTIC_SCENE_GESTURE = "ui_haptic_scene_gesture";
+    /** 场景触感：底栏与标签页切换 */
+    public static final String KEY_HAPTIC_SCENE_NAV = "ui_haptic_scene_nav";
+    /** 场景触感：分页胶囊拖动与滑块调节 */
+    public static final String KEY_HAPTIC_SCENE_PAGER = "ui_haptic_scene_pager";
+    /** 场景触感：提交、发评与操作完成确认 */
+    public static final String KEY_HAPTIC_SCENE_ACTION = "ui_haptic_scene_action";
     /** 动效强度（0 表示关闭动效，1 标准，>1 强调） */
     public static final String KEY_MOTION_SCALE = "ui_motion_scale";
     /** 底部导航栏样式（floating 悬浮胶囊 / attached 贴底通栏） */
@@ -94,6 +136,20 @@ public final class WikiPrefs {
     public static final String KEY_ROW_STYLE = "ui_row_style";
     /** 色彩方案变体（tonal / vibrant / expressive / neutral），与种子色相互独立 */
     public static final String KEY_SCHEME_VARIANT = "appearance_scheme_variant";
+    /** 界面风格（classic 原版 / coui 风格），与深浅色模式完全独立 */
+    public static final String KEY_UI_STYLE = "appearance_ui_style";
+    /** COUI 模式下是否跟随上方 Material 调色板；关闭则使用 COUI 原生预设配色 */
+    public static final String KEY_COUI_FOLLOW_MATERIAL = "appearance_coui_follow_material";
+    /** COUI 组件表面轮廓光（描边与内光晕）开关 */
+    public static final String KEY_COUI_RIM_LIGHT = "appearance_coui_rim_light";
+    /** COUI 17 实时材质模糊（顶栏 / 底栏 / 弹窗毛玻璃，独立于页面切换模糊） */
+    public static final String KEY_COUI_MATERIAL_BLUR = "appearance_coui_material_blur";
+    /** COUI 17 实时材质模糊强度（0 轻 / 1 标准 / 2 浓） */
+    public static final String KEY_COUI_BLUR_STRENGTH = "appearance_coui_blur_strength";
+    /** 迷你音频预览悬浮封面停靠侧（true = 右侧，false = 左侧） */
+    public static final String KEY_MINI_PLAYER_RIGHT = "audio_mini_player_right";
+    /** 迷你音频预览悬浮封面纵向相对位置（0.16f .. 0.78f） */
+    public static final String KEY_MINI_PLAYER_Y = "audio_mini_player_y_fraction";
     /** 默认外观变更的一次性提示是否已展示（老用户升级后解释为什么外观变了） */
     public static final String KEY_APPEARANCE_NOTICE = "ui_appearance_notice_shown";
 
@@ -377,5 +433,315 @@ public final class WikiPrefs {
             arr.put(item);
         }
         get(context).edit().putString(KEY_COMPANY_HISTORY, arr.toString()).apply();
+    }
+
+    // ------------------------------------------------------------------
+    // 贡献卡片快捷操作
+    // ------------------------------------------------------------------
+
+    /**
+     * 某个手势当前绑定的动作。
+     *
+     * <p>读取顺序：已保存映射 → 默认映射。配置损坏、键缺失、或保存了不适用于该手势的
+     * 动作（例如旧版本把固定评论绑到了滑动）时，一律回退默认值，保证界面与行为一致。
+     */
+    public static ContributionAction cardAction(Context context, ContributionGesture gesture) {
+        if (gesture == null) {
+            return ContributionAction.NONE;
+        }
+        String raw = get(context).getString(KEY_CARD_ACTIONS, "");
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                org.json.JSONObject object = new org.json.JSONObject(raw);
+                ContributionAction action = ContributionAction.fromId(
+                        object.optString(gesture.id(), ""));
+                if (action != ContributionAction.NONE && action.supports(gesture)) {
+                    return action;
+                }
+                // 明确保存了 none（或未知值）时尊重配置，不再回落到默认动作
+                if ("none".equals(object.optString(gesture.id(), ""))) {
+                    return ContributionAction.NONE;
+                }
+            } catch (Exception ignored) {
+                // 配置损坏：按默认映射处理
+            }
+        }
+        return ContributionAction.defaultFor(gesture);
+    }
+
+    /** 保存单个手势的动作；不适用于该手势的动作会被忽略。 */
+    public static void setCardAction(Context context, ContributionGesture gesture,
+                                     ContributionAction action) {
+        if (gesture == null || action == null || !action.supports(gesture)) {
+            return;
+        }
+        org.json.JSONObject object = cardActions(context);
+        try {
+            object.put(gesture.id(), action.id());
+        } catch (Exception ignored) {
+            return;
+        }
+        get(context).edit().putString(KEY_CARD_ACTIONS, object.toString()).apply();
+    }
+
+    /** 恢复全部默认映射（删除映射本身，读取时自然回到默认值）。 */
+    public static void resetCardActions(Context context) {
+        get(context).edit().remove(KEY_CARD_ACTIONS).apply();
+    }
+
+    private static org.json.JSONObject cardActions(Context context) {
+        String raw = get(context).getString(KEY_CARD_ACTIONS, "");
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                return new org.json.JSONObject(raw);
+            } catch (Exception ignored) {
+                // 损坏时按空配置重建
+            }
+        }
+        return new org.json.JSONObject();
+    }
+
+    // ------------------------------------------------------------------
+    // 歌单操作方式
+    // ------------------------------------------------------------------
+
+    /** 是否为「固定歌单」模式（默认每次选择，避免静默写入用户未确认的歌单）。 */
+    public static boolean playlistFixedMode(Context context) {
+        return PLAYLIST_MODE_FIXED.equals(
+                get(context).getString(KEY_PLAYLIST_MODE, PLAYLIST_MODE_CHOOSE));
+    }
+
+    public static void setPlaylistFixedMode(Context context, boolean fixed) {
+        get(context).edit()
+                .putString(KEY_PLAYLIST_MODE,
+                        fixed ? PLAYLIST_MODE_FIXED : PLAYLIST_MODE_CHOOSE)
+                .apply();
+    }
+
+    /** 歌单抽屉是否按「最近收藏时间」排序（默认优先显示最近收藏，含共享歌单被协作者更新后的置顶）。 */
+    public static boolean playlistSortByRecent(Context context) {
+        return !PLAYLIST_SORT_DEFAULT.equals(
+                get(context).getString(KEY_PLAYLIST_SORT, PLAYLIST_SORT_RECENT));
+    }
+
+    public static void setPlaylistSortByRecent(Context context, boolean byRecent) {
+        get(context).edit()
+                .putString(KEY_PLAYLIST_SORT,
+                        byRecent ? PLAYLIST_SORT_RECENT : PLAYLIST_SORT_DEFAULT)
+                .apply();
+    }
+
+    /** 记录本地刚刚向某歌单成功加入曲目的时间戳（与服务端 trackUpdateTime 取最大值）。 */
+    public static void recordPlaylistUsed(Context context, long playlistId, long timeMs) {
+        if (context == null || playlistId <= 0L || timeMs <= 0L) {
+            return;
+        }
+        String raw = get(context).getString(KEY_PLAYLIST_RECENT_USAGE, "");
+        org.json.JSONObject obj;
+        try {
+            obj = (raw != null && !raw.isEmpty()) ? new org.json.JSONObject(raw) : new org.json.JSONObject();
+        } catch (Exception ignored) {
+            obj = new org.json.JSONObject();
+        }
+        try {
+            obj.put(String.valueOf(playlistId), timeMs);
+        } catch (Exception ignored) {
+            return;
+        }
+        get(context).edit().putString(KEY_PLAYLIST_RECENT_USAGE, obj.toString()).apply();
+    }
+
+    /** 读取本地近期加入歌单时间戳映射。 */
+    public static java.util.Map<Long, Long> playlistRecentUsageMap(Context context) {
+        java.util.Map<Long, Long> map = new java.util.HashMap<>();
+        if (context == null) {
+            return map;
+        }
+        String raw = get(context).getString(KEY_PLAYLIST_RECENT_USAGE, "");
+        if (raw == null || raw.isEmpty()) {
+            return map;
+        }
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(raw);
+            java.util.Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                long id = WikiIdParser.parse(k);
+                long ts = obj.optLong(k, 0L);
+                if (id > 0L && ts > 0L) {
+                    map.put(id, ts);
+                }
+            }
+        } catch (Exception ignored) {
+            // 损坏时忽略
+        }
+        return map;
+    }
+
+    /** 固定歌单 ID；0 表示尚未选择。 */
+    public static long fixedPlaylistId(Context context) {
+        return get(context).getLong(KEY_PLAYLIST_ID, 0L);
+    }
+
+    public static String fixedPlaylistName(Context context) {
+        String v = get(context).getString(KEY_PLAYLIST_NAME, "");
+        return v == null ? "" : v;
+    }
+
+    public static String fixedPlaylistCover(Context context) {
+        String v = get(context).getString(KEY_PLAYLIST_COVER, "");
+        return v == null ? "" : v;
+    }
+
+    // ------------------------------------------------------------------
+    // 固定歌单（多选）
+    // ------------------------------------------------------------------
+
+    /** 一个已选的固定歌单。加入时只认 id，name / cover 仅用于设置页展示。 */
+    public static final class FixedPlaylist {
+        public final long id;
+        public final String name;
+        public final String coverUrl;
+
+        public FixedPlaylist(long id, String name, String coverUrl) {
+            this.id = id;
+            this.name = name == null ? "" : name;
+            this.coverUrl = coverUrl == null ? "" : coverUrl;
+        }
+    }
+
+    /**
+     * 已选的固定歌单列表。
+     *
+     * <p>旧版本只保存一个歌单（{@link #KEY_PLAYLIST_ID} 等三个键），首次读取时
+     * 迁移成集合后写回，之后统一读写 {@link #KEY_PLAYLISTS}，旧键保留不删，
+     * 避免降级安装时丢失用户设置。
+     */
+    public static List<FixedPlaylist> fixedPlaylists(Context context) {
+        List<FixedPlaylist> out = new ArrayList<>();
+        String raw = get(context).getString(KEY_PLAYLISTS, null);
+        if (raw == null) {
+            long legacyId = fixedPlaylistId(context);
+            if (legacyId > 0L) {
+                out.add(new FixedPlaylist(legacyId, fixedPlaylistName(context),
+                        fixedPlaylistCover(context)));
+                saveFixedPlaylists(context, out);
+            }
+            return out;
+        }
+        try {
+            JSONArray array = new JSONArray(raw);
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject item = array.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                long id = item.optLong("id", 0L);
+                if (id > 0L) {
+                    out.add(new FixedPlaylist(id, item.optString("name", ""),
+                            item.optString("cover", "")));
+                }
+            }
+        } catch (Exception ignored) {
+            // 损坏时按空集合处理，用户重新选择即可
+        }
+        return out;
+    }
+
+    /** 加入一个固定歌单；已存在同 ID 时不重复添加。 */
+    public static void addFixedPlaylist(Context context, long id, String name, String coverUrl) {
+        if (id <= 0L) {
+            return;
+        }
+        List<FixedPlaylist> list = fixedPlaylists(context);
+        for (FixedPlaylist existing : list) {
+            if (existing.id == id) {
+                return;
+            }
+        }
+        list.add(new FixedPlaylist(id, name, coverUrl));
+        saveFixedPlaylists(context, list);
+    }
+
+    public static void clearFixedPlaylists(Context context) {
+        saveFixedPlaylists(context, new ArrayList<>());
+    }
+
+    private static void saveFixedPlaylists(Context context, List<FixedPlaylist> list) {
+        JSONArray array = new JSONArray();
+        if (list != null) {
+            for (FixedPlaylist item : list) {
+                try {
+                    org.json.JSONObject node = new org.json.JSONObject();
+                    node.put("id", item.id);
+                    node.put("name", item.name);
+                    node.put("cover", item.coverUrl);
+                    array.put(node);
+                } catch (Exception ignored) {
+                    // 单条序列化失败不影响其余条目
+                }
+            }
+        }
+        get(context).edit().putString(KEY_PLAYLISTS, array.toString()).apply();
+    }
+
+    // ------------------------------------------------------------------
+    // 固定评论
+    // ------------------------------------------------------------------
+
+    /** 固定评论内容（默认空，需用户主动填写后才会发布）。 */
+    public static String fixedComment(Context context, boolean album) {
+        String v = get(context).getString(album ? KEY_COMMENT_ALBUM : KEY_COMMENT_SONG, "");
+        return v == null ? "" : v;
+    }
+
+    public static void setFixedComment(Context context, boolean album, String text) {
+        get(context).edit()
+                .putString(album ? KEY_COMMENT_ALBUM : KEY_COMMENT_SONG, text == null ? "" : text)
+                .apply();
+    }
+
+    // ------------------------------------------------------------------
+    // 白名单关注计划（本机目标，不代表官方申请状态）
+    // ------------------------------------------------------------------
+
+    public static boolean whitelistPlanLyric(Context context) {
+        return get(context).getBoolean(KEY_WHITELIST_PLAN_LYRIC, false);
+    }
+
+    public static void setWhitelistPlanLyric(Context context, boolean enabled) {
+        get(context).edit().putBoolean(KEY_WHITELIST_PLAN_LYRIC, enabled).apply();
+    }
+
+    public static boolean whitelistPlanTranslation(Context context) {
+        return get(context).getBoolean(KEY_WHITELIST_PLAN_TRANSLATION, false);
+    }
+
+    public static void setWhitelistPlanTranslation(Context context, boolean enabled) {
+        get(context).edit().putBoolean(KEY_WHITELIST_PLAN_TRANSLATION, enabled).apply();
+    }
+
+    // ------------------------------------------------------------------
+    // 迷你音频悬浮封面停靠位置记忆
+    // ------------------------------------------------------------------
+
+    public static boolean miniPlayerOnRight(Context context) {
+        return get(context).getBoolean(KEY_MINI_PLAYER_RIGHT, true);
+    }
+
+    public static float miniPlayerYFraction(Context context) {
+        float v = get(context).getFloat(KEY_MINI_PLAYER_Y, 0.68f);
+        if (Float.isNaN(v) || v < 0.06f || v > 0.90f) {
+            return 0.68f;
+        }
+        return v;
+    }
+
+    public static void setMiniPlayerDock(Context context, boolean onRight, float yFraction) {
+        float clamped = Math.max(0.06f, Math.min(0.90f, yFraction));
+        get(context).edit()
+                .putBoolean(KEY_MINI_PLAYER_RIGHT, onRight)
+                .putFloat(KEY_MINI_PLAYER_Y, clamped)
+                .apply();
     }
 }

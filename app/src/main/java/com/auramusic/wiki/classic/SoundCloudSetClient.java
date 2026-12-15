@@ -130,7 +130,15 @@ final class SoundCloudSetClient {
         if (lower.contains("on.soundcloud.com")) {
             return true;
         }
-        String path = pathPart(lower);
+        return isExplicitSet(url);
+    }
+
+    /** 仅当路径明确包含 /sets/ 或 /playlists/ 时为显式歌单链接（短链可能是单曲，允许回退单曲解析）。 */
+    static boolean isExplicitSet(String url) {
+        if (url == null) {
+            return false;
+        }
+        String path = pathPart(url.toLowerCase(Locale.ROOT));
         return path.contains("/sets/") || path.contains("/playlists/");
     }
 
@@ -505,6 +513,26 @@ final class SoundCloudSetClient {
         return "";
     }
 
+    /** 从单曲页 HTML 的 {@code __sc_hydration} 中直接提取 {@code hydratable=sound} 对象（单次请求即拿齐元数据）。 */
+    static JSONObject soundJsonFromHtml(String html) {
+        String json = extractHydration(html);
+        if (json == null) {
+            return null;
+        }
+        try {
+            JSONArray root = new JSONArray(json);
+            for (int i = 0; i < root.length(); i++) {
+                JSONObject item = root.optJSONObject(i);
+                if (item != null && "sound".equals(item.optString("hydratable"))) {
+                    return item.optJSONObject("data");
+                }
+            }
+        } catch (Exception ignored) {
+            // 页面结构变化时回落 api-v2
+        }
+        return null;
+    }
+
     /** 取出 {@code window.__sc_hydration = [...]} 里的数组文本。 */
     private static String extractHydration(String html) {
         int marker = html.indexOf("__sc_hydration");
@@ -552,8 +580,8 @@ final class SoundCloudSetClient {
 
     private static Page fetchPage(String urlStr, String userAgent) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", userAgent);
         conn.setRequestProperty("Accept", "text/html,application/xhtml+xml");

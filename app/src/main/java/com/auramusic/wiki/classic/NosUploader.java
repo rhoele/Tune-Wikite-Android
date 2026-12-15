@@ -218,9 +218,11 @@ final class NosUploader {
                 String reason = firstNonEmpty(payload.optString("message"),
                         payload.optString("msg"), root.optString("message"),
                         root.optString("msg"));
+                String detail = !reason.isEmpty()
+                        ? reason
+                        : (code != 200 ? "错误码 " + code : sanitizeBrief(body));
                 throw new IOException("上传凭证不完整"
-                        + (reason.isEmpty() ? "" : "：" + reason)
-                        + "（响应：" + brief(body) + "）");
+                        + (detail.isEmpty() ? "" : "：" + detail));
             }
             // 统一返回带顶层字段的对象，供 uploadWithToken 读取
             JSONObject normalized = new JSONObject();
@@ -235,7 +237,7 @@ final class NosUploader {
         } catch (IOException e) {
             throw e;
         } catch (Exception e) {
-            throw new IOException("上传凭证不是合法 JSON（响应：" + brief(body) + "）", e);
+            throw new IOException("上传凭证不是合法 JSON（摘要：" + sanitizeBrief(body) + "）", e);
         }
     }
 
@@ -266,12 +268,23 @@ final class NosUploader {
         return "";
     }
 
-    private static String brief(String body) {
+    /** 匹配 JSON 或键值对中可能暴露的上传凭据/密钥片段（P3-04）。 */
+    private static final java.util.regex.Pattern SENSITIVE_JSON_FIELD =
+            java.util.regex.Pattern.compile(
+                    "(?i)(\"(?:token|nosToken|objectKey|objectkey|secret|accessKey|cookie|music_u|sign|authorization)\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final java.util.regex.Pattern SENSITIVE_KV_FIELD =
+            java.util.regex.Pattern.compile(
+                    "(?i)\\b(MUSIC_U|token|nosToken|secret|authorization)=([^;\\s&\",}]+)");
+
+    /** 进 UI 前脱敏响应摘要，避免 token / 凭据片段进入错误提示文案（P3-04）。 */
+    static String sanitizeBrief(String body) {
         if (body == null) {
             return "";
         }
-        String one = body.replace('\n', ' ').trim();
-        return one.length() > 220 ? one.substring(0, 220) : one;
+        String one = body.replace('\r', ' ').replace('\n', ' ').trim();
+        one = SENSITIVE_JSON_FIELD.matcher(one).replaceAll("$1***$3");
+        one = SENSITIVE_KV_FIELD.matcher(one).replaceAll("$1=***");
+        return one.length() > 160 ? one.substring(0, 160) : one;
     }
 
     private static NosFile uploadWithToken(File file, JSONObject token, String mime, String md5,
@@ -375,7 +388,7 @@ final class NosUploader {
                 String detail = err == null ? ""
                         : new String(readAll(err, 4096), StandardCharsets.UTF_8);
                 throw new IOException("上传失败（HTTP " + code + "）"
-                        + (detail.isEmpty() ? "" : "：" + brief(detail)));
+                        + (detail.isEmpty() ? "" : "：" + sanitizeBrief(detail)));
             }
             InputStream in = conn.getInputStream();
             return in == null ? "" : new String(readAll(in, 16384), StandardCharsets.UTF_8);

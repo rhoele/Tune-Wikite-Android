@@ -86,6 +86,7 @@ final class AlbumSongAdapter extends RecyclerView.Adapter<AlbumSongAdapter.Holde
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         View view = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.item_album_song, parent, false);
+        CouiStyleHelper.applyCardsIn(parent.getContext(), view);
         return new Holder(view);
     }
 

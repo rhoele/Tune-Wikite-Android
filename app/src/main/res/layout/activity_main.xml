@@ -16,6 +16,8 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:background="?attr/colorSurface">
 
     <LinearLayout
@@ -524,6 +526,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="vertical">
 
             <!--
@@ -532,7 +536,7 @@
               切换进入「我的贡献」时整体向上滑入，离开时向下滑出。
               左右留白与底栏外边距一致，保证按钮与底栏边缘对齐。
             -->
-            <LinearLayout
+            <com.auramusic.wiki.classic.CouiFluidPagerBar
                 android:id="@+id/contrib_pager"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -617,7 +621,7 @@
                     android:src="@drawable/ic_last_page"
                     app:tint="?attr/colorOnSurfaceVariant" />
 
-            </LinearLayout>
+            </com.auramusic.wiki.classic.CouiFluidPagerBar>
 
             <!--
               底栏外壳：由 MainActivity#applyNavStyle 按用户选择在

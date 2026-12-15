@@ -346,6 +346,7 @@ public class RejectReasonsActivity extends BaseActivity {
         headerCard.setCardElevation(0f);
         headerCard.setStrokeWidth(0);
         headerCard.setClipToOutline(true);
+        CouiStyleHelper.applyCardChrome(headerCard, this);
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -492,6 +493,7 @@ public class RejectReasonsActivity extends BaseActivity {
         card.setCardElevation(0f);
         card.setStrokeWidth(0);
         card.setClipToOutline(true);
+        CouiStyleHelper.applyCardChrome(card, this);
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);

@@ -117,6 +117,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
     /** 仅「改完不重建页面」的项目需要持有行引用以便就地刷新取值 */
     private View rowMotion;
     private View rowHapticLevel;
+    private View rowHapticScenes;
     private View rowNavStyle;
     private View rowNavGlass;
     private MaterialSwitch switchHaptics;
@@ -128,6 +129,9 @@ public class AppearanceSettingsActivity extends BaseActivity {
     /** 主题模式三列当前的圆角（dp，TL/TR/BR/BL），用于施加 / 撤销动效 */
     private final float[][] segmentCorners = new float[THEME_BUTTON_IDS.length][4];
     private final ValueAnimator[] segmentAnimators = new ValueAnimator[THEME_BUTTON_IDS.length];
+    /** 延迟执行的主题切换任务，快速连点时先取消上一次，防止连续两次重建页面 */
+    @Nullable
+    private Runnable pendingThemeSwitch;
     private Slider sliderFont;
     private TextView tvFontValue;
     private TextView tvFontPreview;
@@ -225,7 +229,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
         applyThemeSelection(indexOfTheme(AppearanceManager.themeMode(this)), false);
     }
 
-    /** 切换主题：先播完圆角动效，再让 AppCompat 重建页面。 */
+    /** 切换主题：先播完圆角动效，再让 AppCompat 重建页面；快速连点自动去抖。 */
     private void pickTheme(int index) {
         int mode = THEME_MODES[index];
         if (mode == AppearanceManager.themeMode(this)) {
@@ -233,14 +237,23 @@ public class AppearanceSettingsActivity extends BaseActivity {
         }
         HapticsManager.toggle(themeSegments);
         applyThemeSelection(index, true);
-        // 主题切换会重建活动栈；延后一点，让「直角 → 圆角」的施加动效可见
-        themeSegments.postDelayed(() -> {
+        if (pendingThemeSwitch != null) {
+            themeSegments.removeCallbacks(pendingThemeSwitch);
+        }
+        long delay = MotionManager.duration(this, (int) SEGMENT_SHAPE_MS);
+        pendingThemeSwitch = () -> {
+            pendingThemeSwitch = null;
             if (isFinishing() || isDestroyed()) {
                 return;
             }
             AppearanceManager.setThemeMode(this, mode);
             toastApplied();
-        }, SEGMENT_SHAPE_MS + 40L);
+        };
+        if (delay <= 0L) {
+            pendingThemeSwitch.run();
+        } else {
+            themeSegments.postDelayed(pendingThemeSwitch, delay + 30L);
+        }
     }
 
     /** 同步三列的选中态：填充色 / 描边 / 图标文字着色 + 圆角。 */
@@ -335,13 +348,14 @@ public class AppearanceSettingsActivity extends BaseActivity {
                 break;
             }
         }
-        if (!animated || same || !MotionManager.animationsEnabled(this)) {
+        long duration = MotionManager.duration(this, (int) SEGMENT_SHAPE_MS);
+        if (!animated || same || duration <= 0L || !MotionManager.animationsEnabled(this)) {
             System.arraycopy(target, 0, segmentCorners[index], 0, 4);
             applySegmentCorners(card, target);
             return;
         }
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(SEGMENT_SHAPE_MS);
+        animator.setDuration(duration);
         animator.setInterpolator(MotionManager.standard(this));
         animator.addUpdateListener(a -> {
             float t = (float) a.getAnimatedValue();
@@ -393,7 +407,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
         boolean separate = AppearanceManager.rowsAsCards(this);
         int inset = getResources().getDimensionPixelSize(R.dimen.settings_row_inset);
         float cardRadius = getResources().getDimension(R.dimen.shape_card);
-        // 与「交互与动效」一致：独立卡片组内卡间距 4dp，首/末卡的大圆角由 applyGroupedCorners 处理
+        // 与「交互与动效」一致：独立卡片组内卡间距 4dp，每张卡四角同半径
         int gap = dp(4);
 
         group.setCardBackgroundColor(separate ? Color.TRANSPARENT
@@ -405,6 +419,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
                 separate ? 0 : inset, separate ? 0 : dp(12));
 
         // 四个分区：整卡分组时全部并入外层卡；独立卡片时各自成卡
+        // （「界面风格」自成一张卡，由 applyRowHostStyle 独立处理形态）
         int[] sectionCards = {
                 R.id.card_theme_section, R.id.card_palette,
                 R.id.card_display_size, R.id.card_appearance_row_style,
@@ -431,7 +446,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
                 card.setCardBackgroundColor(MaterialColors.getColor(card,
                         com.google.android.material.R.attr.colorSurfaceContainerHigh));
                 card.setStrokeWidth(0);
-                // 初始 8dp，首卡的 24dp 上两角 / 末卡的 24dp 下两角在循环后统一收边
+                // 初始 shape_sm；首卡上两角 / 末卡下两角的大圆角（shape_card）在循环后统一收边
                 card.setRadius(getResources().getDimension(R.dimen.shape_sm));
                 // 独立卡片的上下留白收紧，贴近「交互与动效」行卡的高度节奏
                 int sectionPadV = i == 3 ? dp(4) : dp(12);
@@ -446,9 +461,18 @@ public class AppearanceSettingsActivity extends BaseActivity {
         }
 
         if (separate) {
-            // 首卡上两角 24dp / 下两角 8dp，中间卡四角 8dp，末卡上两角 8dp / 下两角 24dp
+            // 首卡上两角大 / 下两角小，中间卡四角小，末卡上两角小 / 下两角大（shape_card : shape_sm）
             SettingsRows.applyGroupedCorners(content);
+            // 为四张独立分区卡立即补齐 COUI 轮廓光（tag_cou_corner 保证分位置圆角不被覆盖）
+            for (int cardId : sectionCards) {
+                MaterialCardView sectionCard = findViewById(cardId);
+                if (sectionCard != null) {
+                    CouiStyleHelper.applyCardChrome(sectionCard, this);
+                }
+            }
         }
+        // COUI：上面的重建会重置外层卡圆角与描边，这里补回 COUI 卡片几何
+        CouiStyleHelper.applyCardChrome(group, this);
     }
 
     private void bindFontSlider() {
@@ -517,6 +541,10 @@ public class AppearanceSettingsActivity extends BaseActivity {
                 R.string.appearance_haptic_level, R.string.appearance_option_haptic_level_desc,
                 hapticValue(), this::pickHapticLevel,
                 R.drawable.ic_tune, Md3ListItemView.TILE_TERTIARY, asCards);
+        rowHapticScenes = SettingsRows.addOptionRow(getLayoutInflater(), experience,
+                R.string.appearance_haptic_scenes, 0,
+                this::hapticScenesSummary, this::pickHapticScenes,
+                R.drawable.ic_vibration, Md3ListItemView.TILE_PRIMARY, asCards);
         rowNavStyle = SettingsRows.addOptionRow(getLayoutInflater(), experience,
                 R.string.appearance_nav_style, R.string.appearance_option_nav_desc,
                 navValue(), this::pickNavStyle,
@@ -544,6 +572,35 @@ public class AppearanceSettingsActivity extends BaseActivity {
                         : R.string.appearance_row_cards_grouped),
                 this::pickRowStyle,
                 R.drawable.ic_text_fields, Md3ListItemView.TILE_TERTIARY, false);
+
+        // ---------- 界面风格（原版 / COUI） ----------
+        // 切换会推进外观修订号，整栈页面重建后生效；业务数据（登录、表单草稿等）不受影响
+        LinearLayout uiStyle = findViewById(R.id.list_ui_style);
+        SettingsRows.addOptionRow(getLayoutInflater(), uiStyle,
+                R.string.appearance_ui_style, R.string.appearance_ui_style_desc,
+                () -> getString(AppearanceManager.uiStyleLabelRes(
+                        AppearanceManager.uiStyle(this))),
+                this::pickUiStyle,
+                R.drawable.ic_style_coui, Md3ListItemView.TILE_PRIMARY, asCards);
+        if (AppearanceManager.isCoui(this)) {
+            // 两项只在 COUI 模式下出现：原版用户看不到无效开关
+            SettingsRows.addSwitchRow(getLayoutInflater(), uiStyle,
+                    R.string.appearance_coui_follow_material,
+                    R.string.appearance_coui_follow_material_desc,
+                    AppearanceManager.couiFollowMaterial(this),
+                    this::onCouiFollowMaterialToggled,
+                    R.drawable.ic_palette, Md3ListItemView.TILE_SECONDARY, asCards);
+            SettingsRows.addSwitchRow(getLayoutInflater(), uiStyle,
+                    R.string.appearance_coui_rim_light,
+                    R.string.appearance_coui_rim_light_desc,
+                    AppearanceManager.couiRimLightEnabled(this),
+                    this::onCouiRimLightToggled,
+                    R.drawable.ic_rim_light, Md3ListItemView.TILE_TERTIARY, asCards);
+        }
+        applyRowHostStyle(uiStyle, asCards);
+        if (asCards) {
+            SettingsRows.applyGroupedCorners(uiStyle);
+        }
         // 模糊的说明单独用 tv_blur_desc 承载，因此必须放在卡片最后一行，
         // 否则注释会与所属的开关行被其他行隔开。
         switchBlur = SettingsRows.addSwitchRow(getLayoutInflater(), experience,
@@ -593,6 +650,12 @@ public class AppearanceSettingsActivity extends BaseActivity {
                 tvBlurDesc.setPadding(0, dp(8), 0, 0);
             }
         }
+        // COUI：上面的重建会重置圆角与描边，这里补回统一卡片几何
+        if (!asCards && inner.getParent() instanceof MaterialCardView) {
+            CouiStyleHelper.applyCardChrome((MaterialCardView) inner.getParent(), list.getContext());
+        }
+        // COUI 分组卡内补发丝分割线
+        SettingsRows.applyCouiDividers(list);
     }
 
     private void pickRowStyle() {
@@ -608,8 +671,66 @@ public class AppearanceSettingsActivity extends BaseActivity {
         });
     }
 
-    /** 调色板下方的说明：区分「动态可用性」与「动态 + 非标准方案」两种情况。 */
+    // ------------------------------------------------------------------
+    // 界面风格（原版 / COUI）
+    // ------------------------------------------------------------------
+
+    /**
+     * 切换界面风格。
+     *
+     * <p>风格由主题叠加层实现，必须在页面膨胀前生效，因此这里只写入偏好并重建本页；
+     * 返回栈中的其它页面会在 onResume 时因外观修订号落后而各自重建。
+     */
+    private void pickUiStyle() {
+        String[] items = {
+                getString(R.string.appearance_ui_style_classic),
+                getString(R.string.appearance_ui_style_coui),
+        };
+        int checked = AppearanceManager.isCoui(this) ? 1 : 0;
+        SettingsRows.showSingleChoice(this, R.string.appearance_ui_style, items, checked, which -> {
+            boolean coui = which == 1;
+            if (coui == AppearanceManager.isCoui(this)) {
+                return;
+            }
+            AppearanceManager.setUiStyle(this, coui
+                    ? AppearanceManager.UI_STYLE_COUI
+                    : AppearanceManager.UI_STYLE_CLASSIC);
+            toastApplied();
+            reloadSelf();
+        });
+    }
+
+    private void onCouiFollowMaterialToggled(CompoundButton buttonView, boolean isChecked) {
+        if (binding) {
+            return;
+        }
+        HapticsManager.toggle(buttonView);
+        AppearanceManager.setCouiFollowMaterial(this, isChecked);
+        toastApplied();
+        reloadSelf();
+    }
+
+    private void onCouiRimLightToggled(CompoundButton buttonView, boolean isChecked) {
+        if (binding) {
+            return;
+        }
+        HapticsManager.toggle(buttonView);
+        AppearanceManager.setCouiRimLightEnabled(this, isChecked);
+        toastApplied();
+        reloadSelf();
+    }
+
+    /** 当前是否由 COUI 原生蓝灰预设接管配色（即关闭「跟随 Material 配色」）。 */
+    private boolean isCouiPresetActive() {
+        return AppearanceManager.isCoui(this) && !AppearanceManager.couiFollowMaterial(this);
+    }
+
+    /** 调色板下方的说明：区分「COUI 预设覆盖」「动态可用性」与「动态 + 非标准方案」。 */
     private void updatePaletteHint() {
+        if (isCouiPresetActive()) {
+            tvPaletteHint.setText(R.string.appearance_coui_palette_override_note);
+            return;
+        }
         if (!AppearanceManager.dynamicColorSupported()) {
             tvPaletteHint.setText(R.string.appearance_dynamic_unavailable);
             return;
@@ -624,9 +745,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
     }
 
     private SettingsRows.ValueProvider paletteValue() {
-        return () -> getString(AppearanceManager.paletteLabelRes(
-                AppearanceManager.paletteKey(AppearanceManager.palette(this),
-                        AppearanceManager.variant(this))));
+        return () -> getString(AppearanceManager.activePaletteLabelRes(this));
     }
 
     private SettingsRows.ValueProvider densityValue() {
@@ -666,6 +785,8 @@ public class AppearanceSettingsActivity extends BaseActivity {
             return;
         }
         strip.removeAllViews();
+        final boolean couiPreset = isCouiPresetActive();
+        strip.setAlpha(couiPreset ? 0.58f : 1f);
         final String current = AppearanceManager.palette(this);
         final String currentSeed = AppearanceManager.paletteSeed(this);
         final String currentVariant = AppearanceManager.variant(this);
@@ -674,9 +795,10 @@ public class AppearanceSettingsActivity extends BaseActivity {
 
         for (final String seed : paletteKeys()) {
             final boolean dynamic = AppearanceManager.PALETTE_DYNAMIC.equals(seed);
-            // 动态取色只有一个圆点；预设按「种子」比选中，圆点颜色跟随当前方案
-            boolean selected = dynamic ? AppearanceManager.PALETTE_DYNAMIC.equals(current)
-                    : seed.equals(currentSeed);
+            // COUI 预设覆盖态下不把上方某个 Material 色卡标成「已选中」，避免状态自相矛盾
+            boolean selected = !couiPreset && (dynamic
+                    ? AppearanceManager.PALETTE_DYNAMIC.equals(current)
+                    : seed.equals(currentSeed));
             final String swatchKey = dynamic
                     ? AppearanceManager.PALETTE_DYNAMIC
                     : AppearanceManager.paletteKey(seed, currentVariant);
@@ -728,14 +850,23 @@ public class AppearanceSettingsActivity extends BaseActivity {
         if (variantGroup == null) {
             return;
         }
+        variantGroup.setAlpha(isCouiPresetActive() ? 0.58f : 1f);
         variantGroup.setOnCheckedStateChangeListener((group, checkedIds) -> {
             if (binding || checkedIds.isEmpty()) {
                 return;
             }
             String variant = variantOfChip(checkedIds.get(0));
-            if (variant == null || variant.equals(AppearanceManager.variant(this))) {
+            if (variant == null) {
+                return;
+            }
+            boolean autoEnableFollow = isCouiPresetActive();
+            if (!autoEnableFollow && variant.equals(AppearanceManager.variant(this))) {
                 // 回填时 setChecked 也会走到这里，先挡掉同值调用，避免无谓重建
                 return;
+            }
+            if (autoEnableFollow) {
+                // 用户直接点了方案芯片：自动打开「跟随 Material 配色」，一步生效
+                AppearanceManager.setCouiFollowMaterial(this, true);
             }
             boolean dynamic = AppearanceManager.PALETTE_DYNAMIC.equals(
                     AppearanceManager.palette(this));
@@ -846,10 +977,16 @@ public class AppearanceSettingsActivity extends BaseActivity {
     }
 
     private void applyPalette(String key) {
+        boolean autoEnableFollow = isCouiPresetActive();
         String currentKey = AppearanceManager.paletteKey(
                 AppearanceManager.palette(this), AppearanceManager.variant(this));
-        if (key.equals(currentKey) || key.equals(AppearanceManager.palette(this))) {
+        if (!autoEnableFollow
+                && (key.equals(currentKey) || key.equals(AppearanceManager.palette(this)))) {
             return;
+        }
+        if (autoEnableFollow) {
+            // 在 COUI 预设配色下点击任意色卡：自动打开「跟随 Material 配色」并生效，不再出现点了没变化
+            AppearanceManager.setCouiFollowMaterial(this, true);
         }
         if (AppearanceManager.PALETTE_DYNAMIC.equals(key)
                 && !AppearanceManager.dynamicColorSupported()) {
@@ -893,6 +1030,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
         SettingsRows.showSingleChoice(this, R.string.appearance_motion, items, checked, which -> {
             AppearanceManager.setMotionScale(this, MOTION_SCALES[which]);
             SettingsRows.refreshValue(rowMotion, motionValue());
+            updateExperienceEnabledState();
             toastApplied();
         });
     }
@@ -962,14 +1100,16 @@ public class AppearanceSettingsActivity extends BaseActivity {
         AppearanceManager.setBlurEnabled(this, isChecked);
     }
 
-    /** 图标底托开关：只重新染色现有行，不重建页面，避免丢失滚动位置。 */
+    /** 图标底托开关：就地重新染色图标并校准 COUI 分割线起点，不重建页面以免丢失滚动位置。 */
     private void onIconTilesToggled(CompoundButton buttonView, boolean isChecked) {
         if (binding) {
             return;
         }
         HapticsManager.toggle(buttonView);
         AppearanceManager.setIconTilesEnabled(this, isChecked);
-        refreshTiles(findViewById(android.R.id.content));
+        View content = findViewById(android.R.id.content);
+        refreshTiles(content);
+        SettingsRows.refreshCouiDividers(content);
     }
 
     private void refreshTiles(View view) {
@@ -985,18 +1125,69 @@ public class AppearanceSettingsActivity extends BaseActivity {
         }
     }
 
-    /** 联动状态：振动关闭时强度不可选；系统不支持模糊时开关置灰并说明原因。 */
+    private String hapticScenesSummary() {
+        String[] keys = {
+                WikiPrefs.KEY_HAPTIC_SCENE_GESTURE,
+                WikiPrefs.KEY_HAPTIC_SCENE_NAV,
+                WikiPrefs.KEY_HAPTIC_SCENE_PAGER,
+                WikiPrefs.KEY_HAPTIC_SCENE_ACTION
+        };
+        int count = 0;
+        for (String key : keys) {
+            if (WikiPrefs.get(this).getBoolean(key, true)) {
+                count++;
+            }
+        }
+        return getString(R.string.appearance_haptic_scenes_summary, count);
+    }
+
+    /** 双 UI 一致性：原版外观页提供 4 组独立触感场景多选开关。 */
+    private void pickHapticScenes() {
+        final String[] keys = {
+                WikiPrefs.KEY_HAPTIC_SCENE_GESTURE,
+                WikiPrefs.KEY_HAPTIC_SCENE_NAV,
+                WikiPrefs.KEY_HAPTIC_SCENE_PAGER,
+                WikiPrefs.KEY_HAPTIC_SCENE_ACTION
+        };
+        final CharSequence[] labels = {
+                getString(R.string.appearance_haptic_scene_gesture),
+                getString(R.string.appearance_haptic_scene_nav),
+                getString(R.string.appearance_haptic_scene_pager),
+                getString(R.string.appearance_haptic_scene_action)
+        };
+        final boolean[] checked = new boolean[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            checked[i] = WikiPrefs.get(this).getBoolean(keys[i], true);
+        }
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.appearance_haptic_scenes)
+                .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> {
+                    checked[which] = isChecked;
+                    AppearanceManager.setHapticSceneEnabled(this, keys[which], isChecked);
+                    SettingsRows.refreshValue(rowHapticScenes, this::hapticScenesSummary);
+                })
+                .setPositiveButton(R.string.action_close, null)
+                .show();
+    }
+
+    /** 联动状态：振动关闭时强度不可选；动效关闭或系统不支持模糊时，模糊整行置灰并说明原因。 */
     private void updateExperienceEnabledState() {
         boolean hapticsOn = switchHaptics != null && switchHaptics.isChecked();
         SettingsRows.setRowEnabled(rowHapticLevel, hapticsOn);
+        SettingsRows.setRowEnabled(rowHapticScenes, hapticsOn);
 
         boolean blurSupported = AppearanceManager.blurSupported();
-        if (switchBlur != null) {
-            switchBlur.setEnabled(blurSupported);
-        }
+        boolean motionsOn = AppearanceManager.motionsEnabled(this);
+        boolean blurEffective = blurSupported && motionsOn;
+        SettingsRows.setSwitchRowEnabled(switchBlur, blurEffective);
         if (tvBlurDesc != null) {
-            tvBlurDesc.setText(blurSupported
-                    ? R.string.appearance_blur_desc : R.string.appearance_blur_unavailable);
+            if (!blurSupported) {
+                tvBlurDesc.setText(R.string.appearance_blur_unavailable);
+            } else if (!motionsOn) {
+                tvBlurDesc.setText(R.string.appearance_blur_motion_off);
+            } else {
+                tvBlurDesc.setText(R.string.appearance_blur_desc);
+            }
         }
     }
 

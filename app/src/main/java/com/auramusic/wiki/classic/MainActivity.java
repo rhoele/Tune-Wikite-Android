@@ -5,8 +5,6 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -181,6 +179,8 @@ public class MainActivity extends BaseActivity {
     /** 底部导航栏的胶囊外壳，承载「悬浮 / 贴底」两种样式的边距、圆角与海拔 */
     private MaterialCardView navShell;
     private View pageWiki;
+    /** true 表示本实例只负责跳转到 COUI 主界面，未加载任何原版视图 */
+    private boolean redirectingToCoui;
     private WikiQueryView wikiView;
     private View pageContributions;
     private View pageDownload;
@@ -423,6 +423,8 @@ public class MainActivity extends BaseActivity {
      */
     private float pagerBottomCornerPx;
     private ValueAnimator pagerCornerAnimator;
+    /** 分页器原始底部内边距（非悬浮贴底独立态叠加系统小横条安全区时以它为基线） */
+    private int pagerBasePaddingBottom = -1;
     /** 覆盖层的布局参数刚被改过，读高度前需要同步量一次 */
     private boolean overlayGeometryDirty;
     /** 玻璃层高度的补间（底栏滑出 / 滑回时与位移同步） */
@@ -450,6 +452,20 @@ public class MainActivity extends BaseActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 双 UI：界面风格为 COUI 时，主界面交给 COUI 外壳（原版页面代码保持不变），
+        // 并透传通知点击 / 推送查询 / 未通过原因跳转所需的全部 Intent Extras。
+        if (AppearanceManager.isCoui(this)) {
+            // 本实例没有加载任何视图，后续生命周期回调必须跳过原版逻辑
+            redirectingToCoui = true;
+            Intent forward = new Intent(this, com.auramusic.wiki.classic.coui.CouiMainActivity.class);
+            if (getIntent() != null && getIntent().getExtras() != null) {
+                forward.putExtras(getIntent().getExtras());
+            }
+            forward.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(forward);
+            finish();
+            return;
+        }
         setContentView(R.layout.activity_main);
 
         toolbar = findViewById(R.id.toolbar);
@@ -1288,6 +1304,9 @@ public class MainActivity extends BaseActivity {
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
+        if (redirectingToCoui) {
+            return;
+        }
         wikiView.saveState(outState);
         outState.putInt("destination", destination);
         outState.putInt("current_type", currentType);
@@ -1321,7 +1340,11 @@ public class MainActivity extends BaseActivity {
         if (pagerBar != null) {
             pagerBar.animate().cancel();
         }
-        wikiView.dispose();
+        // COUI 界面风格下 onCreate 会在初始化视图前直接跳到 COUI 主界面并 finish()，
+        // 此时 wikiView 尚未创建，必须判空，否则 onDestroy 会 NPE 导致闪退。
+        if (wikiView != null) {
+            wikiView.dispose();
+        }
         super.onDestroy();
     }
 
@@ -1646,9 +1669,13 @@ public class MainActivity extends BaseActivity {
         if (overlayBlur != null) {
             overlayBlur.setTopInsetPx(blurTopInset);
         }
-        // 投影轮廓的顶边与玻璃层同步，逐帧重算
+        // 投影轮廓与 COUI 合并外框描边的顶边与玻璃层同步，逐帧零分配更新
         if (overlayContent != null) {
             overlayContent.invalidateOutline();
+            int insetH = AppearanceManager.isFloatingNav(this) ? px(NAV_MARGIN_H_DP) : 0;
+            int navHeight = navShell == null ? 0 : Math.max(0, navShell.getHeight());
+            CouiStyleHelper.updateOverlayBorderInsets(
+                    overlayContent, insetH, shadowTopInset(navHeight), insetH, navBottomMargin());
         }
     }
 
@@ -1816,8 +1843,12 @@ public class MainActivity extends BaseActivity {
         pagerShown = visible;
         long duration = MotionManager.controlDuration(this);
         if (visible) {
-            // 动画期间先撤投影：覆盖层高度还在随选择器变化，提前投影会得到一块错位的阴影
+            // 动画期间先撤投影与底栏独立描边：避免滑入中途在接缝处露出一道横线
             applyOverlayElevation(0);
+            if (navShell != null) {
+                navShell.setStrokeWidth(0);
+            }
+            CouiStyleHelper.detachOverlayBorder(overlayContent);
             // 展开前先按底栏当前显隐确定形状：底栏已隐藏时选择器单独成胶囊
             applyPagerCorners(navChromeHidden
                     ? (AppearanceManager.isFloatingNav(this) ? px(NAV_RADIUS_DP) : 0f) : 0f);
@@ -1828,9 +1859,7 @@ public class MainActivity extends BaseActivity {
                 applyNavShadow();
             });
         } else {
-            // 投影立即交回底栏自身：覆盖层的投影必须撤掉（其高度仍包含正在滑出的
-            // 选择器，阴影会滞留在原位），但底栏此刻已在最终位置，若等到动画结束
-            // 再给它投影，就会看到「阴影先消失、再出现」的闪动。
+            // 投影与高光立即交回底栏自身：覆盖层的高度仍包含正在滑出的选择器
             applyNavShadow();
             // 收起：上圆角与滑出同时补间回胶囊半径，选择器滑走时圆角已经长好，
             // 不会在动画结束的那一帧出现「直角突变为圆角」
@@ -2085,7 +2114,7 @@ public class MainActivity extends BaseActivity {
                 : MaterialColors.getColor(navShell, floating
                         ? com.google.android.material.R.attr.colorSurfaceContainerHigh
                         : com.google.android.material.R.attr.colorSurfaceContainer));
-        // 投影在「底栏自身」与「覆盖层整体」之间切换（合并态由选择器承担）
+        // 投影、合并高光与形变联动目标在「底栏自身」与「覆盖层整体」之间统一切换
         applyNavShadow();
 
         if (overlayBlur != null) {
@@ -2098,8 +2127,15 @@ public class MainActivity extends BaseActivity {
             overlayBlur.setLayoutParams(blurLp);
             overlayBlur.setCornerRadiusPx(radius);
             overlayBlur.setGlassStyle(glass, glassTint(glass), glassRim(glass));
+            // 采样位图先铺一层页面表面色：内容宿主若有区域未绘制背景，
+            // 位图会出现透明空洞（Backdrop 底栏教程里的同类问题），模糊后就成了一条透明缝。
+            overlayBlur.setBackdropBaseColor(MaterialColors.getColor(navShell,
+                    com.google.android.material.R.attr.colorSurface));
             syncOverlayBounds();
             overlayBlur.markDirty();
+        }
+        if (bottomNav != null) {
+            bottomNav.setExternalDeformTarget(glassOn ? overlayBlur : null);
         }
 
         // 外壳高度会随「贴底补底」变化，下一帧把新的高度同步给各页的滚动留白
@@ -2237,6 +2273,118 @@ public class MainActivity extends BaseActivity {
             navShell.setCardElevation(!merged && floating && !glassOn ? px(3) : 0);
         }
         applyOverlayElevation(merged && floating && !glassOn ? px(3) : 0);
+        syncNavHighlightAndFluid(floating, glassOn, merged);
+    }
+
+    /**
+     * 同步底栏与贡献页页面选择器的纯净外框描边和 2D 流体形变目标：
+     * <ul>
+     *   <li>合并态（贡献页页面选择器展开）：清除底栏独立描边以彻底消灭接缝分割线，
+     *       改为在 {@code overlayContent} 上绘制一道纯净外框描边，并让底栏与选择器作为整体同步形变；</li>
+     *   <li>未合并态：描边与形变回归 {@code navShell} 自身。</li>
+     * </ul>
+     */
+    private void syncNavHighlightAndFluid(boolean floating, boolean glassOn, boolean merged) {
+        int insetH = floating ? px(NAV_MARGIN_H_DP) : 0;
+        int bottomGap = navBottomMargin();
+        int navHeight = navShell == null ? 0 : Math.max(0, navShell.getHeight());
+        int topInset = merged ? shadowTopInset(navHeight) : 0;
+        CouiStyleHelper.applyNavCapsuleChrome(
+                navShell, overlayContent, this,
+                floating, glassOn, merged,
+                insetH, topInset, bottomGap, navRadiusPx());
+        if (bottomNav != null) {
+            bottomNav.setDeformSurfaceOverride(merged && !navChromeHidden ? overlayContent : null);
+        }
+    }
+
+    /**
+     * 为贡献页页面选择器挂载 COUI 全向 2D 流体手势与跟手位置高光：
+     * 手指在选择器（含页码等子控件）上按压并向任意方向滑动时，在指尖位置实时亮起跟随高光
+     * （常态零静态高光），并联动合并后的整块胶囊（选择器 + 底栏 + 玻璃层）产生同步的
+     * 2D 橡胶微位移、流体形变与果冻弹簧回弹。
+     */
+    private void attachPagerFluidTouch() {
+        if (!(pagerBar instanceof CouiFluidPagerBar) || !AppearanceManager.isCoui(this)) {
+            return;
+        }
+        final float maxOffsetPx = px(10);
+        final float[] fluidOut = new float[4];
+        final CouiTouchGlowDrawable pagerGlow = new CouiTouchGlowDrawable(this, pagerBar);
+        pagerGlow.setCornerRadius(navRadiusPx());
+        pagerBar.getOverlay().add(pagerGlow);
+        pagerBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                pagerGlow.setBounds(0, 0, Math.max(0, r - l), Math.max(0, b - t)));
+        pagerBar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                pagerGlow.resetImmediate();
+            }
+        });
+        ((CouiFluidPagerBar) pagerBar).setOnFluidGesture(new CouiFluidPagerBar.OnFluidGesture() {
+            @Override
+            public void onFluidPress(float localX, float localY) {
+                if (!CouiMotionHelper.enabled(MainActivity.this)
+                        || !AppearanceManager.isFloatingNav(MainActivity.this)) {
+                    return;
+                }
+                pagerGlow.setCornerRadius(navRadiusPx());
+                if (pagerBar.getWidth() > 0 && pagerBar.getHeight() > 0) {
+                    pagerGlow.setBounds(0, 0, pagerBar.getWidth(), pagerBar.getHeight());
+                }
+                pagerGlow.onTouchDown(MainActivity.this, localX, localY);
+            }
+
+            @Override
+            public void onFluidMove(float localX, float localY, float dx, float dy,
+                                    boolean dragging) {
+                if (!CouiMotionHelper.enabled(MainActivity.this)
+                        || !AppearanceManager.isFloatingNav(MainActivity.this)) {
+                    return;
+                }
+                pagerGlow.onTouchMove(MainActivity.this, localX, localY);
+                if (!dragging) {
+                    return;
+                }
+                if (bottomNav != null && !navChromeHidden) {
+                    bottomNav.applyExternalFluid(dx, dy);
+                } else if (overlayContent != null) {
+                    CouiMotionHelper.computeFluidTransform(
+                            dx, dy, maxOffsetPx, 0.048f, 0.992f, fluidOut);
+                    overlayContent.setPivotX(overlayContent.getWidth() / 2f);
+                    overlayContent.setPivotY(overlayContent.getHeight() / 2f);
+                    CouiMotionHelper.springToFluid(overlayContent,
+                            fluidOut[0], fluidOut[1], fluidOut[2], fluidOut[3],
+                            CouiMotionHelper.STIFFNESS_FLUID_TRACK,
+                            CouiMotionHelper.DAMPING_FLUID_TRACK);
+                    if (overlayBlur != null && overlayBlur.getVisibility() == View.VISIBLE) {
+                        overlayBlur.setPivotX(overlayBlur.getWidth() / 2f);
+                        overlayBlur.setPivotY(overlayBlur.getHeight() / 2f);
+                        CouiMotionHelper.springToFluid(overlayBlur,
+                                fluidOut[0], fluidOut[1], fluidOut[2], fluidOut[3],
+                                CouiMotionHelper.STIFFNESS_FLUID_TRACK,
+                                CouiMotionHelper.DAMPING_FLUID_TRACK);
+                    }
+                }
+            }
+
+            @Override
+            public void onFluidRelease() {
+                pagerGlow.onTouchUp(MainActivity.this);
+                if (bottomNav != null && !navChromeHidden) {
+                    bottomNav.resetExternalFluid();
+                } else if (overlayContent != null) {
+                    CouiMotionHelper.resetFluid(overlayContent);
+                    if (overlayBlur != null) {
+                        CouiMotionHelper.resetFluid(overlayBlur);
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -2479,7 +2627,8 @@ public class MainActivity extends BaseActivity {
         buildStatusChips();
 
         adapter = new ContributionAdapter(this::onContributionClick);
-        adapter.setLongClickListener(this::onContributionLongClick);
+        adapter.setGestureListener(this::onContributionGesture);
+        adapter.setActionResolver(gesture -> WikiPrefs.cardAction(this, gesture));
         coversSettingSnapshot = WikiPrefs.showContributionCovers(this);
         adapter.setShowCovers(coversSettingSnapshot);
         final int spanCount = Math.max(1, getResources().getInteger(R.integer.list_span_count));
@@ -2524,8 +2673,27 @@ public class MainActivity extends BaseActivity {
             HapticsManager.tap(v);
             showPagePicker();
         });
-        // Expressive 按压反馈：按下轻微收缩、抬起回弹，与其它控件的触感节奏一致
+        // Expressive / COUI 按压反馈：COUI 使用物理弹簧，原版保持 120ms/180ms 缩放
+        CouiMotionHelper.attachButtonPressDeform(btnPageFirst);
+        CouiMotionHelper.attachButtonPressDeform(btnPageLast);
         tvPageInfo.setOnTouchListener((v, event) -> {
+            if (CouiMotionHelper.enabled(this)) {
+                switch (event.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        CouiMotionHelper.springToScale(v, 0.95f, 0.95f,
+                                CouiMotionHelper.STIFFNESS_PRESS, CouiMotionHelper.DAMPING_PRESS);
+                        break;
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        CouiMotionHelper.springToScale(v, 1f, 1f,
+                                CouiMotionHelper.STIFFNESS_RELEASE,
+                                CouiMotionHelper.DAMPING_RELEASE);
+                        break;
+                    default:
+                        break;
+                }
+                return false;
+            }
             switch (event.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
                     v.animate().scaleX(0.96f).scaleY(0.96f)
@@ -2544,6 +2712,7 @@ public class MainActivity extends BaseActivity {
             // 不消费事件，点击回调仍然照常触发
             return false;
         });
+        attachPagerFluidTouch();
 
         setupSwipeRefresh();
         setupSearch();
@@ -2769,11 +2938,13 @@ public class MainActivity extends BaseActivity {
             requestOverlayBlurUpdate();
             return;
         }
+        boolean floating = AppearanceManager.isFloatingNav(this);
+        final int pagerShift = Math.max(0, navHeight - (floating ? 0 : attachedBottomInset()));
         boolean pagerShown = pagerBar != null && pagerBar.getVisibility() == View.VISIBLE;
         if (!visible) {
             if (pagerShown) {
-                // 只走「底栏高度」：落位时留出与底栏相同的外边距，胶囊悬浮在手势区之上
-                pagerBar.animate().translationY(navHeight)
+                // 悬浮态走底栏净高；贴底态扣除小横条安全区，使终态与独立分页器垫高后无缝衔接
+                pagerBar.animate().translationY(pagerShift)
                         .setDuration(duration)
                         .setInterpolator(MotionManager.standard(this))
                         .start();
@@ -2828,7 +2999,7 @@ public class MainActivity extends BaseActivity {
             // 玻璃层再随底栏一起长回来
             animateBlurInsetTo(0, duration);
             if (pagerShown) {
-                pagerBar.setTranslationY(navHeight);
+                pagerBar.setTranslationY(pagerShift);
                 pagerBar.animate().translationY(0f)
                         .setDuration(duration)
                         .setInterpolator(MotionManager.standard(this))
@@ -2852,20 +3023,40 @@ public class MainActivity extends BaseActivity {
     }
 
     /**
-     * 页面选择器的底边距：独立成单行胶囊时让出与底栏相同的外边距，
-     * 否则紧贴底栏上边缘（两块表面合并成一条）。
+     * 页面选择器的底边距与系统小横条安全区适配（r41 #5a）：
+     * <ul>
+     *   <li>悬浮态（{@code floating == true}）：独立成单行胶囊时让出与底栏相同的外边距（含手势安全区），
+     *       合并态外边距归零；</li>
+     *   <li>非悬浮/贴底态（{@code floating == false}）：独立吸底时把 {@link #attachedBottomInset()}
+     *       叠加到底部内边距，让背景自然延伸至屏幕最底边且按钮完整避让系统小横条，合并回底栏时还原。</li>
+     * </ul>
      */
     private void applyPagerBottomMargin(boolean standalone) {
         if (pagerBar == null
                 || !(pagerBar.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) {
             return;
         }
+        if (pagerBasePaddingBottom < 0) {
+            pagerBasePaddingBottom = pagerBar.getPaddingBottom();
+        }
+        boolean floating = AppearanceManager.isFloatingNav(this);
         ViewGroup.MarginLayoutParams lp =
                 (ViewGroup.MarginLayoutParams) pagerBar.getLayoutParams();
-        int target = standalone ? navBottomMargin() : 0;
-        if (lp.bottomMargin != target) {
-            lp.bottomMargin = target;
+        int targetMargin = (standalone && floating) ? navBottomMargin() : 0;
+        if (lp.bottomMargin != targetMargin) {
+            lp.bottomMargin = targetMargin;
             pagerBar.setLayoutParams(lp);
+            overlayGeometryDirty = true;
+        }
+        int targetPadBottom = pagerBasePaddingBottom
+                + (standalone && !floating ? attachedBottomInset() : 0);
+        if (pagerBar.getPaddingBottom() != targetPadBottom) {
+            pagerBar.setPadding(
+                    pagerBar.getPaddingLeft(),
+                    pagerBar.getPaddingTop(),
+                    pagerBar.getPaddingRight(),
+                    targetPadBottom);
+            overlayGeometryDirty = true;
         }
     }
 
@@ -3271,7 +3462,7 @@ public class MainActivity extends BaseActivity {
         // 表现为切换标签后封面整体消失、只有手动刷新才恢复。
         boolean hasCover = false;
         for (Contribution item : filtered) {
-            if (item != null && CoverLoader.isAllowed(item.coverUrl)) {
+            if (item != null && CoverLoader.canLoad(item.coverUrl)) {
                 hasCover = true;
                 break;
             }
@@ -3308,7 +3499,7 @@ public class MainActivity extends BaseActivity {
             }
             boolean hasCover = false;
             for (Contribution item : items) {
-                if (item != null && CoverLoader.isAllowed(item.coverUrl)) {
+                if (item != null && CoverLoader.canLoad(item.coverUrl)) {
                     hasCover = true;
                     break;
                 }
@@ -3489,7 +3680,7 @@ public class MainActivity extends BaseActivity {
         int size = getResources().getDimensionPixelSize(R.dimen.list_cover_size);
         List<String> urls = new ArrayList<>(items.size());
         for (Contribution item : items) {
-            if (item != null && CoverLoader.isAllowed(item.coverUrl)) {
+            if (item != null && CoverLoader.canLoad(item.coverUrl)) {
                 urls.add(item.coverUrl);
             }
         }
@@ -3605,8 +3796,8 @@ public class MainActivity extends BaseActivity {
                     return;
                 }
                 // 不再对整页做 alpha 淡入：整块内容半透明再恢复会被感知为「整页闪一下」。
-                // 数据到达后由 DiffUtil 做差异更新，页面本身保持稳定。
-                reload();
+                // 数据到达后由 DiffUtil 做差异更新，并保留当前滚动位置不强制跳回顶部（与 COUI 一致）。
+                reloadPreservingScroll();
             }
 
             @Override
@@ -3617,7 +3808,7 @@ public class MainActivity extends BaseActivity {
             public void onTabReselected(TabLayout.Tab tab) {
                 // 重复点击当前分类视为手动刷新
                 HapticsManager.toggle(tabLayout);
-                reload();
+                reloadPreservingScroll();
             }
         });
     }
@@ -3650,7 +3841,7 @@ public class MainActivity extends BaseActivity {
             if (suppressReload) {
                 return;
             }
-            reload();
+            reloadPreservingScroll();
         });
     }
 
@@ -3691,7 +3882,7 @@ public class MainActivity extends BaseActivity {
             submitFiltered();
         }
         long id = WikiIdParser.parse(item.targetId);
-        String url = WikiLinks.urlFor(item.routeType(), id);
+        String url = WikiLinks.urlFor(item);
         if (url != null) {
             WikiLinks.open(this, url);
         } else {
@@ -3700,28 +3891,23 @@ public class MainActivity extends BaseActivity {
     }
 
     /**
-     * 长按贡献卡片：复制该条目的分享链接（第二阶段新增的长按交互，
-     * 与长按场景的差异化触感一起构成完整的交互语义）。
+     * 卡片手势命中：先按「已查看」处理审核结果，再执行用户为该手势配置的动作。
+     *
+     * <p>动作解析在适配器里按 {@link WikiPrefs#cardAction} 实时完成，因此设置页改完
+     * 立即生效，无需重建列表。
      */
-    private void onContributionLongClick(Contribution item) {
-        if (item == null) {
+    private void onContributionGesture(Contribution item, ContributionGesture gesture,
+                                       ContributionAction action) {
+        if (item == null || action == null || action == ContributionAction.NONE) {
             return;
         }
-        long id = WikiIdParser.parse(item.targetId);
-        String url = WikiLinks.urlFor(item.routeType(), id);
-        if (url == null) {
-            return;
+        AuditInbox.markRead(this, item.stableKey());
+        refreshUnreadState();
+        if (destination == DEST_CONTRIBUTIONS && currentStateTag == STATE_CONTENT
+                && lastPageItems != null) {
+            submitFiltered();
         }
-        try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm == null) {
-                return;
-            }
-            cm.setPrimaryClip(ClipData.newPlainText(item.displayName(), url));
-            Feedback.show(findViewById(R.id.bottom_overlay), R.string.contrib_link_copied);
-        } catch (Exception e) {
-            Log.w(TAG, "复制链接失败", e);
-        }
+        ContributionActions.perform(this, findViewById(R.id.bottom_overlay), item, action);
     }
 
     // ------------------------------------------------------------------
@@ -3775,7 +3961,7 @@ public class MainActivity extends BaseActivity {
         String avatar = SessionManager.avatarUrl(this);
         int size = getResources().getDimensionPixelSize(R.dimen.avatar_size);
         ivAvatar.setImageResource(R.drawable.ic_account_muted);
-        if (loggedIn && CoverLoader.isAllowed(avatar)) {
+        if (loggedIn && CoverLoader.canLoad(avatar)) {
             CoverLoader.get().load(ivAvatar, avatar, size);
         } else {
             ivAvatar.setTag(null);
@@ -3858,16 +4044,25 @@ public class MainActivity extends BaseActivity {
      * 直接按新数据源重跑一次检索，避免「条件还在、结果却退回未过滤的全量页」。
      */
     private void reload() {
+        reload(true);
+    }
+
+    /** 切换分类 / 审核状态时保持当前滚动位置，不强制拉回顶部（与 COUI 同步）。 */
+    private void reloadPreservingScroll() {
+        reload(false);
+    }
+
+    private void reload(boolean resetScroll) {
         scanCache = null;
         pageCache.clear();
         searchMatches = Collections.emptyList();
-        // 分类 / 审核状态 / 刷新都会换掉整页数据：回到列表顶部，
-        // 保证吸顶前的筛选界面（分类 + 审核状态两行）完整可见
-        contribScrollMemory = -1;
-        if (contribScroll != null) {
-            contribScroll.scrollTo(0, 0);
+        if (resetScroll) {
+            contribScrollMemory = -1;
+            if (contribScroll != null) {
+                contribScroll.scrollTo(0, 0);
+            }
+            resetScrollChrome();
         }
-        resetScrollChrome();
         if (isSearchActive()) {
             startSearch();
         } else {
@@ -4041,12 +4236,27 @@ public class MainActivity extends BaseActivity {
         setFiltersEnabled(currentStateTag != STATE_LOADING);
     }
 
-    /** 页码变化的就位动效：从下方轻微上浮并淡入，与整页切换的节奏保持一致。 */
+    /** 页码变化的就位动效：COUI 使用物理弹簧果冻微弹 + 淡入，原版保持上浮淡入。 */
     private void animatePagerUpdate() {
         if (!MotionManager.animationsEnabled(this)) {
             return;
         }
         tvPageInfo.animate().cancel();
+        if (CouiMotionHelper.enabled(this)) {
+            tvPageInfo.setAlpha(0.45f);
+            tvPageInfo.setTranslationY(px(4));
+            tvPageInfo.setScaleX(0.92f);
+            tvPageInfo.setScaleY(0.92f);
+            android.animation.ObjectAnimator alphaAnim =
+                    android.animation.ObjectAnimator.ofFloat(tvPageInfo, View.ALPHA, 0.45f, 1f);
+            alphaAnim.setDuration(MotionManager.duration(this, 160));
+            alphaAnim.setInterpolator(MotionManager.standard(this));
+            alphaAnim.start();
+            CouiMotionHelper.springToFluid(tvPageInfo, 1f, 1f, 0f, 0f,
+                    CouiMotionHelper.STIFFNESS_FLUID_RELEASE,
+                    CouiMotionHelper.DAMPING_FLUID_RELEASE);
+            return;
+        }
         tvPageInfo.setAlpha(0.35f);
         tvPageInfo.setTranslationY(px(4));
         tvPageInfo.animate()
@@ -4377,6 +4587,9 @@ public class MainActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (redirectingToCoui) {
+            return;
+        }
         AuditInbox.removeListener(auditInboxListener);
         // 键盘位移可能因窗口切换停在半途：离开时先归位，
         // 回来由下一次 insets 下发按真实状态重新应用，避免底栏卡在页面中部
@@ -4401,6 +4614,9 @@ public class MainActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (redirectingToCoui) {
+            return;
+        }
         // 卡片显隐先于其它刷新应用：从「设置-显示」返回时立刻看到结果
         applyCardVisibility();
         // 导航栏样式在「设置-外观」中可能被改动，回到主界面时幂等重排即可生效

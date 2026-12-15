@@ -50,6 +50,10 @@ public class Contribution {
 
     public String name = "";
     public String artistName = "";
+    /** 关联艺人主键（补充专辑刚通过时用于识别 bizId 是否仍滞留为艺人 ID，并辅助定位已入库专辑）。 */
+    public long artistId;
+    /** 经 AlbumTargetResolver 或接口显式字段确认的真实专辑 ID（0 表示尚未解析）。 */
+    public long resolvedAlbumId;
     public String coverUrl = "";
     public String targetId = "";
     public int type;
@@ -72,6 +76,40 @@ public class Contribution {
     public int sourceType = -1;
     public final List<String> approveNames = new ArrayList<>();
     public final List<String> rejectNames = new ArrayList<>();
+
+    /**
+     * 本次提交的歌词 / 翻译正文（接口字段 {@code lyricContent}）。
+     *
+     * <p>实测：歌词（5）与翻译（6）条目会返回该字段，内容即用户提交的 LRC 文本，
+     * 因此表单预览可以直接展示「已提交内容」，不必再去读歌曲当前歌词。
+     */
+    public String lyricContent = "";
+
+    /** 审核驳回原因（接口字段 {@code rejectReason}，仅部分条目返回）。 */
+    public String rejectReason = "";
+
+    /** 本次贡献获得的云贝（接口字段 {@code yunbeiNum}，可能为 0 / 缺失）。 */
+    public int yunbeiNum;
+
+    /**
+     * 表单明细（接口字段 {@code detailRowResults}）：逐字段记录提交内容与审核结果。
+     *
+     * <p>歌曲 / 专辑 / 艺人 / 补充专辑的贡献用它展示「提交了什么、哪些通过、哪些被驳回」。
+     * 接口没有返回「修改前原文」，因此不生成 diff。
+     */
+    public final List<DetailRow> detailRows = new ArrayList<>();
+
+    /** 表单中的一行：一个字段的提交内容与各审核状态下的内容。 */
+    public static final class DetailRow {
+        public String fieldName = "";
+        public final List<String> approved = new ArrayList<>();
+        public final List<String> rejected = new ArrayList<>();
+        public final List<String> auditing = new ArrayList<>();
+
+        public boolean isEmpty() {
+            return approved.isEmpty() && rejected.isEmpty() && auditing.isEmpty();
+        }
+    }
 
     private static final String[] KEY_NAME = {"name", "songName", "title", "targetName"};
 
@@ -110,10 +148,65 @@ public class Contribution {
         c.status = o.optInt("status", Integer.MIN_VALUE);
         c.type = o.optInt("type", -1);
         c.artistName = joinArtistNames(o);
+        c.artistId = extractArtistId(o);
         c.coverUrl = resolveCover(o);
         c.approveNames.addAll(nameList(o.optJSONArray("approveNames")));
         c.rejectNames.addAll(nameList(o.optJSONArray("rejectNames")));
+        c.lyricContent = o.optString("lyricContent", "");
+        if ("null".equals(c.lyricContent)) {
+            c.lyricContent = "";
+        }
+        c.rejectReason = o.optString("rejectReason", "");
+        if ("null".equals(c.rejectReason)) {
+            c.rejectReason = "";
+        }
+        c.yunbeiNum = o.optInt("yunbeiNum", 0);
+        c.detailRows.addAll(detailRows(o.optJSONArray("detailRowResults")));
+        c.resolvedAlbumId = extractExplicitAlbumId(o, c);
+        if (c.artistId <= 0L) {
+            c.artistId = extractArtistIdFromDetails(c.detailRows);
+        }
         return c;
+    }
+
+    /** 解析表单明细：每个元素是一个字段，内部再按审核状态分三组。 */
+    private static List<DetailRow> detailRows(JSONArray array) {
+        List<DetailRow> rows = new ArrayList<>();
+        if (array == null) {
+            return rows;
+        }
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject object = array.optJSONObject(i);
+            if (object == null) {
+                continue;
+            }
+            DetailRow row = new DetailRow();
+            row.fieldName = object.optString("fixTypeName", "").trim();
+            collectContents(object.optJSONArray("approveItems"), row.approved);
+            collectContents(object.optJSONArray("rejectItems"), row.rejected);
+            collectContents(object.optJSONArray("auditItems"), row.auditing);
+            if (!row.isEmpty() || !row.fieldName.isEmpty()) {
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private static void collectContents(JSONArray items, List<String> out) {
+        if (items == null) {
+            return;
+        }
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            String content = item.optString("content", "");
+            if (content == null || "null".equals(content) || content.trim().isEmpty()) {
+                continue;
+            }
+            out.add(content);
+        }
     }
 
     /** 优先取平铺封面键，缺失时逐层下钻子对象；都没有则返回空串 */
@@ -320,5 +413,99 @@ public class Contribution {
             }
         }
         return "";
+    }
+
+    /** 从 artists / artistSimpleVos 提取主艺人 ID（用于判断补充专辑 bizId 是否仍为艺人 ID）。 */
+    private static long extractArtistId(JSONObject o) {
+        if (o == null) {
+            return 0L;
+        }
+        long direct = o.optLong("artistId", 0L);
+        if (direct > 0L) {
+            return direct;
+        }
+        JSONArray arr = o.optJSONArray("artistSimpleVos");
+        if (arr == null || arr.length() == 0) {
+            arr = o.optJSONArray("artists");
+        }
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) {
+                    continue;
+                }
+                long id = obj.optLong("artistId", 0L);
+                if (id <= 0L) {
+                    id = obj.optLong("id", 0L);
+                }
+                if (id > 0L) {
+                    return id;
+                }
+            }
+        }
+        return 0L;
+    }
+
+    /** 检查服务端是否已通过显式专辑字段返回新建的专辑 ID。 */
+    private static long extractExplicitAlbumId(JSONObject o, Contribution c) {
+        if (o == null || c == null) {
+            return 0L;
+        }
+        String[] keys = {"targetAlbumId", "newAlbumId", "albumId", "newBizId"};
+        for (String key : keys) {
+            long val = o.optLong(key, 0L);
+            if (val > 0L && val != c.artistId) {
+                return val;
+            }
+        }
+        JSONObject albumObj = o.optJSONObject("album");
+        if (albumObj != null) {
+            long val = albumObj.optLong("id", 0L);
+            if (val > 0L && val != c.artistId) {
+                return val;
+            }
+        }
+        return 0L;
+    }
+
+    /** 兜底从补充专辑的 albumVo JSON 明细中提取 artistIds[0].id。 */
+    private static long extractArtistIdFromDetails(List<DetailRow> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return 0L;
+        }
+        for (DetailRow row : rows) {
+            if (row == null) {
+                continue;
+            }
+            List<String> all = new ArrayList<>();
+            all.addAll(row.approved);
+            all.addAll(row.auditing);
+            all.addAll(row.rejected);
+            for (String text : all) {
+                if (text == null) {
+                    continue;
+                }
+                String trimmed = text.trim();
+                if (!trimmed.startsWith("{") || !trimmed.contains("artistIds")) {
+                    continue;
+                }
+                try {
+                    JSONObject obj = new JSONObject(trimmed);
+                    JSONArray artists = obj.optJSONArray("artistIds");
+                    if (artists != null && artists.length() > 0) {
+                        JSONObject first = artists.optJSONObject(0);
+                        if (first != null) {
+                            long id = first.optLong("id", first.optLong("artistId", 0L));
+                            if (id > 0L) {
+                                return id;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // 非 JSON 或格式不符
+                }
+            }
+        }
+        return 0L;
     }
 }

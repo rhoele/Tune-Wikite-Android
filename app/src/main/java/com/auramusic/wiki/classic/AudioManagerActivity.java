@@ -104,6 +104,20 @@ public class AudioManagerActivity extends BaseActivity {
 
         setupSorting();
 
+        // 拖动 A-Z 索引条及松手保护窗内吞掉误触右缘返回手势，与 COUI 保持一致
+        final androidx.activity.OnBackPressedCallback scrubBackGuard =
+                new androidx.activity.OnBackPressedCallback(false) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        // 拖动字母索引期间忽略误触返回
+                    }
+                };
+        getOnBackPressedDispatcher().addCallback(this, scrubBackGuard);
+        if (letterIndex != null) {
+            letterIndex.setOnScrubStateChanged(() ->
+                    scrubBackGuard.setEnabled(letterIndex.isScrubbingOrCoolingDown()));
+        }
+
         pickTree = registerForActivityResult(
                 new ActivityResultContracts.OpenDocumentTree(), uri -> {
                     if (uri != null) {
@@ -151,12 +165,18 @@ public class AudioManagerActivity extends BaseActivity {
             HapticsManager.toggle(group);
             adapter.setSort(mode, ascending);
             updateSortUi();
+            if (recyclerView != null) {
+                recyclerView.scrollToPosition(0);
+            }
         });
         sortDirection.setOnClickListener(v -> {
             HapticsManager.tap(v);
             ascending = !ascending;
             adapter.setSort(adapter.sortMode(), ascending);
             updateSortUi();
+            if (recyclerView != null) {
+                recyclerView.scrollToPosition(0);
+            }
         });
         letterIndex.setOnLetterListener((letter, index) -> {
             int position = adapter.indexOfLetter(letter);

@@ -65,6 +65,7 @@ final class ArtistPickerDialog {
 
         BottomSheetDialog dialog = new BottomSheetDialog(context);
         dialog.setContentView(root);
+        CouiStyleHelper.applyBottomSheetChrome(dialog, root);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
@@ -101,9 +102,11 @@ final class ArtistPickerDialog {
                     return;
                 }
                 suggestTitle.setVisibility(View.GONE);
-                // 粘贴「分享歌手」口令 / 艺人链接时按链接里的 ID 取艺人；
-                // 其余输入仍走关键词搜索。统一 320ms 防抖，避免逐字符发请求。
-                final long linkId = WikiIdParser.parseArtistId(keyword);
+                // 仅粘贴明确的「分享歌手」口令 / 艺人链接时自动解析选中；
+                // 纯数字艺人 ID 与普通关键词统一走 320ms 防抖搜索，将精确 ID 匹配置顶供手动点击，
+                // 避免逐字输入数字时不断触发自动选中关窗。
+                final long linkId = WikiIdParser.parseArtistLinkId(keyword);
+                final long pureId = linkId > 0 ? -1L : WikiIdParser.parsePureArtistId(keyword);
                 pending[0] = () -> {
                     progress.setVisibility(View.VISIBLE);
                     empty.setVisibility(View.GONE);
@@ -119,8 +122,34 @@ final class ArtistPickerDialog {
                                     error = context.getString(R.string.au_artist_link_failed);
                                 }
                             } else {
-                                results = NetEaseWikiClient.searchArtists(
-                                        context.getApplicationContext(), keyword, null);
+                                List<AlbumDraft.Artist> combined = new ArrayList<>();
+                                if (pureId > 0) {
+                                    try {
+                                        AlbumDraft.Artist exact = NetEaseWikiClient.fetchArtist(
+                                                context.getApplicationContext(), pureId, null);
+                                        if (exact != null) {
+                                            combined.add(exact);
+                                        }
+                                    } catch (Exception ignored) {
+                                        // 忽略纯数字 ID 精准查无结果
+                                    }
+                                }
+                                try {
+                                    List<AlbumDraft.Artist> searched = NetEaseWikiClient.searchArtists(
+                                            context.getApplicationContext(), keyword, null);
+                                    if (searched != null) {
+                                        for (AlbumDraft.Artist artist : searched) {
+                                            if (!combined.contains(artist)) {
+                                                combined.add(artist);
+                                            }
+                                        }
+                                    }
+                                } catch (Exception searchEx) {
+                                    if (combined.isEmpty()) {
+                                        throw searchEx;
+                                    }
+                                }
+                                results = combined;
                             }
                         } catch (Exception e) {
                             int fallback = linkId > 0

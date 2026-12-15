@@ -9,4 +9,14 @@
     <item name="action_submit_album" type="id" />
     <!-- 顶栏「审核消息」聚合入口（带未读角标） -->
     <item name="action_messages" type="id" />
+    <!-- COUI：标记已挂载手势形变的视图，避免重复挂载 -->
+    <item name="tag_cou_motion" type="id" />
+    <!-- COUI：抽屉拖杆，用于跟手拉伸 -->
+    <item name="tag_sheet_handle" type="id" />
+    <!-- COUI：分组卡内的行间分割线，重建时据此清除旧分割线 -->
+    <item name="tag_cou_divider" type="id" />
+    <!-- COUI：已按「独立分组卡片」规范设置过四角，窗口级遍历不得再抹平圆角 -->
+    <item name="tag_cou_corner" type="id" />
+    <!-- COUI：已挂在 ViewOverlay 上的顶部渐隐高光描边层 -->
+    <item name="tag_cou_highlight" type="id" />
 </resources>

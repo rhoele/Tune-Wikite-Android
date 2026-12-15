@@ -8,12 +8,14 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
+import android.view.ViewTreeObserver;
 
 import androidx.annotation.Nullable;
 
@@ -49,18 +51,19 @@ public class BackdropBlurView extends View {
     /** 降采样倍数：6 表示位图边长为源视图的 1/6 */
     private static final int DOWNSCALE = 6;
     /**
-     * 采样区域外扩（px）。
+     * 采样区域外扩（dp）。
      *
-     * <p>两个作用：
+     * <p>三个作用：
      * <ol>
      *   <li><b>边缘均匀</b>：盒式模糊在图像边界会做夹取（clamp），若采样区正好等于玻璃层，
-     *       四条边会出现明显的「变硬」带，观感就是模糊不均匀。外扩后只取中间区域绘制，
-     *       边缘同样参与模糊；</li>
-     *   <li><b>超限位移余量</b>：外扩出来的部分可作为绘制阶段的位移缓冲，让模糊随下拉 / 回弹
-     *       做有界平移，而不需要逐帧重采样。</li>
+     *       四条边会出现明显的「变硬」带，观感就是模糊不均匀；</li>
+     *   <li><b>快速滚动余量</b>：快速滑动时一帧内内容可移动上百像素，外扩不足就会在
+     *       玻璃边缘露出上一帧未覆盖的清晰内容；</li>
+     *   <li><b>超限位移余量</b>：外扩出来的部分作为绘制阶段的位移缓冲
+     *       （下拉 / 回弹 / overscroll），不需要逐帧重采样。</li>
      * </ol>
      */
-    private static final int BLUR_MARGIN_PX = 28;
+    private static final int BLUR_MARGIN_DP = 24;
     /** 位图保护上限（像素），异常大的采样区域不做模糊以免 OOM */
     private static final int MAX_SOURCE_PIXELS = 8_000_000;
 
@@ -85,6 +88,10 @@ public class BackdropBlurView extends View {
 
     @Nullable
     private View source;
+    /** 已注册滚动监听的视图树（换源 / 销毁时摘除） */
+    @Nullable
+    private ViewTreeObserver observedTree;
+    private final ViewTreeObserver.OnScrollChangedListener scrollChangedListener = this::markDirty;
     @Nullable
     private Bitmap backdrop;
     @Nullable
@@ -92,6 +99,21 @@ public class BackdropBlurView extends View {
 
     private int glassStyle = STYLE_NONE;
     private int cornerRadiusPx;
+    /**
+     * 模糊半径（dp，原图像素尺度）。
+     *
+     * <p>与 Backdrop 的 {@code blur(radius)} 对应：值为负数时按样式取默认值
+     * （液态 18dp、亚克力 12dp）。模糊在降采样位图上执行，这里按降采样比例折算，
+     * 因此无论位图多小，视觉模糊半径都与这里一致。
+     */
+    private float blurRadiusDp = -1f;
+    /**
+     * 背景饱和度（vibrancy）。
+     *
+     * <p>与 Backdrop 的 {@code vibrancy()} 对应：1 = 原样，1.5 = 官方默认。
+     * 只作用于模糊后的背景，不改变玻璃表面色与前景图标。
+     */
+    private float saturation = 1f;
     /**
      * 顶部裁掉的像素：底栏收起时把玻璃层上方多出来的那一条藏起来。
      *
@@ -101,6 +123,47 @@ public class BackdropBlurView extends View {
     private int topInsetPx;
     private int tintColor = Color.TRANSPARENT;
     private int rimColor = Color.TRANSPARENT;
+    /**
+     * 采样位图的底色。
+     *
+     * <p>很多页面的背景色画在<b>上层容器</b>（根布局）而不是被采样的内容视图上，
+     * 直接绘制内容视图会得到一张整块透明的位图 —— 模糊结果为空，画面上只剩蒙版，
+     * 看起来就是「明显的半透明、没有模糊」。先铺一层页面表面色再叠内容，
+     * 位图才与屏幕上真正看到的东西一致。
+     */
+    private int baseColor = Color.TRANSPARENT;
+    /** 是否绘制液态玻璃的棱边描边：顶栏这类需要与内容无缝衔接的整条材质应关闭 */
+    private boolean rimVisible = true;
+    /**
+     * 底边渐隐高度（px）。
+     *
+     * <p>顶栏是一条横贯屏幕的材质，若在底边直接结束，会看到一条「模糊 / 清晰」的硬切边，
+     * 观感就是一条分割线。让材质在最后一段内渐隐到透明，边界才与内容自然融合。
+     */
+    private int bottomFadePx;
+    @Nullable
+    private Shader fadeShader;
+    private final Paint fadePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final PorterDuffXfermode DST_IN_XFERMODE =
+            new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
+    private int fadeKey;
+    /**
+     * 局部透镜（Lens）：按钮形变时，按钮覆盖区域从同一张位图里放大偏移取样。
+     *
+     * <p>这是「按钮与背景协调」的关键：不再给按钮单独做一层模糊（会出现两层材质叠加、
+     * 边缘可见接缝），而是让按钮窗口看到的是同一份背景的放大版本，
+     * 视觉上按钮与周围玻璃是同一块材质，只是被手指「捏」出了形变。
+     */
+    private boolean lensEnabled;
+    private float lensCx;
+    private float lensCy;
+    private float lensRadius;
+    private float lensScaleX = 1f;
+    private float lensScaleY = 1f;
+    @Nullable
+    private View lensTarget;
+    private final Path lensPath = new Path();
+    private final Paint lensSurfacePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean refreshScheduled;
     /** 本次采样在源视图中的区域（源本地坐标，已含外扩） */
     private final Rect regionRect = new Rect();
@@ -111,13 +174,19 @@ public class BackdropBlurView extends View {
     private float drawOffsetY;
     /** 过渡跟随的截止时间戳（毫秒），期间按帧重采样 */
     private long followUntil;
+    /** 跟随期间的最近一次采样时间：限制在约 30fps，把帧预算留给弹簧动效 */
+    private long lastFollowCapture;
     private final Runnable followRunnable = new Runnable() {
         @Override
         public void run() {
-            if (SystemClock.uptimeMillis() > followUntil) {
+            long now = SystemClock.uptimeMillis();
+            if (now > followUntil) {
                 return;
             }
-            markDirty();
+            if (now - lastFollowCapture >= 32L) {
+                lastFollowCapture = now;
+                markDirty();
+            }
             postOnAnimation(this);
         }
     };
@@ -151,6 +220,7 @@ public class BackdropBlurView extends View {
             return;
         }
         source = view;
+        observeSourceScroll(view);
         cancelScheduledRefresh();
         drawOffsetY = 0f;
         if (view == null || glassStyle == STYLE_NONE) {
@@ -159,6 +229,38 @@ public class BackdropBlurView extends View {
             return;
         }
         markDirty();
+    }
+
+    /**
+     * 监听采样源视图树内的任何滚动（含 RecyclerView / ScrollView / NestedScrollView）。
+     *
+     * <p>这是 Views 版 {@code layerBackdrop} 的「内容变化 → 背景失效」通知：
+     * 过去依赖各页面手动调用 {@link #markDirty()}，一旦某个列表滚动没有接线，
+     * 模糊位图就会停在旧内容上，随绘制偏移滑出玻璃区域后只剩蒙版色。
+     */
+    private void observeSourceScroll(@Nullable View view) {
+        if (observedTree != null && observedTree.isAlive()) {
+            try {
+                observedTree.removeOnScrollChangedListener(scrollChangedListener);
+            } catch (Throwable ignored) {
+                // 视图树已销毁，忽略
+            }
+        }
+        observedTree = null;
+        if (view == null) {
+            return;
+        }
+        ViewTreeObserver tree = view.getViewTreeObserver();
+        if (tree.isAlive()) {
+            tree.addOnScrollChangedListener(scrollChangedListener);
+            observedTree = tree;
+        }
+    }
+
+    /** 当前采样源（供外部在布局完成后复查是否需要切换）。 */
+    @Nullable
+    public View getSourceView() {
+        return source;
     }
 
     /** 设置玻璃样式与配色；{@code STYLE_NONE} 时停止一切绘制与位图分配 */
@@ -197,6 +299,114 @@ public class BackdropBlurView extends View {
             topInsetPx = clamped;
             invalidate();
         }
+    }
+
+    /**
+     * 是否绘制液态玻璃棱边。
+     *
+     * <p>底栏 / 弹出菜单需要一圈清晰的玻璃棱边；而顶栏是一条横贯屏幕的材质，
+     * 画上棱边会在底边形成一条突兀的横向亮线（看起来像分割线），因此顶栏关闭它。
+     */
+    public void setRimVisible(boolean visible) {
+        if (rimVisible != visible) {
+            rimVisible = visible;
+            invalidate();
+        }
+    }
+
+    /** 底边渐隐高度（px）：0 表示不做渐隐（默认） */
+    public void setBottomFadePx(int px) {
+        int clamped = Math.max(0, px);
+        if (bottomFadePx != clamped) {
+            bottomFadePx = clamped;
+            fadeKey = 0;
+            invalidate();
+        }
+    }
+
+    /**
+     * 设置按钮形变透镜的目标视图（通常是顶栏圆形返回按钮）。
+     *
+     * <p>绘制时直接读取目标当前的 scale / translation 并与同一帧的玻璃一起合成，
+     * 保证按钮与背景永远同步，不需要额外的动画回调，也不会有「按钮动了、背景没动」的割裂。
+     */
+    public void setLensTarget(@Nullable View target) {
+        if (lensTarget != target) {
+            lensTarget = target;
+            lensEnabled = false;
+            invalidate();
+        }
+    }
+
+    /** 根据透镜目标当前状态刷新局部透镜参数（每帧绘制前调用一次） */
+    private void syncLens() {
+        View target = lensTarget;
+        if (target == null || !target.isShown() || target.getWidth() <= 0) {
+            lensEnabled = false;
+            return;
+        }
+        float sx = target.getScaleX();
+        float sy = target.getScaleY();
+        boolean active = Math.abs(sx - 1f) > 0.002f || Math.abs(sy - 1f) > 0.002f
+                || Math.abs(target.getTranslationX()) > 0.3f
+                || Math.abs(target.getTranslationY()) > 0.3f;
+        if (!active) {
+            lensEnabled = false;
+            return;
+        }
+        getLocationInWindow(selfLocation);
+        target.getLocationInWindow(sourceLocation);
+        lensCx = sourceLocation[0] - selfLocation[0] + target.getWidth() * sx / 2f;
+        lensCy = sourceLocation[1] - selfLocation[1] + target.getHeight() * sy / 2f;
+        lensRadius = Math.min(target.getWidth(), target.getHeight()) / 2f;
+        lensScaleX = sx;
+        lensScaleY = sy;
+        lensEnabled = true;
+    }
+
+    /**
+     * 设置采样位图的底色（通常是页面表面色）。
+     *
+     * <p>内容视图自身是透明的（背景画在更上层容器）时，必须由本方法补齐底色，
+     * 否则采样位图整块透明，模糊出来是空的，只剩一层蒙版色。
+     */
+    public void setBackdropBaseColor(int color) {
+        if (baseColor != color) {
+            baseColor = color;
+            markDirty();
+        }
+    }
+
+    /** 模糊半径（dp）：与 Backdrop 的 {@code blur(radius)} 同义，负值表示用样式默认值 */
+    public void setBlurRadiusDp(float radiusDp) {
+        if (blurRadiusDp != radiusDp) {
+            blurRadiusDp = radiusDp;
+            markDirty();
+        }
+    }
+
+    /** 背景饱和度（vibrancy）：1 = 原样，1.5 ≈ Backdrop 的 {@code vibrancy()} */
+    public void setSaturation(float value) {
+        float clamped = Math.max(0f, Math.min(2f, value));
+        if (saturation != clamped) {
+            saturation = clamped;
+            bitmapPaint.setColorFilter(saturation == 1f ? null
+                    : new android.graphics.ColorMatrixColorFilter(
+                    saturationMatrix(clamped)));
+            invalidate();
+        }
+    }
+
+    /** 饱和度 3x3 色彩矩阵（保持亮度权重、只放大色度，避免整体过曝） */
+    private static float[] saturationMatrix(float s) {
+        final float lr = 0.213f;
+        final float lg = 0.715f;
+        final float lb = 0.072f;
+        return new float[]{
+                (1 - s) * lr + s, (1 - s) * lg, (1 - s) * lb, 0, 0,
+                (1 - s) * lr, (1 - s) * lg + s, (1 - s) * lb, 0, 0,
+                (1 - s) * lr, (1 - s) * lg, (1 - s) * lb + s, 0, 0,
+                0, 0, 0, 1, 0};
     }
 
     /**
@@ -240,6 +450,7 @@ public class BackdropBlurView extends View {
             return;
         }
         followUntil = SystemClock.uptimeMillis() + Math.max(0L, durationMs);
+        lastFollowCapture = 0L;
         removeCallbacks(followRunnable);
         postOnAnimation(followRunnable);
     }
@@ -278,11 +489,21 @@ public class BackdropBlurView extends View {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // 视图树可能在分离期间被重建，重新挂上滚动监听，保证换页回来仍能跟随
+        if (observedTree == null) {
+            observeSourceScroll(source);
+        }
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         cancelScheduledRefresh();
         removeCallbacks(followRunnable);
         followUntil = 0L;
+        observeSourceScroll(null);
         recycle();
     }
 
@@ -326,6 +547,11 @@ public class BackdropBlurView extends View {
         View src = source;
         int viewWidth = getWidth();
         int viewHeight = getHeight();
+        // 淡出 / 不可见时不做任何采样与模糊：顶栏玻璃在常态下 alpha = 0，
+        // 若仍按帧重建位图，会在滚动与页面加载期间白白占用主线程帧预算。
+        if (getAlpha() <= 0.01f || getVisibility() != VISIBLE) {
+            return;
+        }
         if (src == null || viewWidth <= 0 || viewHeight <= 0
                 || src.getWidth() <= 0 || src.getHeight() <= 0) {
             return;
@@ -334,12 +560,13 @@ public class BackdropBlurView extends View {
         src.getLocationInWindow(sourceLocation);
         int left = selfLocation[0] - sourceLocation[0];
         int top = selfLocation[1] - sourceLocation[1];
+        int margin = Math.round(BLUR_MARGIN_DP * getResources().getDisplayMetrics().density);
         // 采样区域 = 玻璃层矩形 + 外扩。外扩部分既参与模糊（消除边缘夹取造成的「硬边」），
-        // 也作为绘制阶段超限位移的缓冲。
-        int l = clamp(left - BLUR_MARGIN_PX, 0, src.getWidth());
-        int t = clamp(top - BLUR_MARGIN_PX, 0, src.getHeight());
-        int r = clamp(left + viewWidth + BLUR_MARGIN_PX, 0, src.getWidth());
-        int b = clamp(top + viewHeight + BLUR_MARGIN_PX, 0, src.getHeight());
+        // 也作为绘制阶段快速位移 / 超限位移的缓冲。
+        int l = clamp(left - margin, 0, src.getWidth());
+        int t = clamp(top - margin, 0, src.getHeight());
+        int r = clamp(left + viewWidth + margin, 0, src.getWidth());
+        int b = clamp(top + viewHeight + margin, 0, src.getHeight());
         int regionWidth = r - l;
         int regionHeight = b - t;
         if (regionWidth <= 0 || regionHeight <= 0) {
@@ -368,9 +595,16 @@ public class BackdropBlurView extends View {
         }
         backdrop.eraseColor(Color.TRANSPARENT);
         int save = backdropCanvas.save();
+        // 内容视图自身透明时（背景画在更上层容器），先铺一层页面表面色：
+        // 否则位图整块透明，模糊结果为「空」，观感就是只有一层半透明蒙版。
+        if (Color.alpha(baseColor) > 0) {
+            backdropCanvas.drawColor(baseColor);
+        }
         // 只采样玻璃层及其外扩区域，而不是整页内容：位图尺寸只和底栏区域相关
         backdropCanvas.scale((float) w / regionWidth, (float) h / regionHeight);
-        backdropCanvas.translate(-l, -t);
+        // 平移必须使用「裁剪后的采样区左上角」：玻璃位于源视图顶部之外时 top 为负，
+        // 若直接用未裁剪的 top 平移，绘制会整体错位，位图里只剩透明像素（表现为只有蒙版没有模糊）。
+        backdropCanvas.translate(-regionRect.left, -regionRect.top);
         try {
             src.draw(backdropCanvas);
         } catch (Throwable t1) {
@@ -384,7 +618,16 @@ public class BackdropBlurView extends View {
             }
         }
         boolean liquid = glassStyle == STYLE_LIQUID;
-        boxBlur(backdrop, liquid ? 3 : 2);
+        // 模糊半径以「原图像素」为单位给出，这里按降采样比例折算到位图半径，
+        // 保证不同密度的机型、不同大小的玻璃层得到一致的视觉模糊。
+        // 半径不能超过位图高度的一半，否则会把整条顶栏糊成均匀色块。
+        int defaultDp = liquid ? 9 : 6;
+        float radiusDp = blurRadiusDp > 0f ? blurRadiusDp : defaultDp;
+        int radius = Math.max(1, Math.round(
+                radiusDp * getResources().getDisplayMetrics().density / DOWNSCALE));
+        // 半径不能超过位图短边的一半，否则会把整条顶栏 / 底栏糊成均匀色块。
+        radius = Math.min(radius, Math.max(1, Math.min(w, h) / 2));
+        boxBlur(backdrop, liquid ? 3 : 2, radius);
     }
 
     /**
@@ -394,7 +637,7 @@ public class BackdropBlurView extends View {
      * <p>像素缓冲复用为成员变量：60fps 下每帧分配两个 int[] 会造成持续 GC，
      * 表现为掉帧与「模糊刷新不匀」。
      */
-    private void boxBlur(Bitmap bitmap, int rounds) {
+    private void boxBlur(Bitmap bitmap, int rounds, int radius) {
         int w = bitmap.getWidth();
         int h = bitmap.getHeight();
         int size = w * h;
@@ -404,14 +647,13 @@ public class BackdropBlurView extends View {
         }
         bitmap.getPixels(pixelsBuf, 0, w, 0, 0, w, h);
         for (int i = 0; i < rounds; i++) {
-            blurHorizontal(pixelsBuf, tempBuf, w, h);
-            blurVertical(tempBuf, pixelsBuf, w, h);
+            blurHorizontal(pixelsBuf, tempBuf, w, h, radius);
+            blurVertical(tempBuf, pixelsBuf, w, h, radius);
         }
         bitmap.setPixels(pixelsBuf, 0, w, 0, 0, w, h);
     }
 
-    private static void blurHorizontal(int[] in, int[] out, int w, int h) {
-        int radius = 2;
+    private static void blurHorizontal(int[] in, int[] out, int w, int h, int radius) {
         int window = radius * 2 + 1;
         for (int y = 0; y < h; y++) {
             int row = y * w;
@@ -439,8 +681,7 @@ public class BackdropBlurView extends View {
         }
     }
 
-    private static void blurVertical(int[] in, int[] out, int w, int h) {
-        int radius = 2;
+    private static void blurVertical(int[] in, int[] out, int w, int h, int radius) {
         int window = radius * 2 + 1;
         for (int x = 0; x < w; x++) {
             int a = 0;
@@ -506,6 +747,11 @@ public class BackdropBlurView extends View {
                 regionRect.bottom - viewTop + Math.round(offset));
 
         int save = applyClip(canvas);
+        syncLens();
+        // 底边渐隐：把「模糊背景 + 表面色」一起按纵向 alpha 遮罩衰减，
+        // 材质与下方清晰内容之间不再出现一条硬切边。
+        int fade = Math.min(bottomFadePx, Math.max(0, getHeight() - drawTop()));
+        int layer = fade > 0 ? canvas.saveLayer(null, null) : save;
         canvas.drawBitmap(backdrop, null, dstRect, bitmapPaint);
         ensureShaders(getHeight());
         if (tintShader != null) {
@@ -513,11 +759,27 @@ public class BackdropBlurView extends View {
         } else {
             canvas.drawColor(tintColor, PorterDuff.Mode.SRC_OVER);
         }
+        if (lensEnabled && lensRadius > 0f) {
+            drawLens(canvas);
+        }
+        if (layer != save) {
+            ensureFadeShader(fade);
+            if (fadeShader != null) {
+                fadePaint.setShader(fadeShader);
+                fadePaint.setXfermode(DST_IN_XFERMODE);
+                canvas.drawRect(0f, getHeight() - fade, getWidth(), getHeight(), fadePaint);
+                fadePaint.setXfermode(null);
+            }
+            canvas.restoreToCount(layer);
+        }
         if (glassStyle == STYLE_LIQUID) {
             int top = drawTop();
             // 顶部柔光带：让玻璃有明确的受光方向（Expressive 材质的关键观感）
             canvas.drawRect(0f, top, getWidth(),
                     top + Math.max(1f, (getHeight() - top) * 0.55f), sheenPaint);
+        }
+        if (glassStyle == STYLE_LIQUID && rimVisible) {
+            int top = drawTop();
             // 液态玻璃：自上而下渐隐的细描边，模拟玻璃棱边。
             // 描边必须内缩半个线宽，否则一半落在裁剪区外，看起来像一条断掉的直线；
             // 也不复用 clipRect —— 圆角为 0 时它不会被更新，会留下上一次的矩形（轴线矩形）。
@@ -534,6 +796,52 @@ public class BackdropBlurView extends View {
             strokePaint.setShader(null);
         }
         canvas.restoreToCount(save);
+    }
+
+    /**
+     * 绘制按钮透镜：在同一张已模糊位图上做「绕按钮中心的放大 + 跟随位移」，
+     * 让按钮形变时其覆盖区域的背景同步形变，而不是按钮单独动、背景纹丝不动。
+     */
+    private void drawLens(Canvas canvas) {
+        float cx = lensCx;
+        float cy = lensCy;
+        int layer = canvas.saveLayer(null, null);
+        lensPath.reset();
+        lensPath.addCircle(cx, cy, lensRadius, Path.Direction.CW);
+        canvas.clipPath(lensPath);
+        // 放大系数略强于按钮自身缩放，形变才「看得出来但不夸张」
+        float ex = 1f + (lensScaleX - 1f) * 1.6f;
+        float ey = 1f + (lensScaleY - 1f) * 1.6f;
+        canvas.translate(cx, cy);
+        canvas.scale(ex, ey);
+        canvas.translate(-cx, -cy);
+        if (backdrop != null && !backdrop.isRecycled()) {
+            canvas.drawBitmap(backdrop, null, dstRect, bitmapPaint);
+        }
+        canvas.restoreToCount(layer);
+        // 透镜表面：极淡的一层白，让按钮区域比周围材质略「亮」一点点，
+        // 仍然能看清背后的模糊，不会变成不透明圆块
+        lensSurfacePaint.setStyle(Paint.Style.FILL);
+        lensSurfacePaint.setColor(0x14FFFFFF);
+        canvas.drawCircle(cx, cy, lensRadius, lensSurfacePaint);
+    }
+
+    /** 底边渐隐遮罩：不透明 → 透明，用于把材质边缘融进内容 */
+    private void ensureFadeShader(int fade) {
+        // 渐隐高度为 0（或尚未测量出高度）时不需要遮罩：
+        // LinearGradient 的起止点重合会抛 IllegalArgumentException
+        if (fade <= 0 || getHeight() <= 0) {
+            fadeShader = null;
+            fadeKey = 0;
+            return;
+        }
+        int key = (getWidth() * 31 + getHeight()) * 31 + fade;
+        if (fadeKey == key && fadeShader != null) {
+            return;
+        }
+        fadeKey = key;
+        fadeShader = new LinearGradient(0f, getHeight() - fade, 0f, getHeight(),
+                0xFFFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
     }
 
     private void drawTint(Canvas canvas) {

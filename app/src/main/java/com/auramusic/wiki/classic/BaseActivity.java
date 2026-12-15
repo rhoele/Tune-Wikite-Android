@@ -39,6 +39,12 @@ public abstract class BaseActivity extends AppCompatActivity {
     /** 是否已开启沉浸式（edge-to-edge）；未开启时不做系统栏内边距补偿 */
     private boolean edgeToEdge;
 
+    /** 顶栏是否已接管状态栏高度（由页面的折叠顶栏把材质与内容一起铺到状态栏下） */
+    private boolean topInsetDelegated;
+
+    /** 最近一次下发的状态栏高度（px） */
+    private int lastStatusTop;
+
     @Override
     protected void attachBaseContext(Context newBase) {
         super.attachBaseContext(AppearanceManager.wrap(newBase));
@@ -47,6 +53,8 @@ public abstract class BaseActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         setTheme(AppearanceManager.themeRes(this));
+        // COUI 叠加层必须在页面膨胀之前应用，否则控件拿到的仍是原版令牌
+        CouiStyleHelper.applyOverlays(this);
         super.onCreate(savedInstanceState);
         appliedRevision = AppearanceManager.revision(this);
         applyEdgeToEdge();
@@ -104,12 +112,36 @@ public abstract class BaseActivity extends AppCompatActivity {
     public void setContentView(int layoutResID) {
         super.setContentView(layoutResID);
         installSystemBarInsets();
+        applyCouiChrome();
     }
 
     @Override
     public void setContentView(View view) {
         super.setContentView(view);
         installSystemBarInsets();
+        applyCouiChrome();
+    }
+
+    /**
+     * 施加 COUI 卡片几何，并在首帧后再补一次。
+     *
+     * <p>XML 里的卡片在 {@code setContentView} 时已就绪；但不少页面会在 {@code onCreate}
+     * 里用代码new 出卡片（审核原因、查询结果等），那些要等本次消息循环结束才挂到树上，
+     * 所以延迟一帧再遍历一次。两次遍历都是幂等的。
+     */
+    private void applyCouiChrome() {
+        if (!AppearanceManager.isCoui(this)) {
+            return;
+        }
+        final View content = findViewById(android.R.id.content);
+        CouiStyleHelper.applyWindowChrome(this, content);
+        if (content != null) {
+            content.post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    CouiStyleHelper.applyWindowChrome(this, content);
+                }
+            });
+        }
     }
 
     /**
@@ -167,10 +199,40 @@ public abstract class BaseActivity extends AppCompatActivity {
                         ? windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0;
                 extraBottom = Math.max(bars.bottom, ime);
             }
-            view.setPaddingRelative(start, top + bars.top, end, bottom + extraBottom);
+            boolean rtl = ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_RTL;
+            int insetStart = rtl ? bars.right : bars.left;
+            int insetEnd = rtl ? bars.left : bars.right;
+            lastStatusTop = bars.top;
+            // 折叠顶栏会自行把状态栏高度算进自己的材质与内容起点，
+            // 此时根布局不再让出顶部，否则顶栏会被整体下移一条状态栏高度。
+            view.setPaddingRelative(start + insetStart,
+                    topInsetDelegated ? 0 : top + bars.top,
+                    end + insetEnd, bottom + extraBottom);
             return windowInsets;
         });
         ViewCompat.requestApplyInsets(content);
+    }
+
+    /**
+     * 把状态栏高度交给页面的折叠顶栏接管。
+     *
+     * <p>调用后：根布局不再让出状态栏，内容与顶栏材质都可以铺到状态栏之下
+     * （参考 App 的顶栏玻璃是包含状态栏的一整条）。返回当前状态栏高度（px）。
+     */
+    int handOverTopInsetToContent() {
+        topInsetDelegated = true;
+        View decorContent = findViewById(android.R.id.content);
+        if (decorContent instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) decorContent;
+            if (group.getChildCount() > 0) {
+                View root = group.getChildAt(0);
+                int padTop = root.getPaddingTop();
+                root.setPaddingRelative(root.getPaddingStart(), 0,
+                        root.getPaddingEnd(), root.getPaddingBottom());
+                return Math.max(padTop, lastStatusTop);
+            }
+        }
+        return lastStatusTop;
     }
 
     @Override
@@ -192,8 +254,10 @@ public abstract class BaseActivity extends AppCompatActivity {
             return;
         }
         // 「彩色图标底托」不推进外观修订号（避免每改一个开关就整栈重建），
-        // 因此回到任意页面时都要就地刷新一遍底托，否则会残留上一次的彩色底盘。
-        refreshIconTiles(findViewById(android.R.id.content));
+        // 因此回到任意页面时都要就地刷新一遍底托，并同步校准 COUI 发丝分割线起点。
+        View content = findViewById(android.R.id.content);
+        refreshIconTiles(content);
+        SettingsRows.refreshCouiDividers(content);
     }
 
     /** 递归刷新页面内的 {@link Md3ListItemView} 底托（跟随「彩色图标底托」偏好）。 */
@@ -227,8 +291,11 @@ public abstract class BaseActivity extends AppCompatActivity {
             getSupportActionBar().setTitle(titleRes);
         }
         // setSupportActionBar 会按「非 Up 导航」清空 XML 里的 navigationIcon，
-        // 这里显式补回返回箭头，否则二级页只剩文字标题。
+        // 这里显式补回返回箭头：原版是裸箭头，COUI 换成中性圆底按钮。
         toolbar.setNavigationIcon(R.drawable.ic_back);
+        CouiStyleHelper.applyToolbarBackChrome(this, toolbar);
+        // COUI：顶栏背后的内容改为「滚动时上穿毛玻璃顶栏」，大标题随之收小上移
+        CouiCollapsingHeader.install(this, toolbar);
         toolbar.setNavigationOnClickListener(v -> {
             HapticsManager.tap(v);
             finish();

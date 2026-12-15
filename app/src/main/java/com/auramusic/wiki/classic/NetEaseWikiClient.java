@@ -263,13 +263,241 @@ public final class NetEaseWikiClient {
      * <p>补齐来源失败（网络抖动等）时只记录日志并呈现已取到的部分，不影响主结果；主来源
      * 失败才抛出异常交给上层展示错误态。
      */
+    /**
+     * 「全部」页多路归并分页缓存（按审核状态分桶）。
+     *
+     * <p>由于服务端 `type=0` 不含歌词与翻译，直接把三个来源各取 20 条拼接成 60 条展示会导致
+     * 后 40 条全是跨度长达数年的旧歌词/翻译。此处按时间倒序维护三路缓冲流，每页严格输出
+     * `limit` 条按提交时间全局倒序的记录，翻页时按需只拉取尾端仍可能更早的来源。
+     */
+    private static final Map<String, AllTypesStream> ALL_TYPES_STREAMS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 清空「全部」页的多路归并缓存（刷新、切换账号或筛选重置时调用）。 */
+    public static void invalidateAllTypesCache() {
+        ALL_TYPES_STREAMS.clear();
+    }
+
+    private static final class SourceBuffer {
+        final int type;
+        final List<Contribution> items = new ArrayList<>();
+        int nextOffset = 0;
+        int total = -1;
+        boolean exhausted = false;
+        long oldestTime = Long.MAX_VALUE;
+
+        SourceBuffer(int type) {
+            this.type = type;
+        }
+
+        void append(Page page, int requestedLimit) {
+            if (page == null) {
+                return;
+            }
+            if (page.total >= 0) {
+                this.total = page.total;
+            }
+            if (page.items != null && !page.items.isEmpty()) {
+                items.addAll(page.items);
+                for (Contribution c : page.items) {
+                    if (c != null && c.createTime > 0 && c.createTime < oldestTime) {
+                        oldestTime = c.createTime;
+                    }
+                }
+                nextOffset += page.items.size();
+                if (total >= 0 && nextOffset >= total) {
+                    exhausted = true;
+                } else if (page.items.size() < requestedLimit && total < 0) {
+                    exhausted = true;
+                }
+            } else {
+                exhausted = true;
+            }
+        }
+    }
+
+    private static final class AllTypesStream {
+        final SourceBuffer base = new SourceBuffer(TYPE_ALL);
+        final List<SourceBuffer> extras = new ArrayList<>(ALL_EXTRA_TYPES.length);
+
+        AllTypesStream() {
+            for (int type : ALL_EXTRA_TYPES) {
+                extras.add(new SourceBuffer(type));
+            }
+        }
+
+        List<SourceBuffer> allBuffers() {
+            List<SourceBuffer> all = new ArrayList<>(1 + extras.size());
+            all.add(base);
+            all.addAll(extras);
+            return all;
+        }
+
+        List<Contribution> mergedSnapshot() {
+            List<Contribution> combined = new ArrayList<>();
+            combined.addAll(base.items);
+            for (SourceBuffer extra : extras) {
+                combined.addAll(extra.items);
+            }
+            return mergeAndDedupe(combined);
+        }
+
+        int totalCount() {
+            int sum = Math.max(0, base.total);
+            for (SourceBuffer extra : extras) {
+                sum += Math.max(0, extra.total);
+            }
+            return sum;
+        }
+    }
+
+    /**
+     * 拉取「全部」页：三路归并按提交时间全局倒序严格分页，避免稀疏的歌词 / 翻译把页尾塞满旧条目。
+     *
+     * <p>补齐来源失败（网络抖动等）时只记录日志并呈现已取到的部分，不影响主结果；主来源
+     * 失败才抛出异常交给上层展示错误态。
+     */
     public static Page fetchAllTypesPage(Context context, Integer auditStatus, int offset,
                                          int limit, Http.CancelToken token) throws WikiException {
+        final int pageSize = Math.max(1, limit);
+        final int startOffset = Math.max(0, offset);
+        final String key = auditStatus == null ? "all" : String.valueOf(auditStatus);
+        if (startOffset == 0) {
+            ALL_TYPES_STREAMS.remove(key);
+        }
+        final AllTypesStream stream = ALL_TYPES_STREAMS.computeIfAbsent(key, k -> new AllTypesStream());
+
+        synchronized (stream) {
+            if (stream.base.total < 0) {
+                fetchBuffersParallel(context, auditStatus, pageSize, token, stream.allBuffers());
+            }
+            List<Contribution> merged = stream.mergedSnapshot();
+            int targetEnd = startOffset + pageSize;
+
+            // 按需并行推进未耗尽来源（远距离跳页/末页改用自适应大块拉取，避免将三路总偏移量
+            // 直接传给单源接口导致单源越界返回空页）。
+            int guard = 0;
+            while (guard < 40) {
+                guard++;
+                long cutoff = merged.size() >= targetEnd
+                        ? merged.get(targetEnd - 1).createTime
+                        : Long.MIN_VALUE;
+                List<SourceBuffer> toFetch = new ArrayList<>();
+                for (SourceBuffer buf : stream.allBuffers()) {
+                    if (buf.exhausted) {
+                        continue;
+                    }
+                    if (merged.size() < targetEnd || buf.oldestTime > cutoff) {
+                        toFetch.add(buf);
+                    }
+                }
+                if (toFetch.isEmpty()) {
+                    break;
+                }
+                int deficit = Math.max(0, targetEnd - merged.size());
+                int batchSize = deficit > pageSize
+                        ? Math.min(400, Math.max(pageSize, deficit))
+                        : pageSize;
+                fetchBuffersParallel(context, auditStatus, batchSize, token, toFetch);
+                merged = stream.mergedSnapshot();
+            }
+
+            boolean allExhausted = true;
+            for (SourceBuffer buf : stream.allBuffers()) {
+                if (!buf.exhausted) {
+                    allExhausted = false;
+                    break;
+                }
+            }
+            Page page = sliceAllTypesMerged(merged, startOffset, pageSize,
+                    stream.totalCount(), allExhausted);
+            Log.d(TAG, "fetchAllTypesPage 归并切片 offset=" + startOffset
+                    + " 本页=" + page.items.size() + " 总数=" + page.total
+                    + " 总页数=" + page.pageCount + " allExhausted=" + allExhausted);
+            return page;
+        }
+    }
+
+    /**
+     * 对「全部」归并列表执行安全分页切片（纯函数，供单测覆盖末页与去重总数边界）：
+     * - 当全部来源已耗尽时，以去重后的真实条数作为 total / pageCount，杜绝末页因总和偏大变空白；
+     * - 若请求偏移越过已耗尽末页，自动回落到真实最后一页，确保末页永远展示真实数据。
+     */
+    static Page sliceAllTypesMerged(List<Contribution> merged, int startOffset, int pageSize,
+                                    int rawTotal, boolean allExhausted) {
+        int size = Math.max(1, pageSize);
+        List<Contribution> list = merged == null ? Collections.emptyList() : merged;
+        int total = allExhausted ? list.size() : Math.max(rawTotal, list.size());
+        int pageCount = pageCountOf(total, size);
+        int effectiveOffset = Math.max(0, startOffset);
+        if (allExhausted && !list.isEmpty() && effectiveOffset >= list.size()) {
+            effectiveOffset = (pageCount - 1) * size;
+        }
+        int from = Math.min(effectiveOffset, list.size());
+        int to = Math.min(effectiveOffset + size, list.size());
+        List<Contribution> slice = new ArrayList<>(list.subList(from, to));
+        return new Page(slice, total, pageCount);
+    }
+
+    private static void fetchBuffersParallel(Context context, Integer auditStatus, int pageSize,
+                                             Http.CancelToken token, List<SourceBuffer> buffers)
+            throws WikiException {
+        List<Future<Page>> pending = new ArrayList<>(buffers.size());
+        for (final SourceBuffer buf : buffers) {
+            final int reqOffset = buf.nextOffset;
+            pending.add(PARALLEL.submit(() ->
+                    fetchPage(context, buf.type, auditStatus, reqOffset, pageSize, token)));
+        }
+        for (int i = 0; i < buffers.size(); i++) {
+            final SourceBuffer buf = buffers.get(i);
+            final boolean isPrimary = (buf.type == TYPE_ALL);
+            Page fetched = null;
+            try {
+                fetched = pending.get(i).get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                cancelAll(pending);
+                throw new WikiException(WikiException.Kind.CANCELLED, "请求已取消", e);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof WikiException
+                        && ((WikiException) cause).getKind() == WikiException.Kind.CANCELLED) {
+                    throw (WikiException) cause;
+                }
+                if (isPrimary) {
+                    if (cause instanceof WikiException) {
+                        throw (WikiException) cause;
+                    }
+                    throw new WikiException(WikiException.Kind.UNKNOWN,
+                            cause == null ? "加载失败" : cause.getMessage(), cause);
+                }
+                Log.w(TAG, "「全部」补齐类型 " + buf.type + " 首次失败，串行重试一次："
+                        + (cause == null ? e.getMessage() : cause.getMessage()), cause);
+                try {
+                    fetched = fetchPage(context, buf.type, auditStatus, buf.nextOffset, pageSize, token);
+                } catch (WikiException retryError) {
+                    if (retryError.getKind() == WikiException.Kind.CANCELLED) {
+                        throw retryError;
+                    }
+                    Log.w(TAG, "「全部」补齐类型 " + buf.type + " 重试仍失败，暂标记本批跳过："
+                            + retryError.getMessage(), retryError);
+                }
+            }
+            if (fetched != null) {
+                buf.append(fetched, pageSize);
+            } else if (!isPrimary) {
+                buf.exhausted = true;
+            }
+        }
+    }
+
+    /** 原始大块并行拉取（供全量扫描 {@link #scanAll} 使用，不做截断以免漏扫）。 */
+    private static Page fetchAllTypesRawChunk(Context context, Integer auditStatus, int offset,
+                                              int limit, Http.CancelToken token) throws WikiException {
         Page base = fetchPage(context, TYPE_ALL, auditStatus, offset, limit, token);
         List<Contribution> merged = new ArrayList<>(base.items);
         int total = base.total;
         int pageCount = pageCountOf(base.total, limit);
-        // 补齐来源与主来源互不依赖：串行等于把首屏延迟叠加三次，这里改为并行
         List<Future<Page>> pending = new ArrayList<>(ALL_EXTRA_TYPES.length);
         for (final int type : ALL_EXTRA_TYPES) {
             pending.add(PARALLEL.submit(() ->
@@ -290,8 +518,6 @@ public final class NetEaseWikiClient {
                         && ((WikiException) cause).getKind() == WikiException.Kind.CANCELLED) {
                     throw (WikiException) cause;
                 }
-                // 三个来源并发时服务端偶发限流：失败来源串行补拉一次。
-                // 否则「全部」页会静默丢掉这一批歌词 / 翻译，表现为刚提交的卡片不出现。
                 Log.w(TAG, "「全部」补齐类型 " + type + " 首次失败，串行重试一次："
                         + (cause == null ? e.getMessage() : cause.getMessage()), cause);
                 try {
@@ -310,12 +536,20 @@ public final class NetEaseWikiClient {
             merged.addAll(extra.items);
             total += extra.total;
             pageCount = Math.max(pageCount, pageCountOf(extra.total, limit));
-            Log.d(TAG, "「全部」已合并类型 " + type + " 本页=" + extra.items.size());
         }
         List<Contribution> items = mergeAndDedupe(merged);
-        Log.d(TAG, "fetchAllTypesPage 聚合 本页=" + items.size()
-                + " 总数=" + total + " 总页数=" + pageCount);
         return new Page(items, total, pageCount);
+    }
+
+    /** 截断至单页上限（纯函数，便于单测验证）。 */
+    static List<Contribution> sliceWithinLimit(List<Contribution> sorted, int limit) {
+        if (sorted == null || sorted.isEmpty() || limit <= 0) {
+            return new ArrayList<>();
+        }
+        if (sorted.size() <= limit) {
+            return new ArrayList<>(sorted);
+        }
+        return new ArrayList<>(sorted.subList(0, limit));
     }
 
     private static void cancelAll(List<Future<Page>> pending) {
@@ -342,7 +576,7 @@ public final class NetEaseWikiClient {
                                              ScanProgress progress) throws WikiException {
         final int size = Math.max(1, pageSize);
         Page first = type == TYPE_ALL
-                ? fetchAllTypesPage(context, auditStatus, 0, size, token)
+                ? fetchAllTypesRawChunk(context, auditStatus, 0, size, token)
                 : fetchPage(context, type, auditStatus, 0, size, token);
         List<Contribution> all = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -360,7 +594,7 @@ public final class NetEaseWikiClient {
         for (int p = 1; p < pages; p++) {
             final int offset = p * size;
             futures.add(SCAN_POOL.submit(() -> type == TYPE_ALL
-                    ? fetchAllTypesPage(context, auditStatus, offset, size, token)
+                    ? fetchAllTypesRawChunk(context, auditStatus, offset, size, token)
                     : fetchPage(context, type, auditStatus, offset, size, token)));
         }
         for (Future<Page> future : futures) {
@@ -655,9 +889,58 @@ public final class NetEaseWikiClient {
             throw new WikiException(WikiException.Kind.EMPTY, "找不到这个艺人");
         }
         long id = data.optLong("artistId", artistId);
-        String avatar = data.optString("avatarPicUrl",
-                data.optString("artistAvatarPicUrl", ""));
-        return new AlbumDraft.Artist(id > 0 ? id : artistId, name, avatar);
+        long resolvedId = id > 0 ? id : artistId;
+        String avatar = extractArtistAvatar(data);
+        if (avatar.isEmpty()) {
+            // 部分艺人 /api/rep/ugc/artist/get 响应省略头像字段或返回 null，
+            // 通过同名搜索结果按精确 artistId 补齐，避免分享链接添加艺人后丢失头像。
+            try {
+                List<AlbumDraft.Artist> matches = searchArtists(context, name, token);
+                for (AlbumDraft.Artist candidate : matches) {
+                    if (candidate != null && candidate.id == resolvedId
+                            && candidate.avatar != null && !candidate.avatar.trim().isEmpty()) {
+                        avatar = candidate.avatar.trim();
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+                // 头像补齐失败不阻断艺人添加
+            }
+        }
+        return new AlbumDraft.Artist(resolvedId, name, avatar);
+    }
+
+    /**
+     * 从艺人详情 JSON 安全提取头像 URL（兼容多字段名与嵌套 artist 节点，过滤空串及字面 "null"）。
+     */
+    static String extractArtistAvatar(JSONObject data) {
+        if (data == null) {
+            return "";
+        }
+        String direct = firstNonEmptyAvatar(data,
+                "avatarPicUrl", "artistAvatarPicUrl", "img1v1Url", "picUrl", "avatarUrl");
+        if (!direct.isEmpty()) {
+            return direct;
+        }
+        JSONObject nested = data.optJSONObject("artist");
+        if (nested != null) {
+            return firstNonEmptyAvatar(nested,
+                    "avatarPicUrl", "artistAvatarPicUrl", "img1v1Url", "picUrl", "avatarUrl");
+        }
+        return "";
+    }
+
+    private static String firstNonEmptyAvatar(JSONObject obj, String... keys) {
+        for (String key : keys) {
+            if (!obj.has(key) || obj.isNull(key)) {
+                continue;
+            }
+            String value = obj.optString(key, "").trim();
+            if (!value.isEmpty() && !"null".equalsIgnoreCase(value)) {
+                return value;
+            }
+        }
+        return "";
     }
 
     /**

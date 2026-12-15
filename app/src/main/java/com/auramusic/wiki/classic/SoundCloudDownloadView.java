@@ -53,6 +53,9 @@ public class SoundCloudDownloadView extends FrameLayout {
     }
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /** 解析与封面抓取采用独立并发池，取消慢连接后新解析/封面抓取立刻执行不排队。 */
+    private final ExecutorService resolveExecutor = Executors.newFixedThreadPool(3);
+    private final ExecutorService coverExecutor = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private NestedScrollView scroll;
@@ -83,6 +86,13 @@ public class SoundCloudDownloadView extends FrameLayout {
             new java.util.concurrent.atomic.AtomicBoolean();
     /** 下载任务代次：迟到的旧回调不得覆盖新任务的状态与按钮 */
     private int taskSeq;
+    private int resolveSeq;
+    private int coverSeq;
+    private boolean resolvingBusy;
+    private boolean coverBusy;
+    private boolean audioBusy;
+    private java.util.concurrent.Future<?> resolveFuture;
+    private java.util.concurrent.Future<?> coverFuture;
     /** 最近一次批量下载失败的曲目（供逐首重下） */
     private final List<SoundCloudSetClient.Track> failedTracks = new ArrayList<>();
 
@@ -327,8 +337,13 @@ public class SoundCloudDownloadView extends FrameLayout {
             toast(getContext().getString(R.string.sc_error_no_url));
             return;
         }
-        setBusy(true, getContext().getString(R.string.sc_status_idle));
-        executor.execute(() -> {
+        final int seq = ++resolveSeq;
+        if (resolveFuture != null) {
+            resolveFuture.cancel(true);
+        }
+        resolvingBusy = true;
+        syncBusyUi(getContext().getString(R.string.sc_status_resolving));
+        resolveFuture = resolveExecutor.submit(() -> {
             try {
                 // set 链接先按播放列表解析；拿不到曲目清单时回退单曲解析
                 if (SoundCloudSetClient.looksLikeSet(url)) {
@@ -336,41 +351,52 @@ public class SoundCloudDownloadView extends FrameLayout {
                     try {
                         parsed = SoundCloudSetClient.fetch(url);
                     } catch (Exception ignored) {
-                        // 短链失效或页面被风控，交给 lucida 的单曲通道兜底
+                        // 短链失效或页面被风控，交给单曲通道或报错
                     }
                     if (parsed != null) {
                         final SoundCloudSetClient.Set result = parsed;
                         main.post(() -> {
+                            if (seq != resolveSeq) {
+                                return;
+                            }
+                            resolvingBusy = false;
                             resetDownloadsIfUrlChanged(url);
                             set = result;
                             track = null;
                             showSet(result);
                             hideRetry();
-                            setBusy(false, "已解析：" + result.title
+                            syncBusyUi("已解析：" + result.title
                                     + " · " + result.totalCount + " 首"
                                     + (result.unavailableCount > 0
                                     ? "（" + result.unavailableCount + " 首不可用）" : ""));
                         });
                         return;
                     }
-                    // 明确的 set 链接解析失败时不要回退成单曲：
-                    // lucida 只会报「Cannot stream this item type: album」，反而误导用户
-                    if (SoundCloudSetClient.looksLikeSet(url)) {
+                    // 仅明确包含 /sets/ 或 /playlists/ 的歌单链接失败时才禁止回退单曲；短链允许回退单曲解析
+                    if (SoundCloudSetClient.isExplicitSet(url)) {
                         throw new Exception(getContext().getString(R.string.sc_set_parse_failed));
                     }
                 }
                 SoundCloudApiClient.Track resolved = SoundCloudApiClient.resolve(url);
                 main.post(() -> {
+                    if (seq != resolveSeq) {
+                        return;
+                    }
+                    resolvingBusy = false;
                     resetDownloadsIfUrlChanged(url);
                     set = null;
                     track = resolved;
                     showTrack(resolved);
                     hideRetry();
-                    setBusy(false, "已解析：" + resolved.title);
+                    syncBusyUi("已解析：" + resolved.title);
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    setBusy(false, getContext().getString(R.string.sc_resolve_failed,
+                    if (seq != resolveSeq) {
+                        return;
+                    }
+                    resolvingBusy = false;
+                    syncBusyUi(getContext().getString(R.string.sc_resolve_failed,
                             messageOf(e)));
                     showRetry(this::resolveMetadata);
                 });
@@ -450,7 +476,7 @@ public class SoundCloudDownloadView extends FrameLayout {
     }
 
     private void loadPreview(String url) {
-        executor.execute(() -> {
+        coverExecutor.execute(() -> {
             try {
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
                         new java.net.URL(url).openConnection();
@@ -468,6 +494,9 @@ public class SoundCloudDownloadView extends FrameLayout {
                             coverPreview.setPadding(0, 0, 0, 0);
                             coverPreview.setImageBitmap(bmp);
                             MotionManager.fadeInImage(getContext(), coverPreview);
+                            if (coverFile == null && !coverBusy) {
+                                coverSourceView.setText("封面 " + bmp.getWidth() + "×" + bmp.getHeight());
+                            }
                         });
                     }
                 } finally {
@@ -489,30 +518,43 @@ public class SoundCloudDownloadView extends FrameLayout {
                 : (set == null ? "" : set.artworkUrl);
         final String fallbackTitle = track != null ? track.title
                 : (set == null ? "" : set.title);
-        setBusy(true, getContext().getString(R.string.sc_progress_cover));
-        prepareNewTask();
+        final int seq = ++coverSeq;
+        if (coverFuture != null) {
+            coverFuture.cancel(true);
+        }
+        coverBusy = true;
+        syncBusyUi(getContext().getString(R.string.sc_progress_cover));
         coverSourceView.setText(R.string.sc_progress_cover);
-        executor.execute(() -> {
+        coverFuture = coverExecutor.submit(() -> {
             try {
                 File dir = DownloadStore.dir(getContext(), DownloadStore.KIND_COVER);
                 SoundCloudCoverClient.Result result =
                         SoundCloudCoverClient.fetch(url, fallback, dir, fallbackTitle);
                 DownloadStore.exportAsync(getContext(), DownloadStore.KIND_COVER, result.file);
                 main.post(() -> {
+                    if (seq != coverSeq) {
+                        return;
+                    }
+                    coverBusy = false;
                     coverFile = result.file;
-                    coverSourceView.setText(getContext().getString(R.string.sc_status_cover_ok,
-                            result.file.getName()) + " · " + result.width + "×" + result.height
-                            + (result.isOriginal() ? " · original" : " · " + result.variant));
+                    coverSourceView.setText(result.width + "×" + result.height
+                            + (result.isOriginal() ? " · original" : " · " + result.variant)
+                            + "\n" + getContext().getString(R.string.sc_status_cover_ok,
+                            result.file.getName()));
                     loadPreviewFromFile(result.file);
                     hideRetry();
-                    setBusy(false, getContext().getString(R.string.sc_status_cover_ok,
+                    syncBusyUi(getContext().getString(R.string.sc_status_cover_ok,
                             result.file.getName()));
                     markHandoffAvailable(false, true);
                 });
             } catch (Exception e) {
                 main.post(() -> {
+                    if (seq != coverSeq) {
+                        return;
+                    }
+                    coverBusy = false;
                     coverSourceView.setText(R.string.sc_no_cover);
-                    setBusy(false, getContext().getString(R.string.sc_cover_failed,
+                    syncBusyUi(getContext().getString(R.string.sc_cover_failed,
                             messageOf(e)));
                     showRetry(this::downloadCover);
                 });
@@ -521,7 +563,7 @@ public class SoundCloudDownloadView extends FrameLayout {
     }
 
     private void loadPreviewFromFile(File file) {
-        executor.execute(() -> {
+        coverExecutor.execute(() -> {
             Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
             if (bmp != null) {
                 main.post(() -> {
@@ -840,20 +882,26 @@ public class SoundCloudDownloadView extends FrameLayout {
     }
 
     private void setBusy(boolean value, String status) {
-        busy = value;
+        audioBusy = value;
+        syncBusyUi(status);
+    }
+
+    private void syncBusyUi(String status) {
+        boolean anyBusy = resolvingBusy || coverBusy || audioBusy;
+        busy = anyBusy;
         // 进度条始终占位（INVISIBLE 而非 GONE）：开始 / 结束下载时页面不再上下跳动，
         // 淡入淡出由进度指示器自身的 show / hide 动画完成。
-        if (value) {
+        if (anyBusy) {
             progress.show();
         } else {
             progress.hide();
         }
-        coverButton.setEnabled(!value);
-        audioButton.setEnabled(!value);
-        formatInput.setEnabled(!value);
-        convertSwitch.setEnabled(!value);
-        if (value) {
-            // 下载中只给「停止」：以前要等失败后才出现，用户看到卡在某个百分比时无从操作
+        coverButton.setEnabled(!coverBusy && !audioBusy);
+        audioButton.setEnabled(!audioBusy);
+        formatInput.setEnabled(!audioBusy);
+        convertSwitch.setEnabled(!audioBusy);
+        if (anyBusy) {
+            // 下载/解析中只给「停止」：用户看到卡住时可立刻取消
             retryAction = null;
             MotionManager.animateVisibility(getContext(), retryButton, false);
             MotionManager.animateVisibility(getContext(), stopButton, true);
@@ -879,12 +927,29 @@ public class SoundCloudDownloadView extends FrameLayout {
         MotionManager.animateVisibility(getContext(), stopButton, false);
     }
 
-    /** 用户点按「停止」：立刻取消当前通道，批量任务在当前曲目结束处退出。 */
+    /** 用户点按「停止」：立刻取消当前解析/封面/音频通道，批量任务在当前曲目结束处退出。 */
     private void requestStop() {
         stopRequested = true;
         cancelRequested.set(true);
+        if (resolvingBusy) {
+            resolveSeq++;
+            if (resolveFuture != null) {
+                resolveFuture.cancel(true);
+                resolveFuture = null;
+            }
+            resolvingBusy = false;
+        }
+        if (coverBusy) {
+            coverSeq++;
+            if (coverFuture != null) {
+                coverFuture.cancel(true);
+                coverFuture = null;
+            }
+            coverBusy = false;
+        }
         hideRetry();
-        statusView.setText(R.string.sc_status_stopping);
+        syncBusyUi(getContext().getString(audioBusy
+                ? R.string.sc_status_stopping : R.string.sc_status_stopped));
     }
 
     /** 点击「重试」/开始新一轮任务时复位停止标记与失败清单。 */
@@ -901,6 +966,14 @@ public class SoundCloudDownloadView extends FrameLayout {
      */
     @Override
     protected void onDetachedFromWindow() {
+        resolveSeq++;
+        coverSeq++;
+        if (resolveFuture != null) {
+            resolveFuture.cancel(true);
+        }
+        if (coverFuture != null) {
+            coverFuture.cancel(true);
+        }
         cancelRequested.set(true);
         stopRequested = true;
         LucidaBrowser.closeAll();

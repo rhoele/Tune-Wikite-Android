@@ -593,6 +593,41 @@
 
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- ============ 界面风格（原版 / COUI，与深浅色正交） ============ -->
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_xs"
+                android:layout_marginTop="@dimen/spacing_xl"
+                android:layout_marginBottom="@dimen/spacing_sm"
+                android:text="@string/appearance_section_ui_style"
+                android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
+
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/card_ui_style_section"
+                style="@style/Widget.ClassicWiki.Card.Filled"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="@dimen/settings_row_inset"
+                    android:paddingTop="@dimen/spacing_sm"
+                    android:paddingEnd="@dimen/settings_row_inset"
+                    android:paddingBottom="@dimen/spacing_sm">
+
+                    <LinearLayout
+                        android:id="@+id/list_ui_style"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                </LinearLayout>
+
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- ============ 交互与动效 ============ -->
             <TextView
                 android:layout_width="match_parent"

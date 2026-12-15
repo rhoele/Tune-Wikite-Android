@@ -131,6 +131,9 @@ final class SoundCloudCoverClient {
         IOException last = null;
         for (String size : SIZES) {
             for (String host : HOSTS) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IOException("封面下载已取消");
+                }
                 String candidate = "https://" + host + ".sndcdn.com/" + base + "-" + size + ".jpg";
                 try {
                     byte[] data = fetchBytes(candidate, 20 * 1024 * 1024);
@@ -155,12 +158,12 @@ final class SoundCloudCoverClient {
         throw last == null ? new IOException("所有 CDN 节点均不可用") : last;
     }
 
-    /** 从分享文案里提取 SoundCloud 链接。 */
+    /** 从分享文案里提取 SoundCloud 链接（同时支持 soundcloud.com / www / m / on.soundcloud.com 短链）。 */
     static String extractUrl(String text) {
         if (text == null) {
             return "";
         }
-        Matcher m = Pattern.compile("https?://(?:www\\.|m\\.)?soundcloud\\.com/[^\\s\"<>()，。）]+")
+        Matcher m = Pattern.compile("https?://(?:www\\.|m\\.|on\\.)?soundcloud\\.com/[^\\s\"<>()，。）]+")
                 .matcher(text);
         return m.find() ? m.group() : text.trim();
     }
@@ -251,8 +254,8 @@ final class SoundCloudCoverClient {
 
     private static HttpURLConnection open(String urlStr, String ua) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(12000);
-        conn.setReadTimeout(25000);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", ua);
         conn.setRequestProperty("Accept", "*/*");

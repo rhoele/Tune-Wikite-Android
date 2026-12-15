@@ -110,6 +110,9 @@ final class PcmWavConverter {
                     writeHeader(out, rate, TARGET_CHANNELS, 0);
                     headerWritten = true;
                     dataBytes = 0;
+                    if (progress != null) {
+                        progress.onStatus("正在转码为 32-bit WAV…");
+                    }
                     continue;
                 }
                 if (outIndex >= 0) {

@@ -37,7 +37,27 @@ final class SoundCloudDownloader {
         void onPercent(int percent);
     }
 
-    private enum Choice { DIRECT, RETRY, STOP }
+    enum Choice { DIRECT, RETRY, STOP }
+
+    /**
+     * 可选的界面弹窗宿主：COUI 模式下注册后用原生 COUI OverlayDialog 呈现兜底询问，
+     * 原版界面未注册时 100% 沿用既有的 MaterialAlertDialogBuilder。
+     */
+    interface FallbackPromptHost {
+        void ask(String detail, java.util.function.Consumer<Choice> onChoose);
+    }
+
+    private static volatile FallbackPromptHost promptHost;
+
+    static void attachPromptHost(FallbackPromptHost host) {
+        promptHost = host;
+    }
+
+    static void detachPromptHost(FallbackPromptHost host) {
+        if (promptHost == host) {
+            promptHost = null;
+        }
+    }
 
     /** 用户对「是否允许直连兜底」的选择：null 未询问 / TRUE 允许 / FALSE 停止 */
     private static volatile Boolean allowDirect;
@@ -116,7 +136,7 @@ final class SoundCloudDownloader {
                             public void onPercent(int percent) {
                                 percent(progress, percent);
                             }
-                        }), tags);
+                        }), tags, progress);
             }
             if (choice == Choice.STOP) {
                 throw new IOException(activity == null ? "已停止下载"
@@ -142,7 +162,7 @@ final class SoundCloudDownloader {
             throws IOException {
         try {
             return finish(LucidaClient.download(pageUrl, format, "", title, dir,
-                    lucidaProgress(progress), cancelled), tags);
+                    lucidaProgress(progress), cancelled), tags, progress);
         } catch (IOException e) {
             Log.w("LucidaFlow", "native failed: " + e.getMessage());
             if (!LucidaClient.isChallenge(e) || activity == null) {
@@ -152,7 +172,7 @@ final class SoundCloudDownloader {
             try (LucidaBrowser browser = LucidaBrowser.open(activity, 25_000L)) {
                 LucidaClient.setTransport(browser);
                 return finish(LucidaClient.download(pageUrl, format, "", title, dir,
-                        lucidaProgress(progress), cancelled), tags);
+                        lucidaProgress(progress), cancelled), tags, progress);
             } catch (IOException browserError) {
                 Log.w("LucidaFlow", "browser failed: " + browserError.getMessage());
                 throw new IOException("lucida 浏览器通道失败：" + brief(browserError.getMessage()), e);
@@ -170,7 +190,10 @@ final class SoundCloudDownloader {
         return one.length() > 120 ? one.substring(0, 120) : one;
     }
 
-    private static File finish(File file, AudioTagger.Tags tags) {
+    private static File finish(File file, AudioTagger.Tags tags, Progress progress) {
+        if (progress != null) {
+            progress.onStatus("正在写入元数据与整理文件…");
+        }
         AudioTagger.write(file, tags);
         return file;
     }
@@ -219,29 +242,43 @@ final class SoundCloudDownloader {
         final AtomicReference<Choice> result = new AtomicReference<>(Choice.STOP);
         final String detail = reason == null || TextUtils.isEmpty(reason.getMessage())
                 ? "" : reason.getMessage();
-        activity.runOnUiThread(() -> {
-            try {
-                new MaterialAlertDialogBuilder(activity)
-                        .setTitle(R.string.sc_fallback_title)
-                        .setMessage(activity.getString(R.string.sc_fallback_message, detail))
-                        .setPositiveButton(R.string.sc_fallback_use_direct, (dialog, which) -> {
-                            result.set(Choice.DIRECT);
-                            latch.countDown();
-                        })
-                        .setNeutralButton(R.string.sc_fallback_retry, (dialog, which) -> {
-                            result.set(Choice.RETRY);
-                            latch.countDown();
-                        })
-                        .setNegativeButton(R.string.sc_fallback_stop, (dialog, which) -> {
-                            result.set(Choice.STOP);
-                            latch.countDown();
-                        })
-                        .setCancelable(false)
-                        .show();
-            } catch (Exception e) {
-                latch.countDown();
-            }
-        });
+        final FallbackPromptHost host = promptHost;
+        if (host != null) {
+            activity.runOnUiThread(() -> {
+                try {
+                    host.ask(detail, choice -> {
+                        result.set(choice == null ? Choice.STOP : choice);
+                        latch.countDown();
+                    });
+                } catch (Exception e) {
+                    latch.countDown();
+                }
+            });
+        } else {
+            activity.runOnUiThread(() -> {
+                try {
+                    new MaterialAlertDialogBuilder(activity)
+                            .setTitle(R.string.sc_fallback_title)
+                            .setMessage(activity.getString(R.string.sc_fallback_message, detail))
+                            .setPositiveButton(R.string.sc_fallback_use_direct, (dialog, which) -> {
+                                result.set(Choice.DIRECT);
+                                latch.countDown();
+                            })
+                            .setNeutralButton(R.string.sc_fallback_retry, (dialog, which) -> {
+                                result.set(Choice.RETRY);
+                                latch.countDown();
+                            })
+                            .setNegativeButton(R.string.sc_fallback_stop, (dialog, which) -> {
+                                result.set(Choice.STOP);
+                                latch.countDown();
+                            })
+                            .setCancelable(false)
+                            .show();
+                } catch (Exception e) {
+                    latch.countDown();
+                }
+            });
+        }
         try {
             latch.await(60, TimeUnit.SECONDS);
         } catch (InterruptedException e) {

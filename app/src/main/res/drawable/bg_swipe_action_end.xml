@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  左滑显露的右侧操作色块：只圆右侧两角，左侧保持直边，与卡片右缘无缝衔接。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="?attr/colorSecondaryContainer" />
+    <corners
+        android:topRightRadius="@dimen/card_corner_radius"
+        android:bottomRightRadius="@dimen/card_corner_radius" />
+</shape>

@@ -104,11 +104,7 @@ final class ArtistResultAdapter extends RecyclerView.Adapter<ArtistResultAdapter
             avatar.setImageResource(R.drawable.ic_account_muted);
             avatar.setTag(null);
             String avatarUrl = artist.avatar;
-            // 网易云 CDN 同时支持 https；Android 9+ 默认禁止明文流量，这里统一升级
-            if (avatarUrl != null && avatarUrl.startsWith("http://")) {
-                avatarUrl = "https://" + avatarUrl.substring("http://".length());
-            }
-            if (!TextUtils.isEmpty(avatarUrl) && CoverLoader.isAllowed(avatarUrl)) {
+            if (!TextUtils.isEmpty(avatarUrl) && CoverLoader.canLoad(avatarUrl)) {
                 int size = Math.round(36 * itemView.getResources()
                         .getDisplayMetrics().density);
                 CoverLoader.get().load(avatar, avatarUrl, size);

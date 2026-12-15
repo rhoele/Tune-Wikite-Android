@@ -34,9 +34,20 @@ import java.util.Locale;
 final class LucidaClient {
 
     private static final String BASE = "https://lucida.to";
+    /** 官方镜像域列表：主站 lucida.to 遇到后端异常（如 Cannot read properties of undefined）时自动切换 lucida.su */
+    private static final String[] BASES = {"https://lucida.to", "https://lucida.su"};
+    private static final String[] HOSTS = {"lucida.to", "lucida.su"};
     private static final int CONNECT_TIMEOUT = 15000;
     private static final int READ_TIMEOUT = 60000;
     private static final long POLL_TIMEOUT_MS = 20 * 60 * 1000L;
+    private static final java.util.regex.Pattern TOKEN_PRIMARY = java.util.regex.Pattern.compile(
+            "[\"']?primary[\"']?\\s*:\\s*\"([^\"]+)\"");
+    private static final java.util.regex.Pattern TOKEN_SECONDARY = java.util.regex.Pattern.compile(
+            "[\"']?secondary[\"']?\\s*:\\s*\"([^\"]+)\"");
+    private static final java.util.regex.Pattern TOKEN_EXPIRY = java.util.regex.Pattern.compile(
+            "[\"']?expiry[\"']?\\s*:\\s*(\\d{10,})");
+    private static final java.util.regex.Pattern CANONICAL_SC_URL = java.util.regex.Pattern.compile(
+            "\"url\"\\s*:\\s*\"(https://soundcloud\\.com/[^\"]+)\"");
 
     private static final String UA = "Mozilla/5.0 (Linux; Android 14) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
@@ -234,6 +245,62 @@ final class LucidaClient {
         return download(pageUrl, downscale, account, title, dir, progress, null);
     }
 
+    /** 规范化 SoundCloud 链接：去移动端子域与无用追踪参数（保留私密曲目 /s-xxx 路径）。 */
+    private static String sanitizeTrackUrl(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String url = raw.trim();
+        url = url.replaceFirst("^https?://m\\.soundcloud\\.com/", "https://soundcloud.com/");
+        int q = url.indexOf('?');
+        if (q > 0 && url.contains("soundcloud.com/")) {
+            url = url.substring(0, q);
+        }
+        int hash = url.indexOf('#');
+        if (hash > 0 && url.contains("soundcloud.com/")) {
+            url = url.substring(0, hash);
+        }
+        return url;
+    }
+
+    /** 从 Lucida 前端落地页提取一次有效的防滥用令牌（primary/secondary/expiry）与规范链接。 */
+    private static final class PageSession {
+        String primary;
+        String secondary;
+        Long expiry;
+        String canonicalUrl;
+    }
+
+    private static PageSession fetchPageSession(String base, String trackUrl) {
+        PageSession session = new PageSession();
+        try {
+            String url = base + "/?url=" + enc(trackUrl) + "&country=auto";
+            String html = request("GET", url, null);
+            if (html == null || html.isEmpty()) {
+                return session;
+            }
+            java.util.regex.Matcher m1 = TOKEN_PRIMARY.matcher(html);
+            if (m1.find()) {
+                session.primary = m1.group(1);
+            }
+            java.util.regex.Matcher m2 = TOKEN_SECONDARY.matcher(html);
+            if (m2.find()) {
+                session.secondary = m2.group(1);
+            }
+            java.util.regex.Matcher m3 = TOKEN_EXPIRY.matcher(html);
+            if (m3.find()) {
+                session.expiry = Long.parseLong(m3.group(1));
+            }
+            java.util.regex.Matcher m4 = CANONICAL_SC_URL.matcher(html);
+            if (m4.find()) {
+                session.canonicalUrl = sanitizeTrackUrl(m4.group(1).replace("\\/", "/"));
+            }
+        } catch (Exception ignored) {
+            // 页面令牌提取失败时降级为空令牌，不阻断原有链路
+        }
+        return session;
+    }
+
     /**
      * 建任务并轮询到完成，最后把文件流式写入 {@code dir}。
      *
@@ -246,56 +313,106 @@ final class LucidaClient {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("无法创建下载目录");
         }
+        String cleanUrl = sanitizeTrackUrl(pageUrl);
         String handoff = null;
         String server = null;
+        String activeHost = HOSTS[0];
         IOException lastError = null;
-        for (int attempt = 0; attempt < 3 && handoff == null; attempt++) {
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("url", pageUrl);
-                payload.put("downscale", downscale);
-                payload.put("metadata", true);
-                payload.put("compat", false);
-                payload.put("private", true);
-                payload.put("handoff", true);
-                payload.put("upload", new JSONObject().put("enabled", false));
-                JSONObject token = new JSONObject();
-                token.put("primary", JSONObject.NULL);
-                token.put("secondary", JSONObject.NULL);
-                token.put("expiry", JSONObject.NULL);
-                payload.put("token", token);
-                JSONObject accountObj = new JSONObject();
-                if (account != null && !account.isEmpty() && !"auto".equalsIgnoreCase(account)) {
-                    accountObj.put("type", "account");
-                    accountObj.put("id", account);
-                } else {
-                    accountObj.put("type", "country");
-                    accountObj.put("id", "auto");
+        // 若正在使用浏览器通道（绑定 lucida.to 同源），只在主站执行；原生/Cronet 栈则主站 + 备用镜像依次尝试
+        int domainCount = transport() != null ? 1 : BASES.length;
+        for (int d = 0; d < domainCount && handoff == null; d++) {
+            if (cancelled != null && cancelled.get()) {
+                throw new IOException("已取消下载");
+            }
+            String base = BASES[d];
+            String host = HOSTS[d];
+            PageSession session = fetchPageSession(base, cleanUrl);
+            String effectiveUrl = (session.canonicalUrl != null && !session.canonicalUrl.isEmpty())
+                    ? session.canonicalUrl : cleanUrl;
+            String effectiveAccount = account;
+            if ((effectiveAccount == null || effectiveAccount.isEmpty())
+                    && (session.primary == null || session.primary.isEmpty())) {
+                // 未从落地页拿到令牌时，补一次 metadata 解析服务端推荐的 account 与规范链接
+                try {
+                    Track meta = metadataAt(base, effectiveUrl);
+                    if (meta.account != null && !meta.account.isEmpty()) {
+                        effectiveAccount = meta.account;
+                    }
+                    if (meta.url != null && !meta.url.isEmpty()) {
+                        effectiveUrl = sanitizeTrackUrl(meta.url);
+                    }
+                } catch (Exception ignored) {
+                    // 元数据可选，失败不阻断直接建任务
                 }
-                payload.put("account", accountObj);
+            }
+            // 同一个站点内最多重试 2 次；若遇到服务端明确脚本异常（Cannot read properties of undefined），
+            // 立即跳过重复等待，直接切备用镜像或交给兜底流程
+            for (int attempt = 0; attempt < 2 && handoff == null; attempt++) {
+                if (cancelled != null && cancelled.get()) {
+                    throw new IOException("已取消下载");
+                }
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("url", effectiveUrl);
+                    payload.put("downscale", downscale);
+                    payload.put("metadata", true);
+                    payload.put("compat", false);
+                    payload.put("private", true);
+                    payload.put("handoff", true);
+                    payload.put("upload", new JSONObject().put("enabled", false));
+                    JSONObject token = new JSONObject();
+                    token.put("primary", session.primary != null ? session.primary : JSONObject.NULL);
+                    token.put("secondary", session.secondary != null ? session.secondary : JSONObject.NULL);
+                    token.put("expiry", session.expiry != null ? session.expiry : JSONObject.NULL);
+                    payload.put("token", token);
+                    JSONObject accountObj = new JSONObject();
+                    if (effectiveAccount != null && !effectiveAccount.isEmpty()
+                            && !"auto".equalsIgnoreCase(effectiveAccount)) {
+                        accountObj.put("type", "account");
+                        accountObj.put("id", effectiveAccount);
+                    } else {
+                        accountObj.put("type", "country");
+                        accountObj.put("id", attempt == 0 ? "auto" : "US");
+                    }
+                    payload.put("account", accountObj);
 
-                JSONObject root = new JSONObject(
-                        request("POST", loadUrl("/api/fetch/stream/v2"), payload.toString()));
-                String h = root.optString("handoff", "");
-                if (!root.optBoolean("success", false) || h.isEmpty()) {
-                    throw new IOException(root.optString("error", "建任务失败（空响应）"));
+                    JSONObject root = new JSONObject(
+                            request("POST", loadUrl(base, "/api/fetch/stream/v2"), payload.toString()));
+                    String h = root.optString("handoff", "");
+                    if (!root.optBoolean("success", false) || h.isEmpty()) {
+                        throw new IOException(root.optString("error", "建任务失败（空响应）"));
+                    }
+                    handoff = h;
+                    server = root.optString("server", root.optString("name", "katze"));
+                    activeHost = host;
+                } catch (Exception e) {
+                    lastError = e instanceof IOException ? (IOException) e
+                            : new IOException("建任务失败", e);
+                    if (isChallenge(lastError)) {
+                        // Cloudflare 403/503 立即抛出，交给外层切浏览器通道
+                        throw lastError;
+                    }
+                    String msg = lastError.getMessage() == null ? "" : lastError.getMessage();
+                    if (progress != null) {
+                        progress.onStatus("建任务失败，重试中：" + brief(msg));
+                    }
+                    // 服务端自身脚本异常（undefined.name 等）：若已尝试过 auto 且无 account，切 US 再试一次，否则立刻换域
+                    if (msg.contains("Cannot read properties of undefined") && attempt == 0
+                            && (effectiveAccount == null || effectiveAccount.isEmpty())) {
+                        sleep(800L);
+                    } else if (msg.contains("Cannot read properties of undefined")) {
+                        break;
+                    } else {
+                        sleep(1500L * (attempt + 1));
+                    }
                 }
-                handoff = h;
-                server = root.optString("server", root.optString("name", "katze"));
-            } catch (Exception e) {
-                lastError = e instanceof IOException ? (IOException) e
-                        : new IOException("建任务失败", e);
-                if (progress != null) {
-                    progress.onStatus("建任务失败，重试中：" + brief(e.getMessage()));
-                }
-                sleep(2000L * (attempt + 1));
             }
         }
         if (handoff == null || server == null || server.isEmpty()) {
             throw lastError == null ? new IOException("建任务失败") : lastError;
         }
 
-        String jobUrl = "https://" + server + ".lucida.to/api/fetch/request/" + handoff;
+        String jobUrl = "https://" + server + "." + activeHost + "/api/fetch/request/" + handoff;
         long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS;
         boolean completed = false;
         String lastMessage = "";
@@ -454,8 +571,36 @@ final class LucidaClient {
         return cleaned.isEmpty() ? "audio" : cleaned;
     }
 
+    /** 单次元数据拉取（用于建任务前提取推荐 account / 规范 url）。 */
+    private static Track metadataAt(String base, String pageUrl) throws IOException {
+        String inner = "/api/fetch/metadata?url=" + enc(pageUrl);
+        try {
+            JSONObject root = new JSONObject(request("GET", loadUrl(base, inner), null));
+            if (!root.optBoolean("success", false)) {
+                throw new IOException(root.optString("error", "空响应"));
+            }
+            Track track = new Track();
+            track.title = root.optString("title", "");
+            track.url = root.optString("url", pageUrl);
+            JSONObject stats = root.optJSONObject("stats");
+            if (stats != null) {
+                track.account = stats.optString("account", "");
+                track.service = stats.optString("service", "");
+            }
+            return track;
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("响应解析失败", e);
+        }
+    }
+
     private static String loadUrl(String innerPath) throws IOException {
-        return BASE + "/api/load?url=" + enc(innerPath);
+        return loadUrl(BASE, innerPath);
+    }
+
+    private static String loadUrl(String base, String innerPath) throws IOException {
+        return base + "/api/load?url=" + enc(innerPath);
     }
 
     private static String enc(String text) throws IOException {

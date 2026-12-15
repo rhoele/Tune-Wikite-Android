@@ -1,11 +1,22 @@
 package com.auramusic.wiki.classic;
 
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationManagerCompat;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 /**
  * 设置一级目录（需求 4 / Stage 2）。
@@ -24,12 +35,27 @@ public class SettingsActivity extends BaseActivity {
     private Md3ListItemView rowRejectReasons;
     private Md3ListItemView rowDownload;
     private Md3ListItemView rowUpdate;
+    private ActivityResultLauncher<String> exportBackupLauncher;
+    private ActivityResultLauncher<String[]> importBackupLauncher;
     /** 本次创建时采用的「设置项样式」，用于从外观页返回后判断是否需要重建 */
     private boolean appliedAsCards;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 双 UI：界面风格为 COUI 时，设置一级目录交给 COUI 页面呈现。
+        // 两级页面读写同一份设置存储，只是界面实现不同。
+        if (AppearanceManager.isCoui(this)) {
+            startActivity(new Intent(this, com.auramusic.wiki.classic.coui.CouiSettingsActivity.class));
+            finish();
+            return;
+        }
+        exportBackupLauncher = registerForActivityResult(
+                new ActivityResultContracts.CreateDocument("application/json"),
+                this::onExportBackupUri);
+        importBackupLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(),
+                this::onImportBackupUri);
         setContentView(R.layout.activity_settings);
         bindToolbar(R.string.settings_title);
 
@@ -44,12 +70,21 @@ public class SettingsActivity extends BaseActivity {
 
         openOnClick(R.id.entry_appearance, AppearanceSettingsActivity.class);
         openOnClick(R.id.entry_display, DisplaySettingsActivity.class);
+        openOnClick(R.id.entry_contrib, ContributionSettingsActivity.class);
         openOnClick(R.id.entry_notification, NotificationSettingsActivity.class);
         openOnClick(R.id.entry_account, AccountSettingsActivity.class);
         openOnClick(R.id.entry_audit, AuditSettingsActivity.class);
         openOnClick(R.id.entry_reject_reasons, RejectReasonsActivity.class);
         openOnClick(R.id.entry_download, DownloadSettingsActivity.class);
         openOnClick(R.id.entry_about, AboutSettingsActivity.class);
+
+        View rowBackup = findViewById(R.id.entry_backup);
+        if (rowBackup != null) {
+            rowBackup.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                showBackupDialog();
+            });
+        }
 
         if (rowUpdate != null) {
             rowUpdate.setSupporting(getString(R.string.settings_summary_update,
@@ -96,8 +131,7 @@ public class SettingsActivity extends BaseActivity {
         if (rowAppearance != null) {
             String appearance = getString(R.string.settings_summary_appearance,
                     getString(AppearanceManager.themeLabelRes(AppearanceManager.themeMode(this))),
-                    getString(AppearanceManager.paletteLabelRes(AppearanceManager.paletteKey(
-                            AppearanceManager.palette(this), AppearanceManager.variant(this)))),
+                    getString(AppearanceManager.activePaletteLabelRes(this)),
                     getString(AppearanceManager.fontLabelRes(AppearanceManager.fontScale(this))));
             String haptics = AppearanceManager.hapticsEnabled(this)
                     ? getString(AppearanceManager.hapticLevelLabelRes(AppearanceManager.hapticLevel(this)))
@@ -201,5 +235,105 @@ public class SettingsActivity extends BaseActivity {
 
     private String stateLabel(boolean shown) {
         return getString(shown ? R.string.settings_state_shown : R.string.settings_state_hidden);
+    }
+
+    /** 双 UI 一致性：原版设置页同样提供本地 SAF JSON 配置导出与恢复（不含敏感凭据）。 */
+    private void showBackupDialog() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.settings_group_backup)
+                .setMessage(R.string.settings_backup_note)
+                .setPositiveButton(R.string.settings_backup_export, (d, w) -> {
+                    if (exportBackupLauncher != null) {
+                        exportBackupLauncher.launch(SettingsBackupManager.defaultBackupFileName());
+                    }
+                })
+                .setNeutralButton(R.string.settings_backup_import, (d, w) -> {
+                    if (importBackupLauncher != null) {
+                        importBackupLauncher.launch(new String[]{"application/json", "text/plain", "*/*"});
+                    }
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void onExportBackupUri(@Nullable Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        new Thread(() -> {
+            String error = null;
+            try {
+                String json = SettingsBackupManager.exportJson(this);
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out == null) {
+                        throw new IllegalStateException("无法打开输出文件");
+                    }
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+            } catch (Exception e) {
+                error = e.getMessage() == null ? "unknown" : e.getMessage();
+            }
+            final String err = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (err == null) {
+                    Feedback.show(this, R.string.settings_backup_export_ok);
+                } else {
+                    Feedback.showLong(this, getString(R.string.settings_backup_export_failed, err));
+                }
+            });
+        }, "settings-backup-export").start();
+    }
+
+    private void onImportBackupUri(@Nullable Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        new Thread(() -> {
+            SettingsBackupManager.ImportResult result = null;
+            String error = null;
+            try {
+                StringBuilder sb = new StringBuilder();
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) {
+                        throw new IllegalStateException("无法读取备份文件");
+                    }
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                        char[] buf = new char[4096];
+                        int n;
+                        while ((n = reader.read(buf)) > 0) {
+                            sb.append(buf, 0, n);
+                        }
+                    }
+                }
+                result = SettingsBackupManager.importJson(this, sb.toString());
+            } catch (Exception e) {
+                error = e.getMessage() == null ? "unknown" : e.getMessage();
+            }
+            final SettingsBackupManager.ImportResult res = result;
+            final String err = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (err != null) {
+                    Feedback.showLong(this, getString(R.string.settings_backup_import_failed, err));
+                    return;
+                }
+                if (res == null || res.importedCount == 0) {
+                    Feedback.show(this, R.string.settings_backup_import_empty);
+                    return;
+                }
+                String msg = res.skippedCount > 0
+                        ? getString(R.string.settings_backup_import_partial, res.importedCount, res.skippedCount)
+                        : getString(R.string.settings_backup_import_ok, res.importedCount);
+                Feedback.show(this, msg);
+                updateSummaries();
+            });
+        }, "settings-backup-import").start();
     }
 }

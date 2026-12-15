@@ -67,6 +67,27 @@ public final class HapticsManager {
         perform(view, SCENE_REJECT);
     }
 
+    /** 判断指定细分场景触感是否开启（自动结合总开关）。 */
+    public static boolean sceneEnabled(Context context, String sceneKey) {
+        return context != null && AppearanceManager.hapticSceneEnabled(context, sceneKey);
+    }
+
+    /** 把 HapticsManager 场景常量映射到可定制偏好键（null 表示仅受总开关控制）。 */
+    static String sceneKeyFor(int scene) {
+        switch (scene) {
+            case SCENE_LONG_PRESS:
+            case SCENE_SWIPE:
+                return WikiPrefs.KEY_HAPTIC_SCENE_GESTURE;
+            case SCENE_TOGGLE:
+                return WikiPrefs.KEY_HAPTIC_SCENE_NAV;
+            case SCENE_CONFIRM:
+            case SCENE_REJECT:
+                return WikiPrefs.KEY_HAPTIC_SCENE_ACTION;
+            default:
+                return null;
+        }
+    }
+
     /**
      * 按场景与用户强度档位触发一次触感反馈。
      * 任何异常（部分 ROM 的模糊实现、无触感马达的设备）都静默忽略，绝不影响主流程。
@@ -77,6 +98,10 @@ public final class HapticsManager {
         }
         Context context = view.getContext();
         if (context == null || !enabled(context)) {
+            return;
+        }
+        String sceneKey = sceneKeyFor(scene);
+        if (sceneKey != null && !AppearanceManager.hapticSceneEnabled(context, sceneKey)) {
             return;
         }
         int constant = constantFor(scene, AppearanceManager.hapticLevel(context),

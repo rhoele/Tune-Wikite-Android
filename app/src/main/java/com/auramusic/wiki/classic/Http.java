@@ -127,6 +127,17 @@ final class Http {
         return postFormResponse(urlStr, formBody, userAgent, referer, origin, cookie, token).body;
     }
 
+    /** 带自定义请求头的表单 POST（App 通道需要额外的 {@code X-antiCheatToken}）。 */
+    static String postForm(String urlStr, String formBody, String userAgent, String referer,
+                           String origin, String cookie, CancelToken token,
+                           Map<String, String> extraHeaders) throws WikiException {
+        return request("POST", urlStr, formBody,
+                "application/x-www-form-urlencoded; charset=UTF-8",
+                userAgent, referer, origin, cookie, token,
+                DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT, DEFAULT_MAX_BYTES,
+                null, extraHeaders, true, 0).body;
+    }
+
     /** 表单 POST，保留响应头（扫码登录需要读取 Set-Cookie）。 */
     static Response postFormResponse(String urlStr, String formBody, String userAgent,
                                      String referer, String origin, String cookie,
@@ -167,7 +178,7 @@ final class Http {
                                     CancelToken token, int connectTimeout, int readTimeout,
                                     int maxBytes, String bearer) throws WikiException {
         return request(method, urlStr, body, contentType, userAgent, referer, origin, cookie,
-                token, connectTimeout, readTimeout, maxBytes, bearer, true, 0);
+                token, connectTimeout, readTimeout, maxBytes, bearer, null, true, 0);
     }
 
     private static Response request(String method, String urlStr, String body, String contentType,
@@ -176,13 +187,24 @@ final class Http {
                                     int maxBytes, String bearer, boolean followRedirects)
             throws WikiException {
         return request(method, urlStr, body, contentType, userAgent, referer, origin, cookie,
-                token, connectTimeout, readTimeout, maxBytes, bearer, followRedirects, 0);
+                token, connectTimeout, readTimeout, maxBytes, bearer, null, followRedirects, 0);
     }
 
     private static Response request(String method, String urlStr, String body, String contentType,
                                     String userAgent, String referer, String origin, String cookie,
                                     CancelToken token, int connectTimeout, int readTimeout,
                                     int maxBytes, String bearer, boolean followRedirects, int hop)
+            throws WikiException {
+        return request(method, urlStr, body, contentType, userAgent, referer, origin, cookie,
+                token, connectTimeout, readTimeout, maxBytes, bearer, null, followRedirects, hop);
+    }
+
+    private static Response request(String method, String urlStr, String body, String contentType,
+                                    String userAgent, String referer, String origin, String cookie,
+                                    CancelToken token, int connectTimeout, int readTimeout,
+                                    int maxBytes, String bearer,
+                                    Map<String, String> extraHeaders,
+                                    boolean followRedirects, int hop)
             throws WikiException {
         if (token != null && token.isCancelled()) {
             throw new WikiException(WikiException.Kind.CANCELLED, "请求已取消");
@@ -214,6 +236,14 @@ final class Http {
             if (bearer != null && !bearer.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + bearer);
             }
+            if (extraHeaders != null) {
+                for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                    if (entry.getKey() == null || entry.getValue() == null) {
+                        continue;
+                    }
+                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+            }
             if (body != null) {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", contentType == null
@@ -242,7 +272,7 @@ final class Http {
                         resolveLocation(urlStr, location), null, null, userAgent, referer, origin,
                         cookieForRedirect(urlStr, location, cookie, setCookies), token,
                         connectTimeout, readTimeout,
-                        maxBytes, null, false, hop + 1);
+                        maxBytes, null, extraHeaders, false, hop + 1);
                 setCookies.addAll(next.setCookies);
                 return new Response(next.body, setCookies, next.statusCode);
             }

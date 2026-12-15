@@ -35,8 +35,17 @@ final class NetEaseWeApi {
     /** 与原 APK 一致的网页端 Referer / Origin，缺少会被风控拦截 */
     static final String REFERER = BASE_URL + "/st/wiki/";
     static final String ORIGIN = BASE_URL;
-    static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+    /**
+     * 与「网页登录」WebView 完全一致的 UA。
+     *
+     * <p>网易风控会把 UA 也算进会话指纹：登录时是 Android Chrome，后续请求却用
+     * Windows Chrome，就会被认为换了设备（250「请切换设备后重试」）。
+     */
+    static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+    /** 与 {@link #cookieHeader} 的 {@code os=pc; Windows-10} 指纹保持一致的桌面 UA，供写操作兜底使用。 */
+    static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
     private static final String API_PREFIX = "/api/";
     private static final String WEAPI_BASE = BASE_URL + "/weapi/";
@@ -105,11 +114,15 @@ final class NetEaseWeApi {
     }
 
     /**
-     * 构造请求 Cookie 头：原 APK 会固定前置 {@code os=pc; appver=2.10.13} 再拼接会话 Cookie，
-     * 缺少这两个字段服务端会按「来源不明」处理。
+     * 构造请求 Cookie 头：固定前置 PC 客户端身份，再拼接会话 Cookie。
+     *
+     * <p>这组值是 {@code os=pc} 的配套指纹（桌面版 3.1.17）。只写 {@code os=pc} 而不带
+     * {@code appver / osver / channel} 时，服务端会把它当成来源不明的客户端。
      */
     static String cookieHeader(String storedCookie) {
-        String base = "os=pc; appver=2.10.13";
+        String base = "os=pc; appver=3.1.17.204416"
+                + "; osver=Microsoft-Windows-10-Professional-build-19045-64bit"
+                + "; channel=netease";
         if (storedCookie == null || storedCookie.trim().isEmpty()) {
             return base;
         }
@@ -126,6 +139,58 @@ final class NetEaseWeApi {
     static JSONObject post(String apiPath, JSONObject payload, String cookie, Http.CancelToken token)
             throws WikiException {
         return parse(postResponse(apiPath, payload, cookie, token).body);
+    }
+
+    /**
+     * 指定 Referer 的 WEAPI POST。
+     *
+     * <p>贡献类端点挂在 {@code /st/wiki/} 下，Referer 必须是该路径；而评论、点赞这类
+     * 普通站点 API 的 Referer 应当回到站点根，混用会被风控当成跨站请求。
+     */
+    static JSONObject post(String apiPath, JSONObject payload, String cookie, String referer,
+                           Http.CancelToken token) throws WikiException {
+        return parse(postResponse(apiPath, payload, cookie, referer, token).body);
+    }
+
+    /**
+     * 构造纯浏览器源（Watchman JS 宿主）写操作 Cookie 头：
+     * 真实桌面浏览器访问 {@code music.163.com} 不会发送非法的 {@code os=web}（网易云网关会直接判 301），
+     * 仅原样携带会话与 Watchman 指纹 Cookie。
+     */
+    static String webCookieHeader(String storedCookie) {
+        if (storedCookie == null || storedCookie.trim().isEmpty()) {
+            return "";
+        }
+        return storedCookie.trim();
+    }
+
+    /**
+     * 带自定义请求头与桌面 UA 的 WEAPI 写操作 POST（用于评论/点赞：
+     * 持有完整 Watchman 令牌时采用 {@code os=web} 浏览器上下文，否则保留 {@code os=pc} 指纹，
+     * 并同步附加 {@code X-antiCheatToken} 头）。
+     */
+    static JSONObject postWrite(String apiPath, JSONObject payload, String cookie, String referer,
+                                java.util.Map<String, String> extraHeaders, Http.CancelToken token)
+            throws WikiException {
+        return postWrite(apiPath, payload, cookie, referer, extraHeaders, false, token);
+    }
+
+    static JSONObject postWrite(String apiPath, JSONObject payload, String cookie, String referer,
+                                java.util.Map<String, String> extraHeaders, boolean webOrigin,
+                                Http.CancelToken token) throws WikiException {
+        String csrf = csrfToken(cookie);
+        Payload encrypted = encrypt(payload, csrf);
+
+        String path = apiPath.startsWith(API_PREFIX)
+                ? apiPath.substring(API_PREFIX.length()) : apiPath;
+        String url = WEAPI_BASE + path + "?csrf_token=" + urlEncode(csrf);
+
+        String form = "params=" + urlEncode(encrypted.params)
+                + "&encSecKey=" + urlEncode(encrypted.encSecKey);
+
+        String header = webOrigin ? webCookieHeader(cookie) : cookieHeader(cookie);
+        String body = Http.postForm(url, form, DESKTOP_UA, referer, ORIGIN, header, token, extraHeaders);
+        return parse(body);
     }
 
     /** 与 {@link #post} 相同，但保留响应头（扫码登录要读取 Set-Cookie）。 */

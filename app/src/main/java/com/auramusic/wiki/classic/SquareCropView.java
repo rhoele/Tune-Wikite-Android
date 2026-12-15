@@ -22,6 +22,8 @@ public class SquareCropView extends View {
     private final Matrix matrix = new Matrix();
     private final Matrix drawMatrix = new Matrix();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
 
     private Bitmap bitmap;
@@ -62,6 +64,13 @@ public class SquareCropView extends View {
                     }
                 });
         setBackgroundColor(0xFF111111);
+        float density = context.getResources().getDisplayMetrics().density;
+        gridPaint.setColor(0x55FFFFFF);
+        gridPaint.setStrokeWidth(Math.max(1f, density * 0.75f));
+        gridPaint.setStyle(Paint.Style.STROKE);
+        framePaint.setColor(0x99FFFFFF);
+        framePaint.setStrokeWidth(Math.max(1f, density * 1.25f));
+        framePaint.setStyle(Paint.Style.STROKE);
     }
 
     public void setBitmap(Bitmap bmp) {
@@ -177,6 +186,21 @@ public class SquareCropView extends View {
         canvas.save();
         canvas.clipRect(bounds);
         canvas.drawBitmap(bitmap, drawMatrix, paint);
+        float w = bounds.width();
+        float h = bounds.height();
+        if (w > 0f && h > 0f) {
+            // 1:1 三分构图网格 + 细框线（预分配 Paint，零帧分配）
+            float x1 = w / 3f;
+            float x2 = w * 2f / 3f;
+            float y1 = h / 3f;
+            float y2 = h * 2f / 3f;
+            canvas.drawLine(x1, 0f, x1, h, gridPaint);
+            canvas.drawLine(x2, 0f, x2, h, gridPaint);
+            canvas.drawLine(0f, y1, w, y1, gridPaint);
+            canvas.drawLine(0f, y2, w, y2, gridPaint);
+            float inset = framePaint.getStrokeWidth() * 0.5f;
+            canvas.drawRect(inset, inset, w - inset, h - inset, framePaint);
+        }
         canvas.restore();
     }
 

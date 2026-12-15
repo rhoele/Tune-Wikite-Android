@@ -41,6 +41,9 @@ android {
         versionCode 10202
         versionName "1.2.2"
 
+        // 仅保留应用实际使用的中文与英文资源，剔除第三方依赖附带的 70+ 未使用语言包
+        resourceConfigurations += ["zh", "zh-rCN", "en"]
+
         // 自有推送服务的基地址。正式包只接受构建时显式注入的 HTTPS 地址，
         // 缺省为空表示不上报令牌（见下方 buildTypes）。
         buildConfigField "String", "FCM_SERVER_BASE_URL", "\"\""
@@ -85,7 +88,8 @@ android {
                 releaseFcm = ''
             }
             buildConfigField "String", "FCM_SERVER_BASE_URL", "\"${releaseFcm}\""
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         profileable {

@@ -25,6 +25,12 @@ public class ContributionActionTest {
 
     @Test
     public void publishingActionsOnlyOnTapOrLongPress() {
+        assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.TAP));
+        assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.LONG_PRESS));
+        assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.DOUBLE_TAP));
+        assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.SWIPE_LEFT));
+        assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.SWIPE_RIGHT));
+
         assertTrue(ContributionAction.ALBUM_FIXED_COMMENT.supports(ContributionGesture.TAP));
         assertTrue(ContributionAction.ALBUM_FIXED_COMMENT.supports(ContributionGesture.LONG_PRESS));
         assertFalse(ContributionAction.ALBUM_FIXED_COMMENT.supports(ContributionGesture.DOUBLE_TAP));
@@ -33,25 +39,32 @@ public class ContributionActionTest {
     }
 
     /**
-     * 基础操作与滑动动作互不混入：复制链接 / 打开页面 / 查看表单 / 评论入口只能出现在
-     * 单击、双击、长按的候选里；加入歌单 / 音频预览只能出现在左右滑动里。
+     * 权限边界重构：
+     * - 基础手势（单击 / 双击 / 长按）排除滑动专属项（加入歌单 / 音频预览）；
+     * - 左右滑动开放全部非公开发布类动作（音频预览、加入歌单、智能评论、查看表单、复制链接、打开页面等），
+     *   但严禁公开发布类固定评论防误发。
      */
     @Test
-    public void basicAndSwipeActionsAreMutuallyExclusive() {
+    public void basicAndSwipeActionsRespectPermissionBoundaries() {
         for (ContributionGesture gesture : ContributionGesture.basicGestures()) {
             assertFalse(ContributionAction.ADD_TO_PLAYLIST.supports(gesture));
             assertFalse(ContributionAction.AUDIO_PREVIEW.supports(gesture));
             assertTrue(ContributionAction.COPY_LINK.supports(gesture));
             assertTrue(ContributionAction.FORM_PREVIEW.supports(gesture));
+            assertTrue(ContributionAction.SMART_COMMENTS.supports(gesture));
         }
         for (ContributionGesture gesture : ContributionGesture.swipeGestures()) {
             assertTrue(ContributionAction.ADD_TO_PLAYLIST.supports(gesture));
             assertTrue(ContributionAction.AUDIO_PREVIEW.supports(gesture));
-            assertFalse(ContributionAction.COPY_LINK.supports(gesture));
-            assertFalse(ContributionAction.OPEN_EXTERNAL.supports(gesture));
-            assertFalse(ContributionAction.FORM_PREVIEW.supports(gesture));
-            assertFalse(ContributionAction.ALBUM_COMMENTS.supports(gesture));
-            assertFalse(ContributionAction.SONG_COMMENTS.supports(gesture));
+            assertTrue(ContributionAction.SMART_COMMENTS.supports(gesture));
+            assertTrue(ContributionAction.COPY_LINK.supports(gesture));
+            assertTrue(ContributionAction.OPEN_EXTERNAL.supports(gesture));
+            assertTrue(ContributionAction.FORM_PREVIEW.supports(gesture));
+            assertTrue(ContributionAction.ALBUM_COMMENTS.supports(gesture));
+            assertTrue(ContributionAction.SONG_COMMENTS.supports(gesture));
+            assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(gesture));
+            assertFalse(ContributionAction.ALBUM_FIXED_COMMENT.supports(gesture));
+            assertFalse(ContributionAction.SONG_FIXED_COMMENT.supports(gesture));
         }
     }
 
@@ -65,12 +78,12 @@ public class ContributionActionTest {
     }
 
     @Test
-    public void optionsForSwipeGesturesOnlyContainSwipeActionsAndNone() {
+    public void optionsForSwipeGesturesExcludePublishingActions() {
         for (ContributionGesture gesture : ContributionGesture.swipeGestures()) {
             ContributionAction[] options = ContributionAction.optionsFor(gesture);
-            assertEquals(3, options.length);
+            assertTrue(options.length >= 8);
             for (ContributionAction action : options) {
-                assertTrue(action == ContributionAction.NONE || action.isSwipeAction());
+                assertFalse(action.isPublishing());
             }
         }
     }

@@ -4083,7 +4083,10 @@ public class MainActivity extends BaseActivity {
             return;
         }
         pageNavPending = true;
-        // 换页即换掉整页内容：回到顶部，筛选界面（分类 + 审核状态）保持完整可见
+        // 换页即换掉整页内容：主动取消并清空任何残留定位/旧高度恢复，防止定位后翻页被拉回固定高度
+        focusGeneration++;
+        pendingFocusKey = null;
+        pendingScrollY = -1;
         contribScrollMemory = -1;
         if (contribScroll != null) {
             contribScroll.scrollTo(0, 0);

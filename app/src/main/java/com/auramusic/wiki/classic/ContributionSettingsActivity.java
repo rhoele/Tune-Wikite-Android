@@ -313,6 +313,13 @@ public class ContributionSettingsActivity extends BaseActivity {
                 () -> previewText(WikiPrefs.fixedComment(this, false)),
                 () -> editComment(false),
                 R.drawable.ic_music_note, Md3ListItemView.TILE_SECONDARY);
+
+        SettingsRows.addSwitchRow(getLayoutInflater(), group,
+                R.string.contrib_settings_comment_confirm,
+                R.string.contrib_settings_comment_confirm_desc,
+                WikiPrefs.confirmFixedComment(this),
+                (buttonView, isChecked) -> WikiPrefs.setConfirmFixedComment(this, isChecked),
+                R.drawable.ic_fact_check, Md3ListItemView.TILE_PRIMARY);
     }
 
     private CharSequence previewText(String text) {
@@ -562,6 +569,10 @@ public class ContributionSettingsActivity extends BaseActivity {
                 return R.string.action_add_playlist;
             case AUDIO_PREVIEW:
                 return R.string.action_audio_preview;
+            case SMART_COMMENTS:
+                return R.string.action_smart_comments;
+            case SMART_FIXED_COMMENT:
+                return R.string.action_smart_fixed_comment;
             case ALBUM_COMMENTS:
                 return R.string.action_album_comments;
             case SONG_COMMENTS:
@@ -600,6 +611,10 @@ public class ContributionSettingsActivity extends BaseActivity {
                 return R.string.action_short_add_playlist;
             case AUDIO_PREVIEW:
                 return R.string.action_short_audio_preview;
+            case SMART_COMMENTS:
+                return R.string.action_short_smart_comments;
+            case SMART_FIXED_COMMENT:
+                return R.string.action_short_smart_fixed_comment;
             case ALBUM_COMMENTS:
                 return R.string.action_short_album_comments;
             case SONG_COMMENTS:
@@ -629,9 +644,11 @@ public class ContributionSettingsActivity extends BaseActivity {
                 return R.drawable.ic_library_music;
             case AUDIO_PREVIEW:
                 return R.drawable.ic_play_arrow;
+            case SMART_COMMENTS:
             case ALBUM_COMMENTS:
             case SONG_COMMENTS:
                 return R.drawable.ic_comment;
+            case SMART_FIXED_COMMENT:
             case ALBUM_FIXED_COMMENT:
             case SONG_FIXED_COMMENT:
                 return R.drawable.ic_send;

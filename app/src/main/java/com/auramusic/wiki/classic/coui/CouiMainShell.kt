@@ -419,7 +419,7 @@ internal fun CouiMainShell(
         // 延迟到 Snackbar 活跃时才读取 statusRowCollapsed / navBarHeightPx，杜绝滚动期整页重组
         snackbarBottomClearance = {
             val pagerVisible = tab == CouiTab.Contribute &&
-                holder.items.isNotEmpty() &&
+                (holder.items.isNotEmpty() || (holder.loading && holder.totalPages > 1)) &&
                 !holder.notLoggedIn &&
                 !contribChrome.statusRowCollapsed
             with(density) { navBarHeightPx.toDp() } + (if (pagerVisible) 52.dp else 0.dp)
@@ -434,7 +434,7 @@ internal fun CouiMainShell(
                 material = true,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_settings),
+                    imageVector = CouiSemanticIcons.Settings,
                     contentDescription = stringResource(R.string.settings_title),
                     tint = COUITheme.colorScheme.labelPrimary,
                 )
@@ -446,7 +446,7 @@ internal fun CouiMainShell(
                 redDot = if (unreadCount > 0) unreadCount else null,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_notifications),
+                    imageVector = CouiSemanticIcons.Notification,
                     contentDescription = stringResource(R.string.msg_title),
                     tint = COUITheme.colorScheme.labelPrimary,
                 )
@@ -463,14 +463,17 @@ internal fun CouiMainShell(
                     enabled = !uploadState.submitting,
                     material = true,
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_check_circle),
-                        contentDescription = stringResource(R.string.au_action_submit),
+                    CouiActionLeadingSlot(
+                        busy = uploadState.submitting,
+                        busyState = CouiDotsState.Uploading,
+                        idleIcon = CouiSemanticIcons.Send,
                         tint = if (uploadState.submitting) {
-                            COUITheme.colorScheme.disable
+                            COUITheme.colorScheme.primary
                         } else {
                             COUITheme.colorScheme.labelPrimary
                         },
+                        size = 22.dp,
+                        contentDescription = stringResource(R.string.au_action_submit),
                     )
                 }
             }
@@ -518,7 +521,7 @@ internal fun CouiMainShell(
         floatingToolbar = {
             val bottomOffset = with(density) { (navBarHeightPx.toDp() - 4.dp).coerceAtLeast(0.dp) }
             val pagerVisible = tab == CouiTab.Contribute &&
-                holder.items.isNotEmpty() &&
+                (holder.items.isNotEmpty() || (holder.loading && holder.totalPages > 1)) &&
                 !holder.notLoggedIn &&
                 !contribChrome.statusRowCollapsed
             CouiContributionPager(

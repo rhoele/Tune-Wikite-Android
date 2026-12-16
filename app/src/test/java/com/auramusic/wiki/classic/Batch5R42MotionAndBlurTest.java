@@ -239,4 +239,30 @@ public class Batch5R42MotionAndBlurTest {
         assertEquals(1, removed.size());
         assertEquals("CustomBeta", removed.get(0).name);
     }
+
+    @Test
+    public void expandMorphSettledYUsesNewSheetGeometryAcrossDifferentTrackCounts() {
+        // 签名匹配且已测得新抽屉纯布局底距时，直接以窗口底边反推新抽屉静止 Y，不受旧抽屉高度残留干扰
+        float resolvedTall = CouiAudioPreviewKt.resolveExpandMorphSettledY(
+                1820f, 1240f, 2640f, true);
+        assertEquals(1400f, resolvedTall, 0.01f);
+
+        // 签名不匹配（仍是上一张不同曲目数抽屉的旧几何）时安全回退
+        float fallback = CouiAudioPreviewKt.resolveExpandMorphSettledY(
+                1820f, 1240f, 2640f, false);
+        assertEquals(1820f, fallback, 0.01f);
+
+        // 不同曲目数生成的布局签名必须不同
+        AudioPreviewRequest single = new AudioPreviewRequest(
+                java.util.Collections.singletonList(
+                        new AudioPreviewController.Track(101L, "A", "X", "")),
+                0, 0L, "");
+        AudioPreviewRequest multi = new AudioPreviewRequest(
+                java.util.Arrays.asList(
+                        new AudioPreviewController.Track(101L, "A", "X", ""),
+                        new AudioPreviewController.Track(102L, "B", "X", "")),
+                0, 500L, "EP");
+        assertTrue(!CouiAudioPreviewKt.audioRequestLayoutSignature(single)
+                .equals(CouiAudioPreviewKt.audioRequestLayoutSignature(multi)));
+    }
 }

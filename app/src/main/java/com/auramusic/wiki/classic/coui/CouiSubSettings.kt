@@ -91,8 +91,8 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 else R.string.settings_permission_off_short,
                             ),
                             startAction = {
-                                SubSettingsIcon(
-                                    R.drawable.ic_notifications,
+                                CouiRowVectorIcon(
+                                    CouiSemanticIcons.Notification,
                                     if (enabled) colors.primary else colors.error,
                                 )
                             },
@@ -120,7 +120,7 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
                         BasicComponent(
                             title = stringResource(R.string.settings_test_notification_title),
                             summary = stringResource(R.string.settings_test_notification_desc),
-                            startAction = { SubSettingsIcon(R.drawable.ic_notifications_active, colors.orange) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Send, colors.orange) },
                             onClick = {
                                 try {
                                     NotificationHelper.sendAuditChannelTest(context)
@@ -146,7 +146,7 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
                         ArrowPreference(
                             title = stringResource(R.string.settings_open_system_title),
                             summary = stringResource(R.string.settings_open_system_desc),
-                            startAction = { SubSettingsIcon(R.drawable.ic_settings, colors.azure) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Settings, colors.azure) },
                             onClick = { openNotificationSettings(context) },
                         )
                     }
@@ -277,8 +277,8 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 stringResource(R.string.settings_account_logged_out)
                             },
                             startAction = {
-                                SubSettingsIcon(
-                                    R.drawable.ic_account,
+                                CouiRowVectorIcon(
+                                    CouiSemanticIcons.Account,
                                     if (state.loggedIn) colors.primary else colors.labelTertiary,
                                 )
                             },
@@ -295,8 +295,8 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 disabledColor = colors.disabledNeutral,
                             ),
                             startAction = {
-                                SubSettingsIcon(
-                                    R.drawable.ic_logout,
+                                CouiRowVectorIcon(
+                                    CouiSemanticIcons.Logout,
                                     if (state.loggedIn) colors.error else colors.disabledNeutral,
                                 )
                             },
@@ -315,7 +315,7 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
                         ArrowPreference(
                             title = stringResource(R.string.cloud_editor_title),
                             summary = stringResource(R.string.cloud_editor_entry_desc),
-                            startAction = { SubSettingsIcon(R.drawable.ic_badge, colors.orange) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Lock, colors.orange) },
                             onClick = {
                                 context.startActivity(Intent(context, CloudEditorActivity::class.java))
                             },

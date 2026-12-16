@@ -186,7 +186,7 @@ private fun CouiDownloadSettingsScreen(
                         BasicComponent(
                             title = stringResource(R.string.download_stat_covers),
                             summary = stringResource(R.string.download_stat_files, coverCount),
-                            startAction = { DownloadRowIcon(R.drawable.ic_image, colors.violet) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Image, colors.violet) },
                             endActions = {
                                 Text(
                                     text = DownloadStore.formatSize(coverBytes),
@@ -228,7 +228,7 @@ private fun CouiDownloadSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.download_cover_dir),
                             summary = coverDir,
-                            startAction = { DownloadRowIcon(R.drawable.ic_photo_library, colors.orange) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.CoverPhotos, colors.orange) },
                             onClick = onPickCover,
                         )
                     }
@@ -236,7 +236,7 @@ private fun CouiDownloadSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.download_audio_dir),
                             summary = audioDir,
-                            startAction = { DownloadRowIcon(R.drawable.ic_folder_open, colors.azure) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Folder, colors.azure) },
                             onClick = onPickAudio,
                         )
                     }
@@ -256,7 +256,7 @@ private fun CouiDownloadSettingsScreen(
                                 R.string.download_delete_covers_summary,
                                 DownloadStore.formatSize(coverBytes),
                             ),
-                            startAction = { DownloadRowIcon(R.drawable.ic_delete, colors.error) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Delete, colors.error) },
                             onClick = { pendingDelete = DownloadStore.KIND_COVER },
                         )
                     }
@@ -268,7 +268,7 @@ private fun CouiDownloadSettingsScreen(
                                 R.string.download_delete_audio_summary,
                                 DownloadStore.formatSize(audioBytes),
                             ),
-                            startAction = { DownloadRowIcon(R.drawable.ic_delete_sweep, colors.error) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Clear, colors.error) },
                             onClick = { pendingDelete = DownloadStore.KIND_AUDIO },
                         )
                     }
@@ -293,7 +293,7 @@ private fun CouiDownloadSettingsScreen(
                             },
                             title = stringResource(R.string.download_auto_threshold),
                             summary = stringResource(R.string.download_threshold_sheet_desc),
-                            startAction = { DownloadRowIcon(R.drawable.ic_data_usage, colors.green) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Filter, colors.green) },
                             endActions = {
                                 Text(
                                     text = thresholdLabel(thresholdMb),
@@ -335,7 +335,7 @@ private fun CouiDownloadSettingsScreen(
                             },
                             title = stringResource(R.string.download_auto_days),
                             summary = stringResource(R.string.download_period_sheet_desc),
-                            startAction = { DownloadRowIcon(R.drawable.ic_schedule, colors.cyan) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Recent, colors.cyan) },
                             endActions = {
                                 Text(
                                     text = periodLabel(days),

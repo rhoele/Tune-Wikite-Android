@@ -156,6 +156,7 @@ internal fun CouiAudioPreviewSheet(
     albumName: String = "",
     onCoverBoundsChanged: ((Offset, Float, Boolean) -> Unit)? = null,
     onCoverCoordsChanged: ((LayoutCoordinates?) -> Unit)? = null,
+    onCoverBottomOffsetChanged: ((Float, Float) -> Unit)? = null,
     onMinimize: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onAddToPlaylist: (AudioPreviewController.Track?) -> Unit,
@@ -351,7 +352,7 @@ internal fun CouiAudioPreviewSheet(
                     contentDescription = stringResource(R.string.audio_minimize),
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_expand_more),
+                        imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.ExpandMore,
                         contentDescription = null,
                         tint = colors.labelSecondary,
                         modifier = Modifier.size(20.dp),
@@ -386,9 +387,23 @@ internal fun CouiAudioPreviewSheet(
         overlayContent = morphOverlayContent,
         onDismissRequest = onDismiss,
     ) {
+        var sheetColumnCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var sheetCoverLocalCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        fun emitCoverBottomOffset() {
+            val col = sheetColumnCoords?.takeIf { it.isAttached } ?: return
+            val cov = sheetCoverLocalCoords?.takeIf { it.isAttached } ?: return
+            if (col.size.height <= 0 || cov.size.width <= 0) return
+            val localPos = col.localPositionOf(cov, Offset.Zero)
+            val fromBottomPx = (col.size.height.toFloat() - localPos.y).coerceAtLeast(0f)
+            onCoverBottomOffsetChanged?.invoke(fromBottomPx, cov.size.width.toFloat())
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { colCoords ->
+                    sheetColumnCoords = colCoords
+                    emitCoverBottomOffset()
+                }
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 16.dp),
@@ -406,6 +421,8 @@ internal fun CouiAudioPreviewSheet(
                             // 同时传递 LayoutCoordinates 引用供形变层在 120fps 逐帧直读实时矩阵
                             // （穿透 OverlayBottomSheet 的 graphicsLayer.translationY），彻底消除落点跳变。
                             if (coords.isAttached && coords.size.width > 0) {
+                                sheetCoverLocalCoords = coords
+                                emitCoverBottomOffset()
                                 onCoverCoordsChanged?.invoke(coords)
                                 if (show) {
                                     onCoverBoundsChanged?.invoke(
@@ -581,11 +598,11 @@ internal fun CouiAudioPreviewSheet(
                         if (playing) R.string.audio_pause else R.string.audio_play,
                     ),
                 ) {
-                    Icon(
-                        imageVector = if (playing) COUIIcons.Pause else COUIIcons.Play,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(30.dp),
+                    com.auramusic.wiki.classic.coui.CouiMorphStateIcon(
+                        targetState = playing,
+                        icon = { isPlaying -> if (isPlaying) COUIIcons.Pause else COUIIcons.Play },
+                        tint = { colors.primary },
+                        size = 30.dp,
                     )
                 }
                 Spacer(Modifier.width(20.dp))
@@ -858,29 +875,43 @@ internal fun CouiAudioPreviewSheet(
                                 )
                             }
                         }
-                        // 固定行尾占位宽度（56.dp），杜绝多选态切换时左侧曲名文本宽度突跳重排
+                        // 固定行尾占位宽度（56.dp）并留出涟漪缓冲边距，避免多选态切换重排及复选框涟漪右侧裁切
                         Box(
                             modifier = Modifier
-                                .padding(start = 8.dp)
+                                .padding(start = 8.dp, end = 4.dp)
                                 .widthIn(min = 56.dp),
                             contentAlignment = Alignment.CenterEnd,
                         ) {
-                            if (selectionMode) {
-                                Checkbox(
-                                    state = ToggleableState(checked),
-                                    onClick = {
-                                        if (checked) {
-                                            selectedIndices.remove(index)
-                                        } else if (!selectedIndices.contains(index)) {
-                                            selectedIndices.add(index)
-                                        }
-                                    },
-                                )
-                            } else if (selected) {
-                                PagePill(
-                                    text = stringResource(R.string.audio_playing),
-                                    accent = colors.primary,
-                                )
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = when {
+                                    selectionMode -> 1
+                                    selected -> 2
+                                    else -> 0
+                                },
+                                label = "audioQueueTrail",
+                            ) { trailMode ->
+                                when (trailMode) {
+                                    1 -> Box(
+                                        modifier = Modifier.size(38.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Checkbox(
+                                            state = ToggleableState(checked),
+                                            onClick = {
+                                                if (checked) {
+                                                    selectedIndices.remove(index)
+                                                } else if (!selectedIndices.contains(index)) {
+                                                    selectedIndices.add(index)
+                                                }
+                                            },
+                                        )
+                                    }
+                                    2 -> PagePill(
+                                        text = stringResource(R.string.audio_playing),
+                                        accent = colors.primary,
+                                    )
+                                    else -> Spacer(Modifier.size(1.dp))
+                                }
                             }
                         }
                     }
@@ -1689,6 +1720,29 @@ internal fun shouldShowMiniCoverDuringMorph(
  * 放在 `com.auramusic.wiki.classic` 同包内直接衔接包级私有的 `AudioPreviewController` 与 `PlaylistManager`，
  * 共享同一份预解码封面位图与双色环境光，驱动抽屉封面 ↔ 迷你悬浮封面之间的零闪变容器形变动效。
  */
+/**
+ * 纯函数（2026-12-16）：当用户从曲目数相异的专辑/单曲抽屉最小化后直接展开新抽屉时，
+ * 优先使用由新抽屉纯布局几何反推的静止封面 Y（`windowBottomY - coverFromBottomPx`，
+ * 100% 不受 `OverlayBottomSheet` 入场滑行 `translationY` 影响），彻底消除末帧在旧抽屉位置跳变至新抽屉位置。
+ */
+internal fun resolveExpandMorphSettledY(
+    fallbackSettledY: Float,
+    predictedSheetBottomInsetPx: Float,
+    overlayBottomScreenY: Float,
+    predictedSignatureMatches: Boolean,
+): Float {
+    if (predictedSignatureMatches && predictedSheetBottomInsetPx > 0f && overlayBottomScreenY > 0f) {
+        return (overlayBottomScreenY - predictedSheetBottomInsetPx).coerceAtLeast(0f)
+    }
+    return fallbackSettledY
+}
+
+internal fun audioRequestLayoutSignature(request: AudioPreviewRequest?): String {
+    if (request == null) return ""
+    val firstId = request.tracks.firstOrNull()?.id ?: 0L
+    return "${request.albumId}#${request.tracks.size}#$firstId"
+}
+
 @androidx.compose.runtime.Stable
 internal class CouiAudioShellState(
     audioRequest: AudioPreviewRequest?,
@@ -1699,6 +1753,9 @@ internal class CouiAudioShellState(
     var lastAudio by androidx.compose.runtime.mutableStateOf(audioRequest)
     var commentRequest by androidx.compose.runtime.mutableStateOf<CommentRequest?>(null)
     var sheetCoverOrigin by androidx.compose.runtime.mutableStateOf<Offset?>(null)
+    var sheetCoverOriginSignature by androidx.compose.runtime.mutableStateOf("")
+    var sheetCoverFromBottomPx by androidx.compose.runtime.mutableFloatStateOf(0f)
+    var sheetCoverFromBottomSignature by androidx.compose.runtime.mutableStateOf("")
     var liveSheetCoverOrigin by androidx.compose.runtime.mutableStateOf<Offset?>(null)
     var sheetCoverCoords: LayoutCoordinates? = null
     var sheetCoverSizePx by androidx.compose.runtime.mutableFloatStateOf(0f)
@@ -1794,6 +1851,15 @@ internal fun rememberCouiAudioShellState(
     state.ambientPrimary = hostAmbientPrimary
     state.ambientSecondary = hostAmbientSecondary
 
+    val currentSig = audioRequestLayoutSignature(audioRequest)
+    if (currentSig.isNotEmpty() && state.sheetCoverOriginSignature.isNotEmpty() && state.sheetCoverOriginSignature != currentSig) {
+        // 切换到了曲目数或内容不同的新专辑/单曲抽屉：立即作废旧抽屉高度落点，防止展开飞行瞄准旧位置后跳变
+        state.sheetCoverOrigin = null
+        state.liveSheetCoverOrigin = null
+        state.sheetCoverCoords = null
+        state.sheetCoverOriginSignature = ""
+    }
+
     // r53：在组合首帧同步建立形变交接（零 delay、零 1 帧空洞、零双封面重影）
     if (audioRequest == null) {
         if (state.activeMorph != null || state.prevMinimized || state.morphStarted || state.morphWindowReady) {
@@ -1808,11 +1874,12 @@ internal fun rememberCouiAudioShellState(
         val fromSheet = if (minimized) {
             state.sheetCoverCoords?.takeIf { it.isAttached }?.positionOnScreen() ?: state.sheetCoverOrigin
         } else {
-            state.sheetCoverOrigin
+            state.sheetCoverOrigin?.takeIf { state.sheetCoverOriginSignature == currentSig }
         }
         val toMini = state.miniCoverCoords?.takeIf { it.isAttached }?.positionOnScreen() ?: state.miniCoverOrigin
         if (fromSheet != null && minimized) {
             state.sheetCoverOrigin = fromSheet
+            state.sheetCoverOriginSignature = currentSig
         }
         if (toMini != null) {
             state.miniCoverOrigin = toMini
@@ -1936,14 +2003,24 @@ internal fun CouiShellAudioSheetsHost(
             albumId = req.albumId,
             albumName = req.albumName,
             onCoverBoundsChanged = { origin, sizePx, settled ->
+                val reqSig = audioRequestLayoutSignature(req)
                 shellState.liveSheetCoverOrigin = origin
-                if (settled || shellState.sheetCoverOrigin == null) {
+                if (settled || shellState.sheetCoverOrigin == null || shellState.sheetCoverOriginSignature != reqSig) {
                     shellState.sheetCoverOrigin = origin
+                    shellState.sheetCoverOriginSignature = reqSig
                     shellState.sheetCoverSizePx = sizePx
                 }
             },
             onCoverCoordsChanged = { coords ->
                 shellState.sheetCoverCoords = coords
+            },
+            onCoverBottomOffsetChanged = { fromBottomPx, sizePx ->
+                val reqSig = audioRequestLayoutSignature(req)
+                shellState.sheetCoverFromBottomPx = fromBottomPx
+                shellState.sheetCoverFromBottomSignature = reqSig
+                if (sizePx > 0f) {
+                    shellState.sheetCoverSizePx = sizePx
+                }
             },
             onMinimize = onMinimize,
             onDismiss = {
@@ -2067,6 +2144,7 @@ private fun CouiAudioMorphFlightLayer(
         shellState.ambientSecondary
     }
     var overlayScreenOrigin by remember { mutableStateOf(Offset.Zero) }
+    var overlayHeightPx by remember { mutableFloatStateOf(0f) }
 
     Box(
         modifier = Modifier
@@ -2074,6 +2152,7 @@ private fun CouiAudioMorphFlightLayer(
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     overlayScreenOrigin = coords.positionOnScreen()
+                    overlayHeightPx = coords.size.height.toFloat()
                 }
             },
     ) {
@@ -2090,6 +2169,17 @@ private fun CouiAudioMorphFlightLayer(
             ?.takeIf { it.isAttached }
             ?.positionOnScreen()
             ?: shellState.miniCoverOrigin
+        val activeSig = audioRequestLayoutSignature(shellState.audioRequest ?: shellState.lastAudio)
+        val effectiveSettledY = if (!morph.toMini) {
+            resolveExpandMorphSettledY(
+                fallbackSettledY = morph.endOrigin.y,
+                predictedSheetBottomInsetPx = shellState.sheetCoverFromBottomPx,
+                overlayBottomScreenY = overlayScreenOrigin.y + overlayHeightPx,
+                predictedSignatureMatches = activeSig.isNotEmpty() && shellState.sheetCoverFromBottomSignature == activeSig,
+            )
+        } else {
+            morph.endOrigin.y
+        }
         val liveEndX = computeBlendedMorphTargetX(
             progress = displayProgress,
             toMini = morph.toMini,
@@ -2102,8 +2192,8 @@ private fun CouiAudioMorphFlightLayer(
         val liveEndY = computeBlendedMorphTargetY(
             progress = displayProgress,
             toMini = morph.toMini,
-            settledY = morph.endOrigin.y,
-            liveSheetY = liveSheet?.y ?: morph.endOrigin.y,
+            settledY = effectiveSettledY,
+            liveSheetY = liveSheet?.y ?: effectiveSettledY,
             hasLiveSheet = !morph.toMini && liveSheet != null,
             miniY = liveMini?.y ?: morph.endOrigin.y,
             hasMini = morph.toMini && liveMini != null,

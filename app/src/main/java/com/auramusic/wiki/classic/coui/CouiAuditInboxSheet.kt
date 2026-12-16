@@ -75,7 +75,7 @@ internal fun CouiAuditInboxSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_notifications),
+                    imageVector = CouiSemanticIcons.Notification,
                     contentDescription = null,
                     tint = colors.labelTertiary,
                     modifier = Modifier.size(28.dp),

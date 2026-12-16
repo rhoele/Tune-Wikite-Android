@@ -26,6 +26,10 @@ public enum ContributionAction {
     ADD_TO_PLAYLIST("add_playlist"),
     /** 打开音频预览播放器（以当前页可播放条目为队列） */
     AUDIO_PREVIEW("audio_preview"),
+    /** 智能打开评论区：单曲/单曲专辑进单曲评论，多曲专辑进专辑评论（均可在抽屉内一键切换） */
+    SMART_COMMENTS("smart_comments"),
+    /** 智能发布固定评论：单曲/单曲专辑发单曲模板，多曲专辑发专辑模板（可配发前确认与切换） */
+    SMART_FIXED_COMMENT("smart_fixed_comment"),
     /** 打开该贡献关联专辑的评论 */
     ALBUM_COMMENTS("album_comments"),
     /** 打开该贡献关联单曲的评论 */
@@ -47,21 +51,27 @@ public enum ContributionAction {
 
     /** 是否为「会以用户名义发布公开内容」的动作（限制可绑定的手势）。 */
     public boolean isPublishing() {
-        return this == ALBUM_FIXED_COMMENT || this == SONG_FIXED_COMMENT;
+        return this == SMART_FIXED_COMMENT
+                || this == ALBUM_FIXED_COMMENT
+                || this == SONG_FIXED_COMMENT;
     }
 
     /**
-     * 是否为滑动专属动作。
+     * 是否为滑动专属快捷动作（音频预览 / 加入歌单）。
      *
-     * <p>滑动操作只负责「加入歌单 / 音频预览」这类横向手势的快捷入口；
-     * 复制链接、打开页面、查看表单、评论入口都属于基础操作（单击 / 双击 / 长按），
-     * 不允许出现在左右滑动的选项里。
+     * <p>基础手势（单击 / 双击 / 长按）继续把这两项留给横向滑动以避免选项冗长，
+     * 而左右滑动现在开放全部非公开发布类动作（如打开评论区、查看表单、复制链接等）。
      */
     public boolean isSwipeAction() {
         return this == ADD_TO_PLAYLIST || this == AUDIO_PREVIEW;
     }
 
-    /** 该动作是否只能作用于单曲评论目标（歌曲 / 歌词 / 翻译）。 */
+    /** 该动作是否作用于任意可评论目标（单曲 / 歌词 / 翻译 / 专辑 / 已通过补充专辑）。 */
+    public boolean requiresCommentable() {
+        return this == SMART_COMMENTS || this == SMART_FIXED_COMMENT;
+    }
+
+    /** 该动作是否只能作用于单曲评论目标（歌曲 / 歌词 / 翻译 / 专辑下选曲）。 */
     public boolean requiresSong() {
         return this == SONG_COMMENTS || this == SONG_FIXED_COMMENT;
     }
@@ -70,7 +80,7 @@ public enum ContributionAction {
      * 该动作是否需要「可播放目标」：歌曲类或专辑类。
      *
      * <p>加入歌单与音频预览都要按目标取曲目——单曲取一首，专辑取完整曲目列表，
-     * 因此两者都必须接受专辑类型；艺人 / 补充专辑（bizId 为艺人 ID）不满足。
+     * 因此两者都必须接受专辑类型；艺人 / 待审核补充专辑不满足。
      */
     public boolean requiresPlayable() {
         return this == AUDIO_PREVIEW || this == ADD_TO_PLAYLIST;
@@ -84,11 +94,12 @@ public enum ContributionAction {
     /**
      * 该动作是否允许绑定到指定手势。
      *
-     * <p>两类手势的动作集合互不相交：
+     * <p>手势权限边界：
      * <ul>
-     *   <li>基础操作（单击 / 双击 / 长按）：复制链接、打开页面、查看表单、评论入口、
-     *       发布固定评论；其中公开发布类只允许单击与长按，双击容易误触；</li>
-     *   <li>滑动操作（左滑 / 右滑）：只有加入歌单与音频预览，其余动作一律不出现。</li>
+     *   <li>公开发布类（固定评论）：仅允许单击与长按，禁止双击与左右滑动防误发；</li>
+     *   <li>滑动操作（左滑 / 右滑）：开放全部非公开发布类动作（音频预览、加入歌单、智能评论、
+     *       查看表单、复制链接、打开网页 / App 及显式单曲/专辑评论）；</li>
+     *   <li>基础操作（单击 / 双击 / 长按）：保留全部非滑动专属基础动作。</li>
      * </ul>
      */
     public boolean supports(ContributionGesture gesture) {
@@ -98,16 +109,13 @@ public enum ContributionAction {
         if (gesture == null) {
             return false;
         }
-        if (ContributionGesture.isSwipe(gesture)) {
-            return isSwipeAction();
-        }
-        if (isSwipeAction()) {
-            return false;
-        }
         if (isPublishing()) {
             return gesture == ContributionGesture.TAP || gesture == ContributionGesture.LONG_PRESS;
         }
-        return true;
+        if (ContributionGesture.isSwipe(gesture)) {
+            return true;
+        }
+        return !isSwipeAction();
     }
 
     /** 新用户 / 恢复默认时的映射。 */

@@ -183,7 +183,7 @@ public final class MusicApiClient {
         }
     }
 
-    /** 一条评论（只读展示 + 点赞状态 + 时间与回复引用，双 UI 共用） */
+    /** 一条评论（只读展示 + 点赞状态 + 时间与回复引用 + 作者/头像/楼层数，双 UI 共用） */
     public static final class Comment {
         public final long commentId;
         public final String nickname;
@@ -203,20 +203,37 @@ public final class MusicApiClient {
         public final String ipLocation;
         /** 是否来自热门评论区 */
         public final boolean hot;
+        /** 评论作者 UID（用于识别本人评论以开放删除操作） */
+        public final long userId;
+        /** 评论作者头像地址（已升级 HTTPS） */
+        public final String avatarUrl;
+        /** 楼层回复数量（来自 showFloorComment.replyCount） */
+        public final int replyCount;
+        /** 父评论 ID（楼层回复归属用，0 表示顶层评论） */
+        public final long parentCommentId;
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked) {
-            this(commentId, nickname, content, likedCount, liked, 0L, "", "", "", "", false);
+            this(commentId, nickname, content, likedCount, liked, 0L, "", "", "", "", false,
+                    0L, "", 0, 0L);
         }
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
                 long time, String timeStr, String replyToNickname, String replyToContent) {
             this(commentId, nickname, content, likedCount, liked, time, timeStr,
-                    replyToNickname, replyToContent, "", false);
+                    replyToNickname, replyToContent, "", false, 0L, "", 0, 0L);
         }
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
                 long time, String timeStr, String replyToNickname, String replyToContent,
                 String ipLocation, boolean hot) {
+            this(commentId, nickname, content, likedCount, liked, time, timeStr,
+                    replyToNickname, replyToContent, ipLocation, hot, 0L, "", 0, 0L);
+        }
+
+        Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
+                long time, String timeStr, String replyToNickname, String replyToContent,
+                String ipLocation, boolean hot, long userId, String avatarUrl,
+                int replyCount, long parentCommentId) {
             this.commentId = commentId;
             this.nickname = nickname == null ? "" : nickname;
             this.content = content == null ? "" : content;
@@ -228,6 +245,69 @@ public final class MusicApiClient {
             this.replyToContent = replyToContent == null ? "" : replyToContent;
             this.ipLocation = ipLocation == null ? "" : ipLocation;
             this.hot = hot;
+            this.userId = Math.max(0L, userId);
+            this.avatarUrl = avatarUrl == null ? "" : avatarUrl;
+            this.replyCount = Math.max(0, replyCount);
+            this.parentCommentId = Math.max(0L, parentCommentId);
+        }
+
+        public boolean isMine(long currentUid) {
+            return currentUid > 0L && userId > 0L && userId == currentUid;
+        }
+    }
+
+    /** 评论排序方式（对应网易云 /api/comment/new 的 sortType 参数）。 */
+    public enum CommentSort {
+        RECOMMEND(1),
+        HOT(2),
+        LATEST(3);
+
+        public final int sortType;
+
+        CommentSort(int sortType) {
+            this.sortType = sortType;
+        }
+    }
+
+    /** 歌单相对待添加曲目的已包含状态（对齐网易云官方“已添加”逻辑，双 UI 共用）。 */
+    public static final class PlaylistContainState {
+        public final int matched;
+        public final int total;
+
+        public PlaylistContainState(int matched, int total) {
+            this.matched = Math.max(0, matched);
+            this.total = Math.max(0, total);
+        }
+
+        public boolean isAllContained() {
+            return total > 0 && matched >= total;
+        }
+
+        public boolean isPartiallyContained() {
+            return total > 1 && matched > 0 && matched < total;
+        }
+
+        public boolean isAnyContained() {
+            return matched > 0;
+        }
+    }
+
+    /** 楼层回复一页数据（来自 /api/comment/floor/get）。 */
+    public static final class FloorCommentPage {
+        @Nullable
+        public final Comment ownerComment;
+        public final List<Comment> items;
+        public final int total;
+        public final boolean hasMore;
+        public final long nextTime;
+
+        FloorCommentPage(@Nullable Comment ownerComment, List<Comment> items, int total,
+                         boolean hasMore, long nextTime) {
+            this.ownerComment = ownerComment;
+            this.items = items == null ? Collections.<Comment>emptyList() : items;
+            this.total = Math.max(0, total);
+            this.hasMore = hasMore;
+            this.nextTime = Math.max(0L, nextTime);
         }
     }
 
@@ -256,11 +336,18 @@ public final class MusicApiClient {
         public final List<Comment> items;
         public final int total;
         public final boolean hasMore;
+        /** 排序接口分页游标（sortType=LATEST 时翻页传入） */
+        public final String cursor;
 
         CommentPage(List<Comment> items, int total, boolean hasMore) {
+            this(items, total, hasMore, "");
+        }
+
+        CommentPage(List<Comment> items, int total, boolean hasMore, String cursor) {
             this.items = items == null ? Collections.<Comment>emptyList() : items;
             this.total = total;
             this.hasMore = hasMore;
+            this.cursor = cursor == null ? "" : cursor;
         }
     }
 
@@ -855,6 +942,95 @@ public final class MusicApiClient {
         return new AddTracksResult(songIds.size(), 0);
     }
 
+    /** 进程级歌单曲目 ID 轻量缓存：以 (trackUpdateTime, trackCount) 判定是否新鲜，减少重复请求。 */
+    private static final class CachedPlaylistTracks {
+        final long trackUpdateTime;
+        final int trackCount;
+        final java.util.Set<Long> trackIds;
+
+        CachedPlaylistTracks(long trackUpdateTime, int trackCount, java.util.Set<Long> trackIds) {
+            this.trackUpdateTime = trackUpdateTime;
+            this.trackCount = trackCount;
+            this.trackIds = trackIds;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, CachedPlaylistTracks>
+            PLAYLIST_TRACKS_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 读取歌单内已有的歌曲 ID 集合（带 (trackUpdateTime, trackCount) 一致性缓存），
+     * 用于加入歌单抽屉按官方逻辑标注「已添加」状态。
+     */
+    public static java.util.Set<Long> fetchPlaylistTrackIdsCached(Context context,
+                                                                  Playlist playlist,
+                                                                  Http.CancelToken token)
+            throws WikiException {
+        if (playlist == null || playlist.id <= 0L) {
+            return Collections.emptySet();
+        }
+        CachedPlaylistTracks cached = PLAYLIST_TRACKS_CACHE.get(playlist.id);
+        long verTime = playlist.recentActivityTime();
+        if (cached != null && cached.trackUpdateTime == verTime
+                && cached.trackCount == playlist.trackCount) {
+            return new java.util.HashSet<>(cached.trackIds);
+        }
+        java.util.Set<Long> fresh = fetchPlaylistTrackIds(context, playlist.id, token);
+        PLAYLIST_TRACKS_CACHE.put(playlist.id, new CachedPlaylistTracks(verTime, playlist.trackCount,
+                new java.util.HashSet<>(fresh)));
+        return fresh;
+    }
+
+    /** 写入成功后即时把新增曲目回写至本地缓存，确保再次打开歌单抽屉立刻显示「已添加」。 */
+    public static void recordPlaylistTracksAdded(long playlistId, @Nullable List<Long> songIds) {
+        if (playlistId <= 0L || songIds == null || songIds.isEmpty()) {
+            return;
+        }
+        CachedPlaylistTracks cached = PLAYLIST_TRACKS_CACHE.get(playlistId);
+        if (cached == null) {
+            return;
+        }
+        java.util.Set<Long> merged = new java.util.HashSet<>(cached.trackIds);
+        int before = merged.size();
+        for (Long id : songIds) {
+            if (id != null && id > 0L) {
+                merged.add(id);
+            }
+        }
+        int delta = merged.size() - before;
+        if (delta > 0) {
+            PLAYLIST_TRACKS_CACHE.put(playlistId,
+                    new CachedPlaylistTracks(cached.trackUpdateTime, cached.trackCount + delta, merged));
+        }
+    }
+
+    /** 纯函数：计算歌单相对待添加曲目列表的包含状态（单曲/多曲双端共用）。 */
+    public static PlaylistContainState computePlaylistContainState(@Nullable java.util.Set<Long> existing,
+                                                                   @Nullable List<Long> targetSongIds) {
+        if (targetSongIds == null || targetSongIds.isEmpty()) {
+            return new PlaylistContainState(0, 0);
+        }
+        java.util.Set<Long> uniqueTargets = new java.util.LinkedHashSet<>();
+        for (Long id : targetSongIds) {
+            if (id != null && id > 0L) {
+                uniqueTargets.add(id);
+            }
+        }
+        if (uniqueTargets.isEmpty()) {
+            return new PlaylistContainState(0, 0);
+        }
+        if (existing == null || existing.isEmpty()) {
+            return new PlaylistContainState(0, uniqueTargets.size());
+        }
+        int matched = 0;
+        for (Long id : uniqueTargets) {
+            if (existing.contains(id)) {
+                matched++;
+            }
+        }
+        return new PlaylistContainState(matched, uniqueTargets.size());
+    }
+
     /**
      * 读取歌单内已有的歌曲 ID 集合，用于多曲目加入歌单的轻量去重。
      *
@@ -946,13 +1122,163 @@ public final class MusicApiClient {
                 root.optBoolean("more", false));
     }
 
+    /**
+     * 按排序方式拉取评论（推荐 / 最热 / 最新）：
+     * 优先调用网易云新版 `/api/comment/new`（支持 sortType 与 cursor 分页），
+     * 若接口异常或不支持则自动无缝回退旧版 `/api/v1/resource/comments/{threadId}`。
+     */
+    public static CommentPage fetchCommentsSorted(Context context, String threadId,
+                                                  CommentSort sort, int pageNo, int pageSize,
+                                                  @Nullable String cursor, Http.CancelToken token)
+            throws WikiException {
+        requireCredential(context);
+        CommentSort effectiveSort = sort == null ? CommentSort.RECOMMEND : sort;
+        int safePageNo = Math.max(1, pageNo);
+        int safePageSize = Math.max(1, Math.min(50, pageSize));
+        long resId = threadResourceId(threadId);
+        if (resId <= 0L) {
+            return fetchComments(context, threadId, (safePageNo - 1) * safePageSize, safePageSize, token);
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("threadId", threadId);
+            payload.put("type", threadResourceTypeInt(threadId));
+            payload.put("id", String.valueOf(resId));
+            payload.put("pageNo", safePageNo);
+            payload.put("pageSize", safePageSize);
+            payload.put("sortType", effectiveSort.sortType);
+            payload.put("showInner", true);
+            if (effectiveSort == CommentSort.LATEST && safePageNo > 1
+                    && cursor != null && !cursor.trim().isEmpty()) {
+                payload.put("cursor", cursor.trim());
+            } else {
+                payload.put("cursor", "0");
+            }
+            JSONObject root = NetEaseWeApi.post("/api/v2/resource/comments", payload,
+                    WikiPrefs.cookie(context), token);
+            if (root != null && root.optInt("code", -1) == 200) {
+                JSONObject data = root.optJSONObject("data");
+                if (data != null) {
+                    List<Comment> items = new ArrayList<>();
+                    java.util.Set<Long> seenIds = new java.util.HashSet<>();
+                    JSONArray array = data.optJSONArray("comments");
+                    if (array != null) {
+                        for (int i = 0; i < array.length(); i++) {
+                            Comment parsed = parseCommentItem(array.optJSONObject(i),
+                                    effectiveSort == CommentSort.HOT);
+                            if (parsed != null && (parsed.commentId <= 0L || seenIds.add(parsed.commentId))) {
+                                items.add(parsed);
+                            }
+                        }
+                    }
+                    int totalCount = data.optInt("totalCount", items.size());
+                    boolean hasMore = data.optBoolean("hasMore", false);
+                    String nextCursor = data.optString("cursor", "");
+                    if ("null".equals(nextCursor)) {
+                        nextCursor = "";
+                    }
+                    if (nextCursor.isEmpty() && !items.isEmpty()) {
+                        long lastTime = items.get(items.size() - 1).time;
+                        if (lastTime > 0L) {
+                            nextCursor = String.valueOf(lastTime);
+                        }
+                    }
+                    return new CommentPage(items, Math.max(totalCount, items.size()), hasMore, nextCursor);
+                }
+            }
+        } catch (WikiException e) {
+            if (e.getKind() == WikiException.Kind.NO_CREDENTIAL) {
+                throw e;
+            }
+            Log.d(TAG, "新版排序评论接口降级旧接口：" + e.getMessage());
+        } catch (Exception e) {
+            Log.d(TAG, "新版排序评论接口降级旧接口：" + e.getMessage());
+        }
+        return fetchComments(context, threadId, (safePageNo - 1) * safePageSize, safePageSize, token);
+    }
+
+    /** 读取指定顶层评论下的楼层回复列表（`/api/comment/floor/get`）。 */
+    public static FloorCommentPage fetchFloorComments(Context context, String threadId,
+                                                      long parentCommentId, int limit,
+                                                      long time, Http.CancelToken token)
+            throws WikiException {
+        requireCredential(context);
+        long resId = threadResourceId(threadId);
+        if (resId <= 0L || parentCommentId <= 0L) {
+            throw new WikiException(WikiException.Kind.EMPTY, "缺少楼层评论目标");
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("parentCommentId", parentCommentId);
+            payload.put("threadId", threadId);
+            payload.put("id", String.valueOf(resId));
+            payload.put("type", threadResourceTypeInt(threadId));
+            payload.put("limit", Math.max(1, Math.min(50, limit)));
+            payload.put("time", Math.max(0L, time));
+        } catch (Exception ignored) {
+            // 同上
+        }
+        JSONObject root = NetEaseWeApi.post("/api/resource/comment/floor/get", payload,
+                WikiPrefs.cookie(context), token);
+        ensureOk(root, "楼层回复");
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) {
+            return new FloorCommentPage(null, Collections.<Comment>emptyList(), 0, false, 0L);
+        }
+        Comment owner = parseCommentItem(data.optJSONObject("ownerComment"), false);
+        List<Comment> items = new ArrayList<>();
+        java.util.Set<Long> seenIds = new java.util.HashSet<>();
+        JSONArray array = data.optJSONArray("comments");
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) {
+                Comment parsed = parseCommentItem(array.optJSONObject(i), false);
+                if (parsed != null && (parsed.commentId <= 0L || seenIds.add(parsed.commentId))) {
+                    items.add(parsed);
+                }
+            }
+        }
+        int totalCount = data.optInt("totalCount", items.size());
+        boolean hasMore = data.optBoolean("hasMore", false);
+        long nextTime = data.optLong("time", 0L);
+        if (nextTime <= 0L && !items.isEmpty()) {
+            nextTime = items.get(items.size() - 1).time;
+        }
+        return new FloorCommentPage(owner, items, Math.max(totalCount, items.size()), hasMore, nextTime);
+    }
+
+    /** 删除本人发布的评论（复用 Watchman / EAPI 双通道写操作）。 */
+    public static void deleteComment(Context context, String threadId, long commentId,
+                                     Http.CancelToken token) throws WikiException {
+        requireCredential(context);
+        if (threadId == null || threadId.isEmpty() || commentId <= 0L) {
+            throw new WikiException(WikiException.Kind.EMPTY, "缺少要删除的评论目标");
+        }
+        JSONObject web = new JSONObject();
+        JSONObject app = new JSONObject();
+        try {
+            web.put("threadId", threadId);
+            web.put("commentId", commentId);
+
+            app.put("threadId", threadId);
+            app.put("commentId", String.valueOf(commentId));
+            app.put("resourceType", resourceTypeOf(threadId));
+        } catch (Exception ignored) {
+            // 同上
+        }
+        JSONObject root = postWrite(context, "/api/resource/comments/delete", web,
+                "/api/resource/comments/delete", app, "删除评论", false, token);
+        ensureOk(root, "删除评论");
+    }
+
     @Nullable
-    private static Comment parseCommentItem(@Nullable JSONObject item, boolean hot) {
+    static Comment parseCommentItem(@Nullable JSONObject item, boolean hot) {
         if (item == null) {
             return null;
         }
         JSONObject user = item.optJSONObject("user");
         String nickname = user == null ? "" : user.optString("nickname", "");
+        long userId = user == null ? 0L : user.optLong("userId", 0L);
+        String avatarUrl = user == null ? "" : secureCdnUrl(user.optString("avatarUrl", ""));
         String content = item.optString("content", "");
         if (content.trim().isEmpty()) {
             return null;
@@ -980,9 +1306,16 @@ public final class MusicApiClient {
                 ipLoc = "";
             }
         }
+        int replyCount = 0;
+        JSONObject floorObj = item.optJSONObject("showFloorComment");
+        if (floorObj != null) {
+            replyCount = Math.max(0, floorObj.optInt("replyCount", 0));
+        }
+        long parentCommentId = item.optLong("parentCommentId", 0L);
         return new Comment(item.optLong("commentId", 0L), nickname, content,
                 item.optLong("likedCount", 0L), item.optBoolean("liked", false),
-                time, timeStr, replyNick, replyContent, ipLoc, hot);
+                time, timeStr, replyNick, replyContent, ipLoc, hot,
+                userId, avatarUrl, replyCount, parentCommentId);
     }
 
     /**
@@ -1070,7 +1403,8 @@ public final class MusicApiClient {
         }
         Log.d(TAG, "评论接口返回成功但无 comment 实体，生成本地乐观回显条目");
         return new Comment(0L, SessionManager.displayName(context), text,
-                0L, false, System.currentTimeMillis(), "刚刚", "", "", "", false);
+                0L, false, System.currentTimeMillis(), "刚刚", "", "", "", false,
+                SessionManager.userId(context), SessionManager.avatarUrl(context), 0, 0L);
     }
 
     /**
@@ -1119,7 +1453,8 @@ public final class MusicApiClient {
             return parsed;
         }
         return new Comment(0L, SessionManager.displayName(context), text,
-                0L, false, System.currentTimeMillis(), "刚刚", "", "", "", false);
+                0L, false, System.currentTimeMillis(), "刚刚", "", "", "", false,
+                SessionManager.userId(context), SessionManager.avatarUrl(context), 0, commentId);
     }
 
     /** 根据 threadId 推导网易云 App 通道 resourceType（歌曲=0，专辑=3）。 */
@@ -1128,6 +1463,30 @@ public final class MusicApiClient {
             return "3";
         }
         return "0";
+    }
+
+    /** 根据 threadId 推导新版评论/楼层接口的整型资源类型（歌曲=0，专辑=3）。 */
+    static int threadResourceTypeInt(@Nullable String threadId) {
+        if (threadId != null && threadId.startsWith(THREAD_ALBUM_PREFIX)) {
+            return 3;
+        }
+        return 0;
+    }
+
+    /** 从 threadId（如 R_SO_4_186016 / R_AL_3_12345）解析出数字资源 ID。 */
+    static long threadResourceId(@Nullable String threadId) {
+        if (threadId == null || threadId.isEmpty()) {
+            return 0L;
+        }
+        int lastUnderscore = threadId.lastIndexOf('_');
+        if (lastUnderscore < 0 || lastUnderscore + 1 >= threadId.length()) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(threadId.substring(lastUnderscore + 1).trim());
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
     }
 
     // ------------------------------------------------------------------

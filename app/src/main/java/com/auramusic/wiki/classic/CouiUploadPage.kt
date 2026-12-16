@@ -266,7 +266,7 @@ internal fun CouiUploadPage(
         item(key = "up_artist") {
             UploadSectionCard(
                 title = stringResource(R.string.au_target_artist),
-                iconRes = R.drawable.ic_wiki_search,
+                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Contacts,
                 accent = colors.primary,
             ) {
                 // 与原版一致：边输入边搜索（上方 LaunchedEffect 已做防抖），不额外加搜索按钮
@@ -285,7 +285,7 @@ internal fun CouiUploadPage(
                     showClearButton = true,
                     leadingIcon = {
                         Icon(
-                            painter = painterResource(R.drawable.ic_wiki_search),
+                            imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Search,
                             contentDescription = null,
                             tint = if (ui.invalidField == AlbumUploadState.FIELD_TARGET) {
                                 colors.error
@@ -402,7 +402,7 @@ internal fun CouiUploadPage(
             UploadSectionCard(
                 title = stringResource(R.string.au_cover_title),
                 desc = stringResource(R.string.au_cover_desc),
-                iconRes = R.drawable.ic_photo_library,
+                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.CoverPhotos,
                 accent = colors.azure,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -419,7 +419,9 @@ internal fun CouiUploadPage(
                                 text = stringResource(
                                     if (ui.coverSquareFile != null) R.string.au_cover_change else R.string.au_cover_add,
                                 ),
-                                iconRes = R.drawable.ic_photo_library,
+                                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.CoverPhotos,
+                                busy = ui.coverUploading,
+                                busyState = com.auramusic.wiki.classic.coui.CouiDotsState.Uploading,
                                 kind = PageActionKind.Tonal,
                                 accent = colors.azure,
                                 modifier = Modifier.preciseClickAnchor(coverClickState),
@@ -500,7 +502,7 @@ internal fun CouiUploadPage(
         item(key = "up_info") {
             UploadSectionCard(
                 title = stringResource(R.string.au_album_info),
-                iconRes = R.drawable.ic_album,
+                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Album,
                 accent = colors.violet,
             ) {
                 CouiRectTextField(
@@ -551,11 +553,20 @@ internal fun CouiUploadPage(
                 val albumTypes = remember { AlbumDraft.ALBUM_TYPES.toList() }
                 val typeClickState = io.github.suqi8.coui.kmp.basic.rememberPreciseClickState()
                 val typeRowShape = RoundedCornerShape(16.dp)
-                val typeRowBg = if (showTypePicker) {
-                    colors.primary.copy(alpha = if (colors.isDark) 0.12f else 0.06f)
-                } else {
-                    Color.Transparent
-                }
+                val typeRowBg by animateColorAsState(
+                    targetValue = if (showTypePicker) {
+                        colors.primary.copy(alpha = if (colors.isDark) 0.12f else 0.06f)
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 160),
+                    label = "upTypeRowBg",
+                )
+                val typeBorderColor by animateColorAsState(
+                    targetValue = couiFieldBorderColor(focused = showTypePicker),
+                    animationSpec = tween(durationMillis = 160),
+                    label = "upTypeRowBorder",
+                )
                 Box(Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
@@ -565,7 +576,7 @@ internal fun CouiUploadPage(
                             .background(typeRowBg)
                             .border(
                                 width = couiFieldBorderWidth(focused = showTypePicker),
-                                color = couiFieldBorderColor(focused = showTypePicker),
+                                color = typeBorderColor,
                                 shape = typeRowShape,
                             )
                             .preciseClickAnchor(typeClickState)
@@ -585,11 +596,10 @@ internal fun CouiUploadPage(
                             color = COUITheme.colorScheme.primary,
                         )
                         Spacer(Modifier.width(4.dp))
-                        Icon(
-                            painter = painterResource(R.drawable.ic_expand_more),
-                            contentDescription = null,
-                            tint = COUITheme.colorScheme.labelTertiary,
-                            modifier = Modifier.size(20.dp),
+                        com.auramusic.wiki.classic.coui.CouiMorphExpandIcon(
+                            expanded = showTypePicker,
+                            tint = if (showTypePicker) colors.primary else colors.labelTertiary,
+                            size = 20.dp,
                         )
                     }
                     io.github.suqi8.coui.kmp.overlay.OverlayListPopup(
@@ -820,7 +830,7 @@ internal fun CouiUploadPage(
                         )
                         PageActionButton(
                             text = stringResource(R.string.coui_retry),
-                            iconRes = R.drawable.ic_wiki_refresh,
+                            iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Refresh,
                             kind = PageActionKind.Tonal,
                             accent = colors.primary,
                             small = true,
@@ -945,7 +955,7 @@ internal fun CouiUploadPage(
             UploadSectionCard(
                 title = stringResource(R.string.au_songs),
                 desc = stringResource(R.string.au_songs_desc),
-                iconRes = R.drawable.ic_music_note,
+                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Song,
                 accent = colors.orange,
             ) {
                 if (ui.songs.isEmpty()) {
@@ -974,7 +984,7 @@ internal fun CouiUploadPage(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PageActionButton(
                         text = stringResource(R.string.au_action_add_audio),
-                        iconRes = R.drawable.ic_audio_file,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.AudioTape,
                         kind = PageActionKind.Tonal,
                         accent = colors.orange,
                         modifier = Modifier.weight(1f),
@@ -982,19 +992,25 @@ internal fun CouiUploadPage(
                     )
                     PageActionButton(
                         text = stringResource(R.string.au_action_pick_folder),
-                        iconRes = R.drawable.ic_folder_open,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.AddFolder,
                         kind = PageActionKind.Neutral,
                         modifier = Modifier.weight(1f),
                         onClick = onPickFolder,
                     )
                 }
-                if (ui.importing) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.au_importing, maxOf(1, ui.importedCount)),
-                        style = COUITheme.textStyles.bodyS,
-                        color = colors.labelSecondary,
-                    )
+                AnimatedVisibility(
+                    visible = ui.importing,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.au_importing, maxOf(1, ui.importedCount)),
+                            style = COUITheme.textStyles.bodyS,
+                            color = colors.labelSecondary,
+                        )
+                    }
                 }
             }
         }
@@ -1004,7 +1020,9 @@ internal fun CouiUploadPage(
                 PageActionButton(
                     text = if (ui.submitting) stringResource(R.string.au_submitting)
                     else stringResource(R.string.au_action_submit),
-                    iconRes = R.drawable.ic_send,
+                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Send,
+                    busy = ui.submitting,
+                    busyState = com.auramusic.wiki.classic.coui.CouiDotsState.Uploading,
                     kind = PageActionKind.Primary,
                     enabled = !ui.submitting,
                     modifier = Modifier.fillMaxWidth(),
@@ -1013,9 +1031,15 @@ internal fun CouiUploadPage(
                         state.submit()
                     },
                 )
-                if (ui.submitting) {
-                    Spacer(Modifier.height(8.dp))
-                    CouiSmoothLinearProgress(progress = null)
+                AnimatedVisibility(
+                    visible = ui.submitting,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(8.dp))
+                        CouiSmoothLinearProgress(progress = null)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -1206,9 +1230,10 @@ internal fun CouiUploadPage(
 @Composable
 private fun UploadSectionCard(
     title: String,
-    iconRes: Int,
     accent: Color,
     modifier: Modifier = Modifier,
+    iconRes: Int = 0,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null,
     desc: String? = null,
     content: @Composable () -> Unit,
 ) {
@@ -1218,7 +1243,13 @@ private fun UploadSectionCard(
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column(Modifier.padding(16.dp)) {
-            PageSectionHeader(title = title, iconRes = iconRes, accent = accent, desc = desc)
+            PageSectionHeader(
+                title = title,
+                iconRes = iconRes,
+                iconVector = iconVector,
+                accent = accent,
+                desc = desc,
+            )
             Spacer(Modifier.height(14.dp))
             content()
         }
@@ -1821,12 +1852,12 @@ private fun SongRow(
         }
         if (uploaded) {
             Icon(
-                painter = painterResource(R.drawable.ic_check_circle),
+                imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Ok,
                 contentDescription = null,
                 tint = colors.green,
                 modifier = Modifier
                     .padding(start = 8.dp)
-                    .size(22.dp),
+                    .size(20.dp),
             )
         }
         Icon(
@@ -2219,7 +2250,7 @@ private fun SongEditorSheet(
             item {
                 PageActionButton(
                     text = stringResource(R.string.au_action_replace_audio),
-                    iconRes = R.drawable.ic_audio_file,
+                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Replace,
                     kind = PageActionKind.Tonal,
                     accent = colors.azure,
                     enabled = !song.uploading(),
@@ -2474,7 +2505,7 @@ private fun CoverPreview(path: String, version: Int) {
             )
         } else {
             Icon(
-                painter = painterResource(R.drawable.ic_image_muted),
+                imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Image,
                 contentDescription = null,
                 tint = colors.labelTertiary,
                 modifier = Modifier.size(32.dp),

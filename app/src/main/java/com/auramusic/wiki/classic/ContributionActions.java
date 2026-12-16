@@ -53,6 +53,9 @@ final class ContributionActions {
         if (action.requiresPlayable() && !isPlayable(item)) {
             return false;
         }
+        if (action.requiresCommentable() && !canReachSongComment(item, routeType)) {
+            return false;
+        }
         if (action.requiresSong() && !canReachSongComment(item, routeType)) {
             return false;
         }
@@ -66,7 +69,8 @@ final class ContributionActions {
             case FORM_PREVIEW:
                 return true;
             default:
-                return WikiIdParser.parse(item.targetId) > 0L;
+                return WikiIdParser.parse(item.targetId) > 0L
+                        || AlbumTargetResolver.cachedAlbumId(item) > 0L;
         }
     }
 
@@ -158,6 +162,10 @@ final class ContributionActions {
             Feedback.show(anchor, unplayableReason(activity, item));
             return;
         }
+        if (action.requiresCommentable() && !canReachSongComment(item, routeType)) {
+            Feedback.show(anchor, R.string.comment_action_needs_commentable);
+            return;
+        }
         if (action.requiresSong() && !canReachSongComment(item, routeType)) {
             Feedback.show(anchor, R.string.action_needs_song);
             return;
@@ -199,33 +207,115 @@ final class ContributionActions {
                     previewAudio(activity, id, item);
                 }
                 break;
-            case ALBUM_COMMENTS: {
-                CommentTargets.Target target = CommentTargets.albumOf(item);
-                if (target == null) {
-                    Feedback.show(anchor, R.string.action_needs_album);
-                    return;
-                }
-                CommentSheet.show(activity, true, target.id, target.name);
+            case SMART_COMMENTS:
+                openSmartComments(activity, anchor, item);
                 break;
-            }
+            case SMART_FIXED_COMMENT:
+                sendSmartFixedComment(activity, anchor, item);
+                break;
+            case ALBUM_COMMENTS:
+                openAlbumComments(activity, anchor, item);
+                break;
             case SONG_COMMENTS:
                 openSongComments(activity, anchor, item);
                 break;
-            case ALBUM_FIXED_COMMENT: {
-                CommentTargets.Target target = CommentTargets.albumOf(item);
-                if (target == null) {
-                    Feedback.show(anchor, R.string.action_needs_album);
-                    return;
-                }
-                FixedCommentSender.send(activity, true, target.id, target.name);
+            case ALBUM_FIXED_COMMENT:
+                sendAlbumFixedComment(activity, anchor, item);
                 break;
-            }
             case SONG_FIXED_COMMENT:
                 sendSongFixedComment(activity, anchor, item);
                 break;
             default:
                 break;
         }
+    }
+
+    /** 智能评论：单曲/单曲专辑进单曲评论，多曲专辑进专辑评论（并把专辑曲目带入抽屉支持一键切换）。 */
+    private static void openSmartComments(Activity activity, View anchor, Contribution item) {
+        CommentTargets.smartOf(activity, item, new CommentTargets.ResolvedCallback() {
+            @Override
+            public void onResolved(CommentTargets.ResolvedTarget resolved) {
+                if (resolved == null || resolved.primary == null) {
+                    Feedback.show(anchor, R.string.comment_action_needs_commentable);
+                    return;
+                }
+                CommentTargets.Target p = resolved.primary;
+                CommentTargets.Target alt = resolved.alt;
+                CommentSheet.show(activity, p.album, p.id, p.name,
+                        alt != null && alt.id > 0L,
+                        alt == null ? 0L : alt.id,
+                        alt == null ? "" : alt.name,
+                        resolved.albumTracks);
+            }
+
+            @Override
+            public void onUnavailable(String message) {
+                Feedback.showLong(anchor, message);
+            }
+        });
+    }
+
+    /** 智能固定评论：单曲/单曲专辑发单曲固定文案，多曲专辑发专辑固定文案（按设置决定是否发前确认）。 */
+    private static void sendSmartFixedComment(Activity activity, View anchor, Contribution item) {
+        CommentTargets.smartOf(activity, item, new CommentTargets.ResolvedCallback() {
+            @Override
+            public void onResolved(CommentTargets.ResolvedTarget resolved) {
+                if (resolved == null || resolved.primary == null) {
+                    Feedback.show(anchor, R.string.comment_action_needs_commentable);
+                    return;
+                }
+                FixedCommentSender.sendWithOptionalConfirm(activity, resolved);
+            }
+
+            @Override
+            public void onUnavailable(String message) {
+                Feedback.showLong(anchor, message);
+            }
+        });
+    }
+
+    /** 打开专辑评论：走异步解析，补齐刚通过的补充专辑 101 真实专辑 ID。 */
+    private static void openAlbumComments(Activity activity, View anchor, Contribution item) {
+        CommentTargets.albumOfAsync(activity, item, new CommentTargets.ResolvedCallback() {
+            @Override
+            public void onResolved(CommentTargets.ResolvedTarget resolved) {
+                if (resolved == null || resolved.primary == null) {
+                    Feedback.show(anchor, R.string.action_needs_album);
+                    return;
+                }
+                CommentTargets.Target p = resolved.primary;
+                CommentTargets.Target alt = resolved.alt;
+                CommentSheet.show(activity, true, p.id, p.name,
+                        alt != null && alt.id > 0L,
+                        alt == null ? 0L : alt.id,
+                        alt == null ? "" : alt.name,
+                        resolved.albumTracks);
+            }
+
+            @Override
+            public void onUnavailable(String message) {
+                Feedback.showLong(anchor, message);
+            }
+        });
+    }
+
+    /** 发送专辑固定评论：异步补齐真实专辑 ID，按用户偏好决定发前确认或直发。 */
+    private static void sendAlbumFixedComment(Activity activity, View anchor, Contribution item) {
+        CommentTargets.albumOfAsync(activity, item, new CommentTargets.ResolvedCallback() {
+            @Override
+            public void onResolved(CommentTargets.ResolvedTarget resolved) {
+                if (resolved == null || resolved.primary == null) {
+                    Feedback.show(anchor, R.string.action_needs_album);
+                    return;
+                }
+                FixedCommentSender.sendWithOptionalConfirm(activity, resolved);
+            }
+
+            @Override
+            public void onUnavailable(String message) {
+                Feedback.showLong(anchor, message);
+            }
+        });
     }
 
     /**
@@ -258,7 +348,8 @@ final class ContributionActions {
                     Feedback.show(anchor, R.string.action_needs_song);
                     return;
                 }
-                FixedCommentSender.send(activity, false, target.id, target.name);
+                FixedCommentSender.sendWithOptionalConfirm(activity,
+                        new CommentTargets.ResolvedTarget(target, null, null));
             }
 
             @Override

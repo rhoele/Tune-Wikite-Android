@@ -131,7 +131,7 @@ internal object CouiCoverCropHelper {
                                 )
                                 PageActionButton(
                                     text = stringResource(R.string.crop_done),
-                                    iconRes = R.drawable.ic_check,
+                                    iconVector = CouiSemanticIcons.Ok,
                                     kind = PageActionKind.Primary,
                                     modifier = Modifier.weight(1f),
                                     onClick = onConfirm,

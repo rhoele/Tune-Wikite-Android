@@ -49,6 +49,9 @@ final class CommentSheet {
     private static final class PageState {
         final List<MusicApiClient.Comment> items = new java.util.ArrayList<>();
         int total;
+        int pageNo = 1;
+        String cursor = "";
+        MusicApiClient.CommentSort sort = MusicApiClient.CommentSort.RECOMMEND;
         boolean hasMore;
         boolean loading;
         /** 内容刷新正在排队：发布评论时若上一页还没回来，等它结束后补一次从头加载。 */
@@ -62,6 +65,19 @@ final class CommentSheet {
         MusicApiClient.Comment replyTarget;
         @Nullable
         Runnable onReplyChanged;
+        /** 各顶层评论的楼层回复展开态缓存。 */
+        final java.util.Map<Long, FloorCache> floors = new java.util.HashMap<>();
+    }
+
+    private static final class FloorCache {
+        boolean expanded;
+        boolean loading;
+        boolean loadedOnce;
+        boolean hasMore;
+        long nextTime;
+        @Nullable
+        String error;
+        final List<MusicApiClient.Comment> items = new java.util.ArrayList<>();
     }
 
     private CommentSheet() {
@@ -80,6 +96,15 @@ final class CommentSheet {
      */
     static void show(Activity activity, boolean album, long targetId, String targetName,
                      boolean hasAltTarget, long altTargetId, String altTargetName) {
+        show(activity, album, targetId, targetName, hasAltTarget, altTargetId, altTargetName, null);
+    }
+
+    /**
+     * 完整版原版评论抽屉（支持单曲 ↔ 专辑切换、多曲专辑切单曲、推荐/最热/最新排序、删除本人评论与楼层回复）。
+     */
+    static void show(Activity activity, boolean album, long targetId, String targetName,
+                     boolean hasAltTarget, long altTargetId, String altTargetName,
+                     @Nullable List<MusicApiClient.TrackInfo> albumTracks) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
@@ -107,6 +132,9 @@ final class CommentSheet {
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(titleRow);
 
+        final List<MusicApiClient.TrackInfo> tracks = albumTracks == null
+                ? java.util.Collections.<MusicApiClient.TrackInfo>emptyList() : albumTracks;
+        final boolean hasMultiTracks = tracks.size() > 1;
         final boolean[] canSwitch = {hasAltTarget && altTargetId > 0L};
         final long[] altIdBox = {altTargetId};
         final String[] altNameBox = {altTargetName == null ? "" : altTargetName};
@@ -150,6 +178,17 @@ final class CommentSheet {
         });
         titleRow.addView(openWeb);
 
+        final PageState state = new PageState();
+
+        // 排序切换栏 + 刷新按钮（推荐 / 最热 / 最新）
+        LinearLayout sortRow = new LinearLayout(activity);
+        sortRow.setOrientation(LinearLayout.HORIZONTAL);
+        sortRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams sortRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sortRowLp.topMargin = dp(activity, 6);
+        root.addView(sortRow, sortRowLp);
+
         NestedScrollView scroll = new NestedScrollView(activity);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -160,13 +199,99 @@ final class CommentSheet {
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
 
-        final PageState state = new PageState();
+        final TextView[] sortChips = new TextView[3];
+        final MusicApiClient.CommentSort[] sortValues = {
+                MusicApiClient.CommentSort.RECOMMEND,
+                MusicApiClient.CommentSort.HOT,
+                MusicApiClient.CommentSort.LATEST,
+        };
+        final int[] sortLabels = {
+                R.string.comment_sort_recommend,
+                R.string.comment_sort_hot,
+                R.string.comment_sort_latest,
+        };
+        Runnable syncSortStyle = () -> {
+            for (int i = 0; i < sortChips.length; i++) {
+                TextView chip = sortChips[i];
+                if (chip == null) {
+                    continue;
+                }
+                boolean selected = state.sort == sortValues[i];
+                int bg = MaterialColors.getColor(chip, selected
+                        ? com.google.android.material.R.attr.colorSecondaryContainer
+                        : com.google.android.material.R.attr.colorSurfaceContainerHighest);
+                int fg = MaterialColors.getColor(chip, selected
+                        ? com.google.android.material.R.attr.colorOnSecondaryContainer
+                        : com.google.android.material.R.attr.colorOnSurfaceVariant);
+                android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                gd.setCornerRadius(dp(activity, 10));
+                gd.setColor(bg);
+                chip.setBackground(gd);
+                chip.setTextColor(fg);
+            }
+        };
+        for (int i = 0; i < sortValues.length; i++) {
+            final MusicApiClient.CommentSort mode = sortValues[i];
+            TextView chip = new TextView(activity);
+            chip.setText(sortLabels[i]);
+            chip.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium);
+            chip.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) {
+                cLp.leftMargin = dp(activity, 6);
+            }
+            chip.setOnClickListener(v -> {
+                if (state.sort == mode) {
+                    return;
+                }
+                HapticsManager.tap(v);
+                state.sort = mode;
+                state.floors.clear();
+                if (state.token != null) {
+                    state.token.cancel();
+                }
+                state.token = new Http.CancelToken();
+                state.loading = false;
+                syncSortStyle.run();
+                loadPage(activity, list, scroll, activeThread[0], dialog, state, true);
+            });
+            sortChips[i] = chip;
+            sortRow.addView(chip, cLp);
+        }
+        syncSortStyle.run();
+
+        View sortSpacer = new View(activity);
+        sortRow.addView(sortSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView refreshBtn = new TextView(activity);
+        refreshBtn.setText(R.string.comment_refresh);
+        refreshBtn.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium);
+        refreshBtn.setTextColor(MaterialColors.getColor(refreshBtn, androidx.appcompat.R.attr.colorPrimary));
+        refreshBtn.setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 4), dp(activity, 4));
+        refreshBtn.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            state.floors.clear();
+            if (state.token != null) {
+                state.token.cancel();
+            }
+            state.token = new Http.CancelToken();
+            state.loading = false;
+            loadPage(activity, list, scroll, activeThread[0], dialog, state, true);
+        });
+        sortRow.addView(refreshBtn);
 
         final TextView switchBtn = new TextView(activity);
         Runnable syncSwitch = () -> {
-            switchBtn.setText(activeAlbum[0]
-                    ? R.string.comment_title_song : R.string.comment_title_album);
-            switchBtn.setVisibility(canSwitch[0] ? View.VISIBLE : View.GONE);
+            if (hasMultiTracks) {
+                switchBtn.setText(activeAlbum[0]
+                        ? R.string.comment_switch_track : R.string.comment_title_album);
+                switchBtn.setVisibility(View.VISIBLE);
+            } else {
+                switchBtn.setText(activeAlbum[0]
+                        ? R.string.comment_title_song : R.string.comment_title_album);
+                switchBtn.setVisibility(canSwitch[0] ? View.VISIBLE : View.GONE);
+            }
         };
         syncSwitch.run();
         switchBtn.setTextAppearance(com.google.android.material.R.style
@@ -180,20 +305,12 @@ final class CommentSheet {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         swLp.rightMargin = dp(activity, 6);
         final Runnable[] onTargetSwitched = new Runnable[1];
-        switchBtn.setOnClickListener(v -> {
-            if (!canSwitch[0] || altIdBox[0] <= 0L) {
-                return;
-            }
-            HapticsManager.tap(v);
-            boolean nextIsAlt = activeId[0] == targetId && activeAlbum[0] == album;
-            activeAlbum[0] = nextIsAlt ? !album : album;
-            activeId[0] = nextIsAlt ? altIdBox[0] : targetId;
-            activeName[0] = nextIsAlt ? altNameBox[0]
-                    : (targetName == null ? "" : targetName);
+        Runnable applyTargetSwitch = () -> {
             activeThread[0] = activeAlbum[0]
                     ? MusicApiClient.albumThreadId(activeId[0])
                     : MusicApiClient.songThreadId(activeId[0]);
             state.replyTarget = null;
+            state.floors.clear();
             if (state.onReplyChanged != null) {
                 state.onReplyChanged.run();
             }
@@ -209,6 +326,37 @@ final class CommentSheet {
             }
             showLoading(activity, list);
             loadPage(activity, list, scroll, activeThread[0], dialog, state, true);
+        };
+        switchBtn.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            if (hasMultiTracks) {
+                if (activeAlbum[0]) {
+                    CommentTargets.chooseTrackFromList(activity, tracks,
+                            targetName == null ? "" : targetName, picked -> {
+                                if (picked != null && dialog.isShowing()) {
+                                    activeAlbum[0] = false;
+                                    activeId[0] = picked.id;
+                                    activeName[0] = picked.name;
+                                    applyTargetSwitch.run();
+                                }
+                            });
+                } else {
+                    activeAlbum[0] = album;
+                    activeId[0] = targetId;
+                    activeName[0] = targetName == null ? "" : targetName;
+                    applyTargetSwitch.run();
+                }
+                return;
+            }
+            if (!canSwitch[0] || altIdBox[0] <= 0L) {
+                return;
+            }
+            boolean nextIsAlt = activeId[0] == targetId && activeAlbum[0] == album;
+            activeAlbum[0] = nextIsAlt ? !album : album;
+            activeId[0] = nextIsAlt ? altIdBox[0] : targetId;
+            activeName[0] = nextIsAlt ? altNameBox[0]
+                    : (targetName == null ? "" : targetName);
+            applyTargetSwitch.run();
         });
         titleRow.addView(switchBtn, 1, swLp);
         // 单曲入口自动解析所属真实专辑，支持从贡献卡片直接切换单曲 ↔ 所属专辑评论
@@ -308,8 +456,28 @@ final class CommentSheet {
         sendLp.leftMargin = dp(activity, 8);
         compose.addView(send, sendLp);
 
-        // 设置页里已保存的固定评论直接预填，用户可改完再发；切换单曲↔专辑时同步刷新固定文案（对齐 COUI）
+        // 设置页里已保存的固定评论直接预填，用户可改完再发；并附「填入固定评论」一键复位入口
         final String[] currentFixed = {WikiPrefs.fixedComment(activity, activeAlbum[0])};
+        final TextView fillFixedBtn = new TextView(activity);
+        fillFixedBtn.setText(R.string.comment_fill_fixed);
+        fillFixedBtn.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium);
+        fillFixedBtn.setTextColor(MaterialColors.getColor(fillFixedBtn, androidx.appcompat.R.attr.colorPrimary));
+        fillFixedBtn.setBackground(SheetChrome.rounded(fillFixedBtn,
+                com.google.android.material.R.attr.colorSecondaryContainer, 8));
+        fillFixedBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
+        LinearLayout.LayoutParams fillLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fillLp.topMargin = dp(activity, 4);
+        fillFixedBtn.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            String tpl = currentFixed[0].trim();
+            if (!tpl.isEmpty()) {
+                input.setText(tpl);
+                input.setSelection(tpl.length());
+            }
+        });
+        root.addView(fillFixedBtn, fillLp);
+
         Runnable syncInputState = () -> {
             CharSequence cur = input.getText();
             String trimmed = cur == null ? "" : cur.toString().trim();
@@ -317,6 +485,9 @@ final class CommentSheet {
             boolean overLimit = len > MusicApiClient.MAX_COMMENT_LENGTH;
             CommentRateLimiter.Status st = CommentRateLimiter.status(activity);
             send.setEnabled(len > 0 && !overLimit && !st.blocked());
+            String fixedTrimmed = currentFixed[0].trim();
+            fillFixedBtn.setVisibility(!fixedTrimmed.isEmpty() && !trimmed.equals(fixedTrimmed)
+                    ? View.VISIBLE : View.GONE);
             if (overLimit) {
                 til.setError("超出评论字数上限（" + len + "/" + MusicApiClient.MAX_COMMENT_LENGTH + "）");
             } else {
@@ -326,7 +497,7 @@ final class CommentSheet {
                 } else if (len >= 100) {
                     til.setHelperText(len + "/" + MusicApiClient.MAX_COMMENT_LENGTH);
                 } else {
-                    til.setHelperText(currentFixed[0].trim().isEmpty()
+                    til.setHelperText(fixedTrimmed.isEmpty()
                             ? activity.getString(R.string.comment_fixed_not_set)
                             : activity.getString(R.string.comment_fixed_ready));
                 }
@@ -540,20 +711,24 @@ final class CommentSheet {
             return;
         }
         state.loading = true;
+        final int targetPageNo = reset ? 1 : state.pageNo + 1;
+        final String reqCursor = reset ? "" : state.cursor;
         if (reset) {
             state.items.clear();
             state.total = 0;
+            state.pageNo = 1;
+            state.cursor = "";
             state.hasMore = false;
             showLoading(activity, list);
             SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
         }
-        final int offset = reset ? 0 : state.items.size();
+        final MusicApiClient.CommentSort targetSort = state.sort;
         IO.execute(() -> {
             MusicApiClient.CommentPage page = null;
             String error = null;
             try {
-                page = MusicApiClient.fetchComments(activity, threadId, offset, PAGE_SIZE,
-                        state.token);
+                page = MusicApiClient.fetchCommentsSorted(activity, threadId, targetSort,
+                        targetPageNo, PAGE_SIZE, reqCursor, state.token);
             } catch (WikiException e) {
                 error = describe(activity, e);
             } catch (Exception e) {
@@ -578,7 +753,19 @@ final class CommentSheet {
                     return;
                 }
                 if (result != null) {
-                    state.items.addAll(result.items);
+                    java.util.Set<Long> seen = new java.util.HashSet<>();
+                    for (MusicApiClient.Comment existing : state.items) {
+                        if (existing.commentId > 0L) {
+                            seen.add(existing.commentId);
+                        }
+                    }
+                    for (MusicApiClient.Comment incoming : result.items) {
+                        if (incoming.commentId <= 0L || seen.add(incoming.commentId)) {
+                            state.items.add(incoming);
+                        }
+                    }
+                    state.pageNo = targetPageNo;
+                    state.cursor = result.cursor;
                     state.total = Math.max(result.total, state.items.size());
                     // 后端偶尔会在最后一页仍返回 more=true，用条数兜底避免死循环
                     state.hasMore = result.hasMore
@@ -678,6 +865,21 @@ final class CommentSheet {
             LinearLayout header = new LinearLayout(activity);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
+            int avatarSize = dp(activity, 26);
+            com.google.android.material.imageview.ShapeableImageView avatar =
+                    new com.google.android.material.imageview.ShapeableImageView(activity);
+            LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(avatarSize, avatarSize);
+            avatarLp.rightMargin = dp(activity, 8);
+            avatar.setLayoutParams(avatarLp);
+            avatar.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            avatar.setImageResource(R.drawable.ic_account_muted);
+            avatar.setShapeAppearanceModel(new com.google.android.material.shape.ShapeAppearanceModel
+                    .Builder().setAllCornerSizes(avatarSize / 2f).build());
+            if (CoverLoader.canLoad(comment.avatarUrl)) {
+                CoverLoader.get().load(avatar, comment.avatarUrl, avatarSize);
+            }
+            header.addView(avatar);
+
             if (comment.hot) {
                 TextView hot = new TextView(activity);
                 hot.setText(R.string.comment_hot_badge);
@@ -693,6 +895,22 @@ final class CommentSheet {
                         LinearLayout.LayoutParams.WRAP_CONTENT);
                 hotLp.rightMargin = dp(activity, 6);
                 header.addView(hot, hotLp);
+            }
+            if (comment.isMine(SessionManager.userId(activity))) {
+                TextView mine = new TextView(activity);
+                mine.setText(R.string.comment_mine_badge);
+                mine.setTextAppearance(com.google.android.material.R.style
+                        .TextAppearance_Material3_LabelSmall);
+                mine.setTextColor(MaterialColors.getColor(mine,
+                        com.google.android.material.R.attr.colorOnSecondaryContainer));
+                mine.setPadding(dp(activity, 5), dp(activity, 1), dp(activity, 5), dp(activity, 1));
+                mine.setBackground(SheetChrome.rounded(mine,
+                        com.google.android.material.R.attr.colorSecondaryContainer, 6));
+                LinearLayout.LayoutParams mineLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                mineLp.rightMargin = dp(activity, 6);
+                header.addView(mine, mineLp);
             }
             TextView name = new TextView(activity);
             name.setText(comment.nickname.isEmpty()
@@ -755,7 +973,10 @@ final class CommentSheet {
             contentLp.topMargin = dp(activity, 2);
             block.addView(content, contentLp);
 
-            block.addView(likeRow(activity, comment, threadId, state));
+            if (comment.commentId > 0L && comment.replyCount > 0) {
+                block.addView(floorSection(activity, list, scroll, dialog, comment, threadId, state));
+            }
+            block.addView(likeRow(activity, list, scroll, dialog, comment, threadId, state));
             list.addView(block);
         }
 
@@ -793,13 +1014,172 @@ final class CommentSheet {
         return more;
     }
 
+    /** 楼层回复折叠区（按需请求 /api/resource/comment/floor/get）。 */
+    private static View floorSection(Activity activity, LinearLayout list, NestedScrollView scroll,
+                                     BottomSheetDialog dialog, MusicApiClient.Comment comment,
+                                     String threadId, PageState state) {
+        LinearLayout wrap = new LinearLayout(activity);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wrapLp.topMargin = dp(activity, 6);
+        wrap.setLayoutParams(wrapLp);
+
+        FloorCache cache = state.floors.get(comment.commentId);
+        boolean expanded = cache != null && cache.expanded;
+
+        TextView toggle = new TextView(activity);
+        toggle.setText(expanded
+                ? activity.getString(R.string.comment_floor_collapse)
+                : activity.getString(R.string.comment_floor_expand, comment.replyCount));
+        toggle.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelSmall);
+        toggle.setTextColor(MaterialColors.getColor(toggle, androidx.appcompat.R.attr.colorPrimary));
+        toggle.setBackground(SheetChrome.rounded(toggle,
+                com.google.android.material.R.attr.colorSurfaceContainerLow, 8));
+        toggle.setPadding(dp(activity, 8), dp(activity, 3), dp(activity, 8), dp(activity, 3));
+        toggle.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            FloorCache fc = state.floors.get(comment.commentId);
+            if (fc == null) {
+                fc = new FloorCache();
+                state.floors.put(comment.commentId, fc);
+            }
+            fc.expanded = !fc.expanded;
+            render(activity, list, scroll, threadId, dialog, state);
+            if (fc.expanded && !fc.loadedOnce) {
+                loadFloorPage(activity, list, scroll, dialog, comment.commentId, threadId, state, false);
+            }
+        });
+        wrap.addView(toggle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        if (expanded && cache != null) {
+            LinearLayout box = new LinearLayout(activity);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackground(SheetChrome.rounded(box,
+                    com.google.android.material.R.attr.colorSurfaceContainerLow, 10));
+            box.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
+            LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            boxLp.topMargin = dp(activity, 6);
+            if (cache.loading && cache.items.isEmpty()) {
+                TextView loadingTv = new TextView(activity);
+                loadingTv.setText(R.string.comment_floor_loading);
+                loadingTv.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
+                box.addView(loadingTv);
+            } else if (cache.error != null && cache.items.isEmpty()) {
+                TextView errTv = new TextView(activity);
+                errTv.setText(cache.error);
+                errTv.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
+                errTv.setTextColor(MaterialColors.getColor(errTv, androidx.appcompat.R.attr.colorError));
+                box.addView(errTv);
+            } else if (cache.items.isEmpty()) {
+                TextView emptyTv = new TextView(activity);
+                emptyTv.setText(R.string.comment_floor_empty);
+                emptyTv.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
+                box.addView(emptyTv);
+            } else {
+                for (int i = 0; i < cache.items.size(); i++) {
+                    MusicApiClient.Comment floor = cache.items.get(i);
+                    TextView rowTv = new TextView(activity);
+                    String nick = floor.nickname.isEmpty()
+                            ? activity.getString(R.string.unknown_creator) : floor.nickname;
+                    String prefix = floor.replyToNickname.isEmpty()
+                            ? nick + "：" : nick + " 回复 @" + floor.replyToNickname + "：";
+                    rowTv.setText(prefix + floor.content);
+                    rowTv.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
+                    rowTv.setTextColor(MaterialColors.getColor(rowTv,
+                            com.google.android.material.R.attr.colorOnSurface));
+                    rowTv.setPadding(0, dp(activity, i > 0 ? 4 : 0), 0, dp(activity, 2));
+                    rowTv.setOnClickListener(v -> {
+                        HapticsManager.tap(v);
+                        state.replyTarget = floor;
+                        if (state.onReplyChanged != null) {
+                            state.onReplyChanged.run();
+                        }
+                    });
+                    box.addView(rowTv);
+                }
+                if (cache.hasMore) {
+                    TextView moreTv = new TextView(activity);
+                    moreTv.setText(cache.loading ? R.string.comment_loading_more : R.string.comment_floor_more);
+                    moreTv.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelSmall);
+                    moreTv.setTextColor(MaterialColors.getColor(moreTv, androidx.appcompat.R.attr.colorPrimary));
+                    moreTv.setPadding(0, dp(activity, 4), 0, dp(activity, 2));
+                    moreTv.setOnClickListener(v -> loadFloorPage(activity, list, scroll, dialog,
+                            comment.commentId, threadId, state, true));
+                    box.addView(moreTv);
+                }
+            }
+            wrap.addView(box, boxLp);
+        }
+        return wrap;
+    }
+
+    private static void loadFloorPage(Activity activity, LinearLayout list, NestedScrollView scroll,
+                                      BottomSheetDialog dialog, long parentId, String threadId,
+                                      PageState state, boolean loadMore) {
+        FloorCache fc = state.floors.get(parentId);
+        if (fc == null) {
+            fc = new FloorCache();
+            state.floors.put(parentId, fc);
+        }
+        if (fc.loading) {
+            return;
+        }
+        fc.loading = true;
+        fc.error = null;
+        final long reqTime = loadMore ? fc.nextTime : 0L;
+        final FloorCache targetCache = fc;
+        IO.execute(() -> {
+            MusicApiClient.FloorCommentPage page = null;
+            String err = null;
+            try {
+                page = MusicApiClient.fetchFloorComments(activity, threadId, parentId, 10,
+                        reqTime, state.token);
+            } catch (WikiException e) {
+                err = describe(activity, e);
+            } catch (Exception e) {
+                err = e.getMessage();
+            }
+            final MusicApiClient.FloorCommentPage res = page;
+            final String failure = err;
+            activity.runOnUiThread(() -> {
+                targetCache.loading = false;
+                targetCache.loadedOnce = true;
+                if (!dialog.isShowing()) {
+                    return;
+                }
+                if (failure != null) {
+                    targetCache.error = activity.getString(R.string.comment_floor_failed, failure);
+                } else if (res != null) {
+                    if (!loadMore) {
+                        targetCache.items.clear();
+                    }
+                    java.util.Set<Long> seen = new java.util.HashSet<>();
+                    for (MusicApiClient.Comment c : targetCache.items) {
+                        if (c.commentId > 0L) {
+                            seen.add(c.commentId);
+                        }
+                    }
+                    for (MusicApiClient.Comment c : res.items) {
+                        if (c.commentId <= 0L || seen.add(c.commentId)) {
+                            targetCache.items.add(c);
+                        }
+                    }
+                    targetCache.hasMore = res.hasMore && !res.items.isEmpty();
+                    targetCache.nextTime = res.nextTime;
+                }
+                render(activity, list, scroll, threadId, dialog, state);
+            });
+        });
+    }
+
     /**
-     * 单条评论的点赞控件。
-     *
-     * <p>点赞状态与数量来自评论接口（{@code liked} / {@code likedCount}）；
-     * 点击后调用真实点赞 / 取消点赞接口，成功才更新本地计数，失败原样保留。
+     * 单条评论操作行：复制 / 回复 / 删除（本人） / 带弹性放大动效的点赞控件。
      */
-    private static View likeRow(Activity activity, MusicApiClient.Comment comment,
+    private static View likeRow(Activity activity, LinearLayout list, NestedScrollView scroll,
+                                BottomSheetDialog dialog, MusicApiClient.Comment comment,
                                 String threadId, PageState state) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -812,6 +1192,23 @@ final class CommentSheet {
         int pad = dp(activity, 6);
         row.setPadding(pad, dp(activity, 2), pad, dp(activity, 2));
 
+        TextView copyBtn = new TextView(activity);
+        copyBtn.setText(R.string.comment_copy);
+        copyBtn.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelSmall);
+        copyBtn.setTextColor(MaterialColors.getColor(copyBtn,
+                com.google.android.material.R.attr.colorOnSurfaceVariant));
+        copyBtn.setPadding(dp(activity, 6), dp(activity, 2), dp(activity, 8), dp(activity, 2));
+        copyBtn.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) activity
+                    .getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("comment", comment.content));
+                Feedback.show(list, R.string.comment_copied);
+            }
+        });
+        row.addView(copyBtn);
+
         if (comment.commentId > 0L) {
             TextView replyBtn = new TextView(activity);
             replyBtn.setText(R.string.comment_reply);
@@ -819,7 +1216,7 @@ final class CommentSheet {
                     .TextAppearance_Material3_LabelSmall);
             replyBtn.setTextColor(MaterialColors.getColor(replyBtn,
                     com.google.android.material.R.attr.colorOnSurfaceVariant));
-            replyBtn.setPadding(dp(activity, 6), dp(activity, 2), dp(activity, 10), dp(activity, 2));
+            replyBtn.setPadding(dp(activity, 6), dp(activity, 2), dp(activity, 8), dp(activity, 2));
             replyBtn.setOnClickListener(v -> {
                 HapticsManager.tap(v);
                 state.replyTarget = comment;
@@ -828,12 +1225,73 @@ final class CommentSheet {
                 }
             });
             row.addView(replyBtn);
+
+            if (comment.isMine(SessionManager.userId(activity))) {
+                TextView deleteBtn = new TextView(activity);
+                deleteBtn.setText(R.string.comment_delete);
+                deleteBtn.setTextAppearance(com.google.android.material.R.style
+                        .TextAppearance_Material3_LabelSmall);
+                deleteBtn.setTextColor(MaterialColors.getColor(deleteBtn,
+                        androidx.appcompat.R.attr.colorError));
+                deleteBtn.setPadding(dp(activity, 6), dp(activity, 2), dp(activity, 8), dp(activity, 2));
+                deleteBtn.setOnClickListener(v -> {
+                    HapticsManager.tap(v);
+                    new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                            .setTitle(R.string.comment_delete_title)
+                            .setMessage(R.string.comment_delete_confirm)
+                            .setNegativeButton(R.string.action_cancel, null)
+                            .setPositiveButton(R.string.comment_delete, (d, w) -> {
+                                Feedback.show(list, R.string.comment_deleting);
+                                IO.execute(() -> {
+                                    String failure = null;
+                                    try {
+                                        MusicApiClient.deleteComment(activity, threadId,
+                                                comment.commentId, new Http.CancelToken());
+                                    } catch (WikiException e) {
+                                        failure = describe(activity, e);
+                                    } catch (Exception e) {
+                                        failure = e.getMessage();
+                                    }
+                                    final String err = failure;
+                                    activity.runOnUiThread(() -> {
+                                        if (!dialog.isShowing()) {
+                                            return;
+                                        }
+                                        if (err == null) {
+                                            for (int idx = state.items.size() - 1; idx >= 0; idx--) {
+                                                if (state.items.get(idx).commentId == comment.commentId) {
+                                                    state.items.remove(idx);
+                                                }
+                                            }
+                                            state.total = Math.max(state.items.size(), state.total - 1);
+                                            Feedback.show(list, R.string.comment_deleted);
+                                            if (state.items.isEmpty()) {
+                                                showEmpty(activity, list);
+                                            } else {
+                                                render(activity, list, scroll, threadId, dialog, state);
+                                            }
+                                        } else {
+                                            Feedback.showLong(list, activity.getString(
+                                                    R.string.comment_delete_failed, err));
+                                        }
+                                    });
+                                });
+                            })
+                            .show();
+                });
+                row.addView(deleteBtn);
+            }
         }
+
+        LinearLayout likeBox = new LinearLayout(activity);
+        likeBox.setOrientation(LinearLayout.HORIZONTAL);
+        likeBox.setGravity(Gravity.CENTER_VERTICAL);
+        likeBox.setPadding(dp(activity, 4), dp(activity, 2), 0, dp(activity, 2));
 
         final android.widget.ImageView icon = new android.widget.ImageView(activity);
         icon.setImageResource(R.drawable.ic_thumb_up);
         int iconSize = dp(activity, 16);
-        row.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+        likeBox.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
 
         final TextView like = new TextView(activity);
         like.setTextAppearance(com.google.android.material.R.style
@@ -841,11 +1299,12 @@ final class CommentSheet {
         LinearLayout.LayoutParams likeLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         likeLp.leftMargin = dp(activity, 4);
-        row.addView(like, likeLp);
+        likeBox.addView(like, likeLp);
+        row.addView(likeBox);
 
         final boolean[] liked = {comment.liked};
         final long[] count = {comment.likedCount};
-        Runnable render = () -> {
+        Runnable renderLike = () -> {
             if (count[0] > 0L) {
                 like.setText(activity.getString(R.string.comment_likes, count[0]));
             } else {
@@ -858,15 +1317,15 @@ final class CommentSheet {
             androidx.core.widget.ImageViewCompat.setImageTintList(icon,
                     android.content.res.ColorStateList.valueOf(color));
         };
-        render.run();
+        renderLike.run();
 
-        row.setOnClickListener(v -> {
-            if (comment.commentId <= 0L || !row.isEnabled()) {
+        likeBox.setOnClickListener(v -> {
+            if (comment.commentId <= 0L || !likeBox.isEnabled()) {
                 return;
             }
             final boolean target = !liked[0];
-            row.setEnabled(false);
-            HapticsManager.tap(row);
+            likeBox.setEnabled(false);
+            HapticsManager.tap(likeBox);
             final Http.CancelToken token = new Http.CancelToken();
             IO.execute(() -> {
                 String failure = null;
@@ -880,11 +1339,20 @@ final class CommentSheet {
                 }
                 final String error = failure;
                 activity.runOnUiThread(() -> {
-                    row.setEnabled(true);
+                    likeBox.setEnabled(true);
                     if (error == null) {
                         liked[0] = target;
                         count[0] = Math.max(0L, count[0] + (target ? 1L : -1L));
-                        render.run();
+                        renderLike.run();
+                        if (target) {
+                            icon.animate().cancel();
+                            icon.setScaleX(0.8f);
+                            icon.setScaleY(0.8f);
+                            icon.animate().scaleX(1.32f).scaleY(1.32f).setDuration(110L)
+                                    .withEndAction(() -> icon.animate().scaleX(1f).scaleY(1f)
+                                            .setDuration(180L).start())
+                                    .start();
+                        }
                     } else {
                         Feedback.showLong(row, activity.getString(
                                 R.string.comment_like_failed, error));

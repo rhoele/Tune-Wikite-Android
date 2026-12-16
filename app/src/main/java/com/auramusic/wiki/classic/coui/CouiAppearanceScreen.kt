@@ -273,7 +273,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                                     else -> R.string.appearance_option_palette_desc
                                 },
                             ),
-                            startAction = { AppearanceRowIcon(R.drawable.ic_palette, colors.primary) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Theme, colors.primary) },
                             items = paletteItems,
                             selectedIndex = palettes.indexOf(AppearanceManager.paletteSeed(palette)).coerceAtLeast(0),
                             showValue = followMaterial,
@@ -392,7 +392,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                     item {
                         OverlayDropdownPreference(
                             title = stringResource(R.string.appearance_haptic_level),
-                            startAction = { AppearanceRowIcon(R.drawable.ic_tune, colors.violet) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Tune, colors.violet) },
                             items = hapticItems,
                             selectedIndex = hapticLevels.indexOf(hapticLevel).coerceAtLeast(0),
                             enabled = hapticsEnabled,
@@ -408,7 +408,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                         ArrowPreference(
                             title = stringResource(R.string.appearance_haptic_scenes),
                             summary = stringResource(R.string.appearance_haptic_scenes_summary, enabledSceneCount),
-                            startAction = { AppearanceRowIcon(CouiSemanticIcons.VibrationRes, colors.primary) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Tasks, colors.primary) },
                             enabled = hapticsEnabled,
                             onClick = { showHapticScenesSheet = true },
                         )
@@ -425,7 +425,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                                     else -> R.string.appearance_blur_desc
                                 },
                             ),
-                            startAction = { AppearanceRowIcon(R.drawable.ic_glass, colors.cyan) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Layers, colors.cyan) },
                             checked = blur && pageBlurEffective,
                             enabled = pageBlurEffective,
                             onCheckedChange = {
@@ -457,7 +457,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                             OverlayDropdownPreference(
                                 title = stringResource(R.string.appearance_blur_strength),
                                 summary = stringResource(R.string.appearance_blur_strength_desc),
-                                startAction = { AppearanceRowIcon(R.drawable.ic_tune, colors.cyan) },
+                                startAction = { CouiRowVectorIcon(CouiSemanticIcons.Filter, colors.cyan) },
                                 items = blurStrengthItems,
                                 selectedIndex = blurStrengths.indexOf(blurStrength).coerceAtLeast(0),
                                 enabled = materialBlur,

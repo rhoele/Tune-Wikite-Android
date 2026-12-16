@@ -408,13 +408,10 @@ private fun CouiAudioManagerScreen(
                             else R.string.download_audio_sort_desc,
                         ),
                     ) {
-                        Icon(
-                            painter = painterResource(
-                                if (ascending) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward,
-                            ),
-                            contentDescription = null,
+                        com.auramusic.wiki.classic.coui.CouiMorphExpandIcon(
+                            expanded = ascending,
                             tint = colors.labelPrimary,
-                            modifier = Modifier.size(18.dp),
+                            size = 18.dp,
                         )
                     }
                 }

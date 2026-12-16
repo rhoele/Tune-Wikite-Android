@@ -61,8 +61,33 @@ final class CommentTargets {
         }
     }
 
+    /** 完整解析后的评论上下文：含主目标、可选切换目标（单曲↔专辑）以及专辑完整曲目列表。 */
+    static final class ResolvedTarget {
+        final Target primary;
+        @Nullable
+        final Target alt;
+        final List<MusicApiClient.TrackInfo> albumTracks;
+
+        ResolvedTarget(Target primary, @Nullable Target alt,
+                       @Nullable List<MusicApiClient.TrackInfo> albumTracks) {
+            this.primary = primary;
+            this.alt = alt;
+            this.albumTracks = albumTracks == null
+                    ? java.util.Collections.<MusicApiClient.TrackInfo>emptyList()
+                    : albumTracks;
+        }
+    }
+
+    interface ResolvedCallback {
+        void onResolved(@Nullable ResolvedTarget resolved);
+
+        default void onUnavailable(String message) {
+            onResolved(null);
+        }
+    }
+
     /**
-     * 贡献条目 → 专辑评论目标。
+     * 贡献条目 → 专辑评论目标（同步快速路径，供单元测试与已有缓存场景复用）。
      *
      * @return 非专辑类目标（单曲 / 艺人）返回 null
      */
@@ -79,6 +104,131 @@ final class CommentTargets {
             return null;
         }
         return new Target(true, id, item.displayName());
+    }
+
+    /**
+     * 贡献条目 → 专辑评论目标（异步全链路，走 AlbumTargetResolver 自动补齐刚审核通过的补充专辑真实专辑 ID）。
+     */
+    static void albumOfAsync(final Activity activity, final Contribution item,
+                             final ResolvedCallback callback) {
+        if (activity == null || item == null || callback == null) {
+            return;
+        }
+        if (!ContributionActions.isAlbumTarget(item)) {
+            callback.onResolved(null);
+            return;
+        }
+        IO.execute(() -> {
+            MusicApiClient.AlbumDetail detail = null;
+            String error = null;
+            try {
+                detail = AlbumTargetResolver.resolveAlbumDetail(activity, item, new Http.CancelToken());
+            } catch (WikiException e) {
+                error = e.getMessage();
+            } catch (Exception e) {
+                error = e.getMessage();
+            }
+            final MusicApiClient.AlbumDetail album = detail;
+            final String failure = error;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                if (album == null || album.id <= 0L) {
+                    Target fallback = albumOf(item);
+                    if (fallback != null && item.routeType() == NetEaseWikiClient.TYPE_ALBUM) {
+                        callback.onResolved(new ResolvedTarget(fallback, null, null));
+                        return;
+                    }
+                    String msg = failure == null || failure.trim().isEmpty()
+                            ? activity.getString(R.string.action_needs_album)
+                            : activity.getString(R.string.album_tracks_failed, failure);
+                    callback.onUnavailable(msg);
+                    return;
+                }
+                String name = item.displayName().trim().isEmpty() ? album.name : item.displayName();
+                Target primary = new Target(true, album.id, name);
+                Target alt = null;
+                if (album.tracks.size() == 1) {
+                    MusicApiClient.TrackInfo only = album.tracks.get(0);
+                    alt = new Target(false, only.id, only.name.isEmpty() ? name : only.name);
+                }
+                callback.onResolved(new ResolvedTarget(primary, alt, album.tracks));
+            });
+        });
+    }
+
+    /**
+     * 纯函数：根据专辑详情决定智能评论策略——
+     * 单曲专辑（1 曲）主目标为唯一单曲、备选目标为所属专辑；
+     * 多曲专辑（>1 曲）主目标为专辑、携带全部曲目供抽屉/确认浮层一键切单曲。
+     */
+    static ResolvedTarget resolveSmartAlbum(MusicApiClient.AlbumDetail album,
+                                            @Nullable String fallbackName) {
+        String albumName = fallbackName != null && !fallbackName.trim().isEmpty()
+                ? fallbackName.trim() : album.name;
+        Target albumTarget = new Target(true, album.id, albumName);
+        if (album.tracks.size() == 1) {
+            MusicApiClient.TrackInfo only = album.tracks.get(0);
+            String songName = only.name.isEmpty() ? albumName : only.name;
+            return new ResolvedTarget(new Target(false, only.id, songName), albumTarget, album.tracks);
+        }
+        return new ResolvedTarget(albumTarget, null, album.tracks);
+    }
+
+    /**
+     * 智能解析贡献条目的评论目标：
+     * <ul>
+     *   <li>歌曲 / 歌词 / 翻译 → 单曲评论（抽屉内后台自动挂载所属专辑）；</li>
+     *   <li>单曲专辑（1 曲）→ 唯一单曲评论 + 备选所属专辑；</li>
+     *   <li>多曲专辑（>1 曲）→ 专辑评论 + 完整曲目列表（支持抽屉内切换任意单曲评论）；</li>
+     *   <li>艺人 / 未通过补充专辑 → 返回 null。</li>
+     * </ul>
+     */
+    static void smartOf(final Activity activity, final Contribution item,
+                        final ResolvedCallback callback) {
+        if (activity == null || item == null || callback == null) {
+            return;
+        }
+        long id = WikiIdParser.parse(item.targetId);
+        if (id <= 0L && AlbumTargetResolver.cachedAlbumId(item) <= 0L) {
+            callback.onResolved(null);
+            return;
+        }
+        if (ContributionFormSheet.isSongType(item.routeType())) {
+            callback.onResolved(new ResolvedTarget(new Target(false, id, item.displayName()), null, null));
+            return;
+        }
+        if (!ContributionActions.isAlbumTarget(item)) {
+            callback.onResolved(null);
+            return;
+        }
+        IO.execute(() -> {
+            MusicApiClient.AlbumDetail detail = null;
+            String error = null;
+            try {
+                detail = AlbumTargetResolver.resolveAlbumDetail(activity, item, new Http.CancelToken());
+            } catch (WikiException e) {
+                error = e.getMessage();
+            } catch (Exception e) {
+                error = e.getMessage();
+            }
+            final MusicApiClient.AlbumDetail album = detail;
+            final String failure = error;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                if (album == null || album.id <= 0L) {
+                    String msg = failure == null || failure.trim().isEmpty()
+                            ? activity.getString(R.string.comment_action_needs_commentable)
+                            : activity.getString(R.string.album_tracks_failed, failure);
+                    callback.onUnavailable(msg);
+                    return;
+                }
+                callback.onResolved(resolveSmartAlbum(album, item.displayName()));
+            });
+        });
     }
 
     /** 贡献条目 → 单曲评论目标；专辑类条目需要先取曲目，可能弹出选曲对话框。 */
@@ -190,11 +340,13 @@ final class CommentTargets {
     /**
      * 多曲目专辑：让用户明确选一首，不做默认选择。
      *
-     * <p>用统一的二级列表抽屉呈现「曲名 + 艺人」，长专辑也不会撑成一屏 Dialog。
+     * <p>用统一的二级列表抽屉呈现「曲名 + 艺人」，COUI 态走原生 COUI 17 选项抽屉。
      */
-    private static void chooseTrack(Activity activity, MusicApiClient.AlbumDetail album,
+    static void chooseTrackFromList(Activity activity, List<MusicApiClient.TrackInfo> tracks,
                                     String albumName, Callback callback) {
-        List<MusicApiClient.TrackInfo> tracks = album.tracks;
+        if (activity == null || tracks == null || tracks.isEmpty() || callback == null) {
+            return;
+        }
         CharSequence[] names = new CharSequence[tracks.size()];
         CharSequence[] artists = new CharSequence[tracks.size()];
         for (int i = 0; i < tracks.size(); i++) {
@@ -204,12 +356,19 @@ final class CommentTargets {
             artists[i] = track.artist;
         }
         String title = activity.getString(R.string.comment_pick_song_title,
-                albumName == null || albumName.trim().isEmpty() ? album.name : albumName);
+                albumName == null || albumName.trim().isEmpty()
+                        ? activity.getString(R.string.unknown_song) : albumName);
         OptionSheet.show(activity, title, names, artists, which -> {
             MusicApiClient.TrackInfo track = tracks.get(which);
             callback.onTarget(new Target(false, track.id,
                     track.name.isEmpty() ? albumName : track.name));
         });
+    }
+
+    private static void chooseTrack(Activity activity, MusicApiClient.AlbumDetail album,
+                                    String albumName, Callback callback) {
+        String resolvedName = albumName == null || albumName.trim().isEmpty() ? album.name : albumName;
+        chooseTrackFromList(activity, album.tracks, resolvedName, callback);
     }
 
     /** 按目标类型取对应的固定评论模板（专辑目标用专辑模板，单曲目标用单曲模板）。 */

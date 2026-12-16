@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,11 +55,13 @@ internal fun Modifier.couiOfficialTouchMotion(
     pressScaleEnabled: Boolean = true,
     claimDrag: Boolean = true,
 ): Modifier = composed {
-    if (!enabled) return@composed this
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val state = remember { OfficialTouchMotionState() }
+    // 保持 Modifier 树结构稳定：不在 enabled 切换时卸载重建 pointerInput，
+    // 彻底消除分页胶囊刚加载完出现时首击落空无响应的问题。
+    val enabledState = rememberUpdatedState(enabled)
 
     val maxStretchPx = with(density) { MAX_STRETCH_DISTANCE.toPx() }
     val maxDeformPx = with(density) { MAX_DEFORM_RUBBER_DISTANCE.toPx() }
@@ -66,12 +69,16 @@ internal fun Modifier.couiOfficialTouchMotion(
 
     this
         .pointerInput(context, state, maxStretchPx, maxDeformPx, pressScaleEnabled, claimDrag) {
+            // 仅在位移超过系统 touchSlop 后才主动消费拖动，杜绝高分屏轻点微抖（5px ≈ 1.5dp）吞掉内部按钮点击
+            val dragClaimThresholdPx = max(DEAD_ZONE_PX, viewConfiguration.touchSlop)
             awaitEachGesture {
                 val down = awaitFirstDown(
                     requireUnconsumed = false,
                     pass = eventPass,
                 )
-                if (!AppearanceManager.motionsEnabled(context)) return@awaitEachGesture
+                if (!enabledState.value || !AppearanceManager.motionsEnabled(context)) {
+                    return@awaitEachGesture
+                }
 
                 val tracker = VelocityTracker()
                 tracker.addPosition(down.uptimeMillis, down.position)
@@ -126,8 +133,8 @@ internal fun Modifier.couiOfficialTouchMotion(
 
                         val dx = lastX - startX
                         val dy = lastY - startY
-                        if (claimDrag && (abs(dx) >= DEAD_ZONE_PX || abs(dy) >= DEAD_ZONE_PX)) {
-                            // 仅在真正拖动超过死区时消费移动事件，既阻止外层列表抢占纵向拖动，又绝不影响单击
+                        if (claimDrag && (abs(dx) >= dragClaimThresholdPx || abs(dy) >= dragClaimThresholdPx)) {
+                            // 仅在真正拖动超过系统 touchSlop 时消费移动事件，既阻止外层列表抢占纵向拖动，又绝不吞掉子按钮点击
                             change.consume()
                         }
                         state.move(

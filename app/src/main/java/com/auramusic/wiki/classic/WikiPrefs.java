@@ -94,6 +94,8 @@ public final class WikiPrefs {
     public static final String KEY_COMMENT_ALBUM = "contrib_comment_album";
     /** 单曲固定评论内容 */
     public static final String KEY_COMMENT_SONG = "contrib_comment_song";
+    /** 手势发布固定评论前是否弹出核对确认（默认开启，可一键切换单曲/专辑，熟手可关闭直发） */
+    public static final String KEY_CONFIRM_FIXED_COMMENT = "contrib_confirm_fixed_comment";
     /** 是否关注歌词白名单进度（仅本机计划，不代表官方资格） */
     public static final String KEY_WHITELIST_PLAN_LYRIC = "whitelist_plan_lyric";
     /** 是否关注翻译白名单进度 */
@@ -699,6 +701,15 @@ public final class WikiPrefs {
         get(context).edit()
                 .putString(album ? KEY_COMMENT_ALBUM : KEY_COMMENT_SONG, text == null ? "" : text)
                 .apply();
+    }
+
+    /** 手势触发发布固定评论前是否弹出核对确认（默认 true）。 */
+    public static boolean confirmFixedComment(Context context) {
+        return get(context).getBoolean(KEY_CONFIRM_FIXED_COMMENT, true);
+    }
+
+    public static void setConfirmFixedComment(Context context, boolean confirm) {
+        get(context).edit().putBoolean(KEY_CONFIRM_FIXED_COMMENT, confirm).apply();
     }
 
     // ------------------------------------------------------------------

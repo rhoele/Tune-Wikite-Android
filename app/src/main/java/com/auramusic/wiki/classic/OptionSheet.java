@@ -44,6 +44,10 @@ final class OptionSheet {
         if (items == null || items.length == 0 || onPick == null) {
             return;
         }
+        if (AppearanceManager.isCoui(activity)) {
+            CouiBusinessSheets.showOptionSheet(activity, title, items, subtitles, checkedIndex, onPick);
+            return;
+        }
         BottomSheetDialog dialog = new BottomSheetDialog(activity);
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);

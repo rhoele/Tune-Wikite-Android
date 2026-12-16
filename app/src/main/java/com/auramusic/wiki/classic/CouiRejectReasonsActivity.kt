@@ -262,7 +262,13 @@ private fun CouiRejectReasonsScreen(onBack: () -> Unit, resumeTick: Int) {
         if (target.isEmpty()) {
             showToast(context.getString(R.string.reject_archive_jump_no_album))
         } else {
-            val intent = Intent(context, MainActivity::class.java).apply {
+            // COUI 模式下直达 CouiMainActivity，避免经由 MainActivity 二次转发引入冷跳与额外掉帧
+            val targetActivity = if (AppearanceManager.isCoui(context)) {
+                com.auramusic.wiki.classic.coui.CouiMainActivity::class.java
+            } else {
+                MainActivity::class.java
+            }
+            val intent = Intent(context, targetActivity).apply {
                 putExtra(MainActivity.EXTRA_FOCUS_ALBUM, target)
                 putExtra(MainActivity.EXTRA_FOCUS_TIME, entry.time)
                 putExtra(MainActivity.EXTRA_FOCUS_CATEGORY, entry.category)
@@ -448,7 +454,7 @@ private fun RejectSummaryCard(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_report),
+                imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Report,
                 contentDescription = null,
                 tint = if (coloredTiles) colors.error else colors.labelSecondary,
                 modifier = Modifier.size(22.dp),
@@ -822,18 +828,22 @@ private fun RejectGroupCard(
                 }
             }
             Spacer(Modifier.width(4.dp))
-            // 独立复制圆钮：与展开箭头分开，一键复制完整原因模板
+            // 独立复制圆钮：与展开箭头分开，一键复制完整原因模板并带绿色对勾瞬时反馈
+            val copyFeedback = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
             CouiCircleIconButton(
-                onClick = onCopyReason,
+                onClick = {
+                    copyFeedback.trigger()
+                    onCopyReason()
+                },
                 size = 38.dp,
                 tonal = false,
                 contentDescription = stringResource(R.string.reject_archive_copy_reason_action),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_wiki_copy),
-                    contentDescription = null,
+                com.auramusic.wiki.classic.coui.CouiMorphCopyIcon(
+                    copied = copyFeedback.copied,
                     tint = colors.labelSecondary,
-                    modifier = Modifier.size(18.dp),
+                    copiedTint = colors.green,
+                    size = 18.dp,
                 )
             }
             Spacer(Modifier.width(4.dp))

@@ -116,7 +116,7 @@ fun CouiWikiPage(
                         showClearButton = true,
                         leadingIcon = {
                             Icon(
-                                painter = painterResource(R.drawable.ic_wiki_search),
+                                imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Search,
                                 contentDescription = null,
                                 tint = colors.labelTertiary,
                                 modifier = Modifier
@@ -139,7 +139,9 @@ fun CouiWikiPage(
                     ) {
                         PageActionButton(
                             text = stringResource(R.string.wiki_query),
-                            iconRes = R.drawable.ic_wiki_search,
+                            iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Search,
+                            busy = holder.loading,
+                            busyState = com.auramusic.wiki.classic.coui.CouiDotsState.Searching,
                             kind = PageActionKind.Primary,
                             enabled = !holder.loading,
                             modifier = Modifier.weight(1f),
@@ -150,7 +152,7 @@ fun CouiWikiPage(
                         )
                         PageActionButton(
                             text = stringResource(R.string.wiki_paste),
-                            iconRes = R.drawable.ic_wiki_paste,
+                            iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Paste,
                             kind = PageActionKind.Neutral,
                             enabled = !holder.loading,
                             onClick = {
@@ -296,7 +298,7 @@ fun CouiWikiPage(
                 item(key = "wiki_info") {
                     WikiSectionCard(
                         title = stringResource(R.string.section_song_info),
-                        iconRes = R.drawable.ic_music_note,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Song,
                         accent = colors.azure,
                     ) {
                         WikiField(stringResource(R.string.field_language), firstNonEmpty(wiki.language, wiki.lang))
@@ -312,7 +314,7 @@ fun CouiWikiPage(
                 item(key = "wiki_creative") {
                     WikiSectionCard(
                         title = stringResource(R.string.section_creative),
-                        iconRes = R.drawable.ic_palette,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Theme,
                         accent = colors.violet,
                     ) {
                         WikiField(stringResource(R.string.field_genres), wiki.genres.joinToString("、"))
@@ -349,7 +351,7 @@ fun CouiWikiPage(
                 item(key = "wiki_records") {
                     WikiSectionCard(
                         title = stringResource(R.string.section_records, wiki.records.size),
-                        iconRes = R.drawable.ic_fact_check,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Tasks,
                         accent = colors.green,
                     ) {
                         if (wiki.records.isEmpty()) {
@@ -433,6 +435,7 @@ private fun WikiHeaderCard(
             Spacer(Modifier.height(16.dp))
             // 操作区按原版做成横向可滑动，窄屏下不会把按钮挤成两行；
             // 按钮传入 claimDrag = false 避免拦截横向 LazyRow 滚动，让右侧「刷新 / 查另一首」可顺畅滑出。
+            val jsonCopyState = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -440,7 +443,7 @@ private fun WikiHeaderCard(
                 item {
                     PageActionButton(
                         text = stringResource(R.string.wiki_open_song),
-                        iconRes = R.drawable.ic_wiki_open,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.OpenExternal,
                         kind = PageActionKind.Primary,
                         small = true,
                         claimDrag = false,
@@ -450,18 +453,22 @@ private fun WikiHeaderCard(
                 item {
                     PageActionButton(
                         text = stringResource(R.string.wiki_copy_json),
-                        iconRes = R.drawable.ic_wiki_copy,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
+                        copied = jsonCopyState.copied,
                         kind = PageActionKind.Tonal,
                         accent = colors.azure,
                         small = true,
                         claimDrag = false,
-                        onClick = onCopyJson,
+                        onClick = {
+                            jsonCopyState.trigger()
+                            onCopyJson()
+                        },
                     )
                 }
                 item {
                     PageActionButton(
                         text = stringResource(R.string.wiki_refresh),
-                        iconRes = R.drawable.ic_wiki_refresh,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Refresh,
                         kind = PageActionKind.Tonal,
                         accent = colors.green,
                         small = true,
@@ -472,6 +479,7 @@ private fun WikiHeaderCard(
                 item {
                     PageActionButton(
                         text = stringResource(R.string.wiki_query_other),
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Reset,
                         kind = PageActionKind.Neutral,
                         small = true,
                         claimDrag = false,
@@ -486,8 +494,9 @@ private fun WikiHeaderCard(
 @Composable
 private fun WikiSectionCard(
     title: String,
-    iconRes: Int,
     accent: Color,
+    iconRes: Int = 0,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null,
     content: @Composable () -> Unit,
 ) {
     Card(
@@ -496,7 +505,12 @@ private fun WikiSectionCard(
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column(Modifier.padding(16.dp)) {
-            PageSectionHeader(title = title, iconRes = iconRes, accent = accent)
+            PageSectionHeader(
+                title = title,
+                iconRes = iconRes,
+                iconVector = iconVector,
+                accent = accent,
+            )
             Spacer(Modifier.height(12.dp))
             content()
         }

@@ -308,7 +308,7 @@ fun CouiSettingsScreen(
                                 stringResource(appearanceSummary.paletteRes),
                                 stringResource(appearanceSummary.fontRes),
                             ),
-                            startAction = { SettingsRowIcon(R.drawable.ic_palette, colors.primary) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Theme, colors.primary) },
                             onClick = { context.startActivity(Intent(context, CouiAppearanceActivity::class.java)) },
                         )
                     }
@@ -330,7 +330,7 @@ fun CouiSettingsScreen(
                                     if (displayState.showSearch) shownLabel else hiddenLabel,
                                 ),
                             ),
-                            startAction = { SettingsRowIcon(R.drawable.ic_dashboard, colors.blue) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Grid, colors.blue) },
                             onClick = { context.startActivity(Intent(context, CouiDisplaySettingsActivity::class.java)) },
                         )
                     }
@@ -354,7 +354,7 @@ fun CouiSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.settings_group_download),
                             summary = downloadSummary ?: stringResource(R.string.settings_download_desc),
-                            startAction = { SettingsRowIcon(R.drawable.ic_storage, colors.azure) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.FileDownloads, colors.azure) },
                             onClick = { context.startActivity(Intent(context, CouiDownloadSettingsActivity::class.java)) },
                         )
                     }
@@ -365,7 +365,7 @@ fun CouiSettingsScreen(
                                 if (notifEnabled) R.string.settings_summary_notification_on
                                 else R.string.settings_summary_notification_off,
                             ),
-                            startAction = { SettingsRowIcon(R.drawable.ic_notifications, colors.orange) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Notification, colors.orange) },
                             onClick = { context.startActivity(Intent(context, CouiNotificationSettingsActivity::class.java)) },
                         )
                     }
@@ -385,7 +385,7 @@ fun CouiSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.settings_group_reject_reasons),
                             summary = rejectSummary,
-                            startAction = { SettingsRowIcon(R.drawable.ic_report, colors.error) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Report, colors.error) },
                             onClick = { context.startActivity(Intent(context, CouiRejectReasonsActivity::class.java)) },
                         )
                     }
@@ -408,7 +408,7 @@ fun CouiSettingsScreen(
                             } else {
                                 stringResource(R.string.settings_summary_account_off)
                             },
-                            startAction = { SettingsRowIcon(R.drawable.ic_account, colors.primary) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Account, colors.primary) },
                             onClick = { context.startActivity(Intent(context, CouiAccountSettingsActivity::class.java)) },
                         )
                     }
@@ -416,7 +416,7 @@ fun CouiSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.settings_group_backup),
                             summary = stringResource(R.string.settings_backup_summary),
-                            startAction = { SettingsRowIcon(R.drawable.ic_storage, colors.cyan) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Backup, colors.cyan) },
                             onClick = {
                                 backupBannerText = null
                                 backupBannerError = false
@@ -438,7 +438,15 @@ fun CouiSettingsScreen(
                                 )
                             },
                             enabled = !checkingUpdate,
-                            startAction = { SettingsRowIcon(R.drawable.ic_system_update, colors.blue) },
+                            startAction = {
+                                CouiActionLeadingSlot(
+                                    busy = checkingUpdate,
+                                    busyState = CouiDotsState.Connecting,
+                                    idleIcon = CouiSemanticIcons.Update,
+                                    tint = colors.blue,
+                                    size = CouiSemanticIcons.RowSize,
+                                )
+                            },
                             onClick = {
                                 if (activity != null && !checkingUpdate) {
                                     checkingUpdate = true
@@ -453,7 +461,7 @@ fun CouiSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.settings_group_about),
                             summary = stringResource(R.string.settings_group_about_desc),
-                            startAction = { SettingsRowIcon(R.drawable.ic_info, colors.labelSecondary) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Info, colors.labelSecondary) },
                             endActions = if (appVersion.isNotEmpty()) {
                                 {
                                     Text(

@@ -2,8 +2,17 @@ package com.auramusic.wiki.classic
 
 import android.content.Context
 import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -244,6 +253,29 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
         }
     }
 
+    /** 一次性消费定位目标：定位动作执行后立即清零，杜绝后续切页或列表变动重复强制滚动。 */
+    fun consumeFocusTarget(): String? {
+        val current = focusTargetKey ?: return null
+        focusTargetKey = null
+        return current
+    }
+
+    /** 定位滚动静止后再触发脉冲高亮，避免长距离滑动与卡片缩放描边动画并发掉帧。 */
+    fun triggerPulse(key: String) {
+        pulseKey = key
+        pulseToken++
+    }
+
+    /** 主动取消并清空任何在途或残留定位状态（翻页 / 切分类 / 切状态 / 搜索时调用）。 */
+    fun clearFocusState() {
+        focusSeq++
+        pendingFocusKey = null
+        pendingFocusName = ""
+        pendingFocusNotify = null
+        focusTargetKey = null
+        pulseKey = null
+    }
+
     /** 未读集合发生变化（点开条目 / 收到新审核消息 / 全部已读）时即时重排当前页，未读置顶、已读归位。 */
     fun resortForUnread(context: Context) {
         dataContext = context.applicationContext
@@ -316,7 +348,7 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
     }
 
     /**
-     * 按专辑/曲目名称与分类定位贡献卡片（对齐原版 `MainActivity.focusContribution`，用于「未通过原因」长按跳转）。
+     * 按专辑/曲目名称与分类定位贡献卡片（对齐原版并发波次扫描，大幅缩短「未通过原因」长按跳转耗时）。
      */
     fun focusByAlbum(
         context: Context,
@@ -341,33 +373,74 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
             var bestIndex = -1
             var bestKey = ""
             var bestScore = Int.MIN_VALUE
-            for (t in types) {
-                var offset = 0
-                for (p in 0 until 20) {
+            val waveSize = 6
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(waveSize) { r ->
+                Thread(r, "coui-focus-wave").apply { isDaemon = true }
+            }
+            try {
+                for (t in types) {
                     if (seq != focusSeq) return@Thread
-                    val res = try {
-                        NetEaseWikiClient.fetchPage(app, t, null, offset, 100, null)
-                    } catch (ignored: Exception) {
-                        break
+                    val first = try {
+                        NetEaseWikiClient.fetchPage(app, t, null, 0, 100, null)
+                    } catch (_: Exception) {
+                        continue
                     }
-                    val pageItems = res.items
-                    for (i in pageItems.indices) {
-                        val item = pageItems[i] ?: continue
-                        if (focusNormalize(item.displayName()) != targetNorm) continue
-                        val rejected = item.statusEnum() == Contribution.Status.REJECTED
-                        val beforeNotice = noticeTime <= 0L || item.createTime <= noticeTime + 5 * 60 * 1000L
-                        val score = (if (rejected) 4 else 0) + (if (beforeNotice) 2 else 0)
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestType = t
-                            bestIndex = offset + i
-                            bestKey = item.stableKey()
+                    fun inspectPage(pageItems: List<Contribution>, baseOffset: Int) {
+                        for (i in pageItems.indices) {
+                            val item = pageItems[i]
+                            if (focusNormalize(item.displayName()) != targetNorm) continue
+                            val rejected = item.statusEnum() == Contribution.Status.REJECTED
+                            val beforeNotice = noticeTime <= 0L || item.createTime <= noticeTime + 5 * 60 * 1000L
+                            val score = (if (rejected) 4 else 0) + (if (beforeNotice) 2 else 0)
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestType = t
+                                bestIndex = baseOffset + i
+                                bestKey = item.stableKey()
+                            }
                         }
                     }
-                    if (bestScore >= 6 || pageItems.size < 100) break
-                    offset += 100
+                    inspectPage(first.items, 0)
+                    if (bestScore >= 6 || first.items.size < 100) {
+                        if (bestScore >= 6) break
+                        continue
+                    }
+                    val totalPagesForType = minOf(
+                        24,
+                        if (first.pageCount > 0) first.pageCount
+                        else maxOf(1, (first.total + 99) / 100),
+                    )
+                    var p = 1
+                    while (p < totalPagesForType && bestScore < 6) {
+                        if (seq != focusSeq) return@Thread
+                        val end = minOf(totalPagesForType, p + waveSize)
+                        val futures = (p until end).map { pageIdx ->
+                            val offset = pageIdx * 100
+                            pageIdx to pool.submit<NetEaseWikiClient.Page?> {
+                                try {
+                                    NetEaseWikiClient.fetchPage(app, t, null, offset, 100, null)
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                        var reachedShortPage = false
+                        for ((pageIdx, fut) in futures) {
+                            val res = try {
+                                fut.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                            } catch (_: Exception) {
+                                null
+                            } ?: continue
+                            inspectPage(res.items, pageIdx * 100)
+                            if (res.items.size < 100) reachedShortPage = true
+                        }
+                        if (bestScore >= 6 || reachedShortPage) break
+                        p = end
+                    }
+                    if (bestScore >= 6) break
                 }
-                if (bestScore >= 6) break
+            } finally {
+                pool.shutdownNow()
             }
             mainHandler.post {
                 if (seq != focusSeq) return@post
@@ -479,6 +552,7 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
     fun selectType(context: Context, value: Int) {
         if (value == type) return
         dataContext = context.applicationContext
+        clearFocusState()
         type = value
         // r34 P1：切换分类不强制回到顶部，且加载期保留旧列表高度防止 LazyColumn 坍塌钳回 0
         reload(context, keepItems = true, resetScroll = false)
@@ -487,6 +561,7 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
     fun selectStatus(context: Context, value: Int?) {
         if (value == status) return
         dataContext = context.applicationContext
+        clearFocusState()
         status = value
         // r34 P1：切换审核状态不强制回到顶部，加载期保持当前位置稳定
         reload(context, keepItems = true, resetScroll = false)
@@ -495,6 +570,7 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
     fun selectTransport(context: Context, mode: TransportMode) {
         if (mode == transport) return
         dataContext = context.applicationContext
+        clearFocusState()
         WikiPrefs.setTransportMode(context, mode)
         transport = mode
         reload(context, keepItems = false, resetScroll = true)
@@ -553,8 +629,9 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
         // 翻页不因「上一页仍在加载」而失效：仓库会取消旧请求并用代次丢弃旧结果
         if (target == page || target < 1 || target > totalPages) return
         dataContext = context.applicationContext
-        // 原版 navigateToPage：换页即换掉整页内容，先回到列表顶部
-        scrollResetToken++
+        // 彻底清空定位残留，杜绝定位后翻页仍被残留 focusTargetKey 拉回固定高度
+        clearFocusState()
+        // 切换页码保留当前滚动位置，不强制拉回页面顶部；加载期保留旧列表占位防止 LazyColumn 高度坍塌
         if (searching) {
             page = target
             val sorted = sortForDisplay(pageSlice(searchMatches, target))
@@ -562,7 +639,7 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
             resolveAndPreloadCovers(context, sorted)
             return
         }
-        load(target, keepItems = false)
+        load(target, keepItems = true)
     }
 
     fun cancel() {
@@ -714,8 +791,6 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
                             Feedback.dismiss()
                             focusTargetKey = wanted
                             focusTargetToken++
-                            pulseKey = wanted
-                            pulseToken++
                         } else {
                             notify?.invoke(context.getString(R.string.contrib_focus_not_found, wantedName))
                         }
@@ -849,13 +924,25 @@ internal fun CouiContributionPage(
         }
     }
     // 原版 reload() / navigateToPage()：换筛选条件或翻页都回到列表顶部并恢复大标题（同一代次只消费一次）
+    var pendingTopResetOnData by remember { mutableStateOf(false) }
     LaunchedEffect(holder.scrollResetToken) {
         if (holder.consumeScrollReset()) {
+            pendingTopResetOnData = true
             chromeState.statusRowCollapsed = false
             chromeState.isFilterPinned = false
             scope.scrollBehavior.state.heightOffset = 0f
             scope.scrollBehavior.state.contentOffset = 0f
-            listState.scrollToItem(0)
+            listState.scrollToItem(0, 0)
+        }
+    }
+    LaunchedEffect(pendingTopResetOnData, holder.items) {
+        if (pendingTopResetOnData && holder.items.isNotEmpty() && holder.focusTargetKey == null) {
+            pendingTopResetOnData = false
+            chromeState.statusRowCollapsed = false
+            chromeState.isFilterPinned = false
+            scope.scrollBehavior.state.heightOffset = 0f
+            scope.scrollBehavior.state.contentOffset = 0f
+            listState.scrollToItem(0, 0)
         }
     }
 
@@ -1041,14 +1128,28 @@ internal fun CouiContributionPage(
         }
     }
 
-    // 定位跳转：目标页渲染完成后自动滚到对应贡献卡片并留出顶栏 + 吸顶筛选栏视觉余量
+    // 定位跳转：一次性消费 focusTargetKey；远距离先预跳到目标附近再短距顺滑滚入，
+    // 彻底消除跨十余张卡片触发大面积封面解码与模糊重建掉帧，且滚动静止后再播脉冲强调。
+    val focusDensity = androidx.compose.ui.platform.LocalDensity.current
     LaunchedEffect(holder.focusTargetToken, holder.items) {
         val targetKey = holder.focusTargetKey ?: return@LaunchedEffect
         val itemIdx = holder.items.indexOfFirst { it.stableKey() == targetKey }
         if (itemIdx >= 0) {
+            val consumedKey = holder.consumeFocusTarget() ?: return@LaunchedEffect
             val lazyIdx = filterHeaderIndex + 1 + itemIdx
+            val safeTopOffsetPx = with(focusDensity) { 104.dp.roundToPx() }
             chromeState.statusRowCollapsed = false
-            listState.animateScrollToItem(index = lazyIdx, scrollOffset = -120)
+            val currentFirst = listState.firstVisibleItemIndex
+            if (abs(lazyIdx - currentFirst) > 5) {
+                val jumpIdx = if (lazyIdx > currentFirst) {
+                    (lazyIdx - 3).coerceAtLeast(0)
+                } else {
+                    (lazyIdx + 3).coerceAtMost((filterHeaderIndex + holder.items.size).coerceAtLeast(0))
+                }
+                listState.scrollToItem(index = jumpIdx, scrollOffset = 0)
+            }
+            listState.animateScrollToItem(index = lazyIdx, scrollOffset = -safeTopOffsetPx)
+            holder.triggerPulse(consumedKey)
         }
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -1118,6 +1219,11 @@ internal fun CouiContributionPage(
     // 页面选择器已提升至 CouiMainShell 的 bottomBar（layerBackdrop 外），获取真实 COUI 17 模糊材质。
     Box(Modifier.fillMaxSize()) {
         val pullState = rememberPullToRefreshState()
+        val listContentAlpha by animateFloatAsState(
+            targetValue = if (holder.loading && !holder.refreshing && holder.items.isNotEmpty()) 0.62f else 1f,
+            animationSpec = tween(durationMillis = 180),
+            label = "contribListAlpha",
+        )
         PullToRefresh(
             isRefreshing = holder.refreshing,
             onRefresh = { holder.refresh(context) },
@@ -1126,7 +1232,9 @@ internal fun CouiContributionPage(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.couiPageScroll(scope),
+                modifier = Modifier
+                    .couiPageScroll(scope)
+                    .graphicsLayer { alpha = listContentAlpha },
                 // 页面选择器悬浮在底栏之上，额外留出它的 50dp + 8dp 间距 + 14dp 呼吸感，
                 // 保证最后一张卡片不会被选择器或底栏遮挡；使用懒读 PaddingValues 避免滚动时每帧整页重组。
                 contentPadding = rememberExtraBottomPadding(scope.contentPadding, 72.dp),
@@ -1663,7 +1771,7 @@ private fun AccountCard(
                     CouiCoverThumb(url = holder.accountAvatar, size = 48.dp, corner = 24.dp)
                 } else {
                     Icon(
-                        imageVector = COUIIcons.Community,
+                        imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Account,
                         contentDescription = null,
                         tint = COUITheme.colorScheme.labelTertiary,
                         modifier = Modifier.size(48.dp),
@@ -1750,7 +1858,7 @@ private fun CompactSearchRow(
                                 modifier = Modifier.padding(end = 6.dp),
                             ) {
                                 Icon(
-                                    imageVector = COUIIcons.Close,
+                                    imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Reset,
                                     contentDescription = null,
                                     tint = COUITheme.colorScheme.labelSecondary,
                                     modifier = Modifier.size(16.dp),
@@ -1899,12 +2007,14 @@ private fun SearchCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PageActionButton(
                     text = stringResource(R.string.contrib_search_reset),
+                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Reset,
                     kind = PageActionKind.Neutral,
                     modifier = Modifier.weight(1f),
                     onClick = onReset,
                 )
                 PageActionButton(
                     text = stringResource(R.string.contrib_search_apply),
+                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Search,
                     kind = PageActionKind.Primary,
                     modifier = Modifier.weight(1f),
                     onClick = onSearch,
@@ -2023,19 +2133,66 @@ private fun ContributionCard(
                 } else if (action == ContributionAction.AUDIO_PREVIEW) {
                     // 音频预览改用 COUI 播放器
                     onAudioPreview(item)
+                } else if (action == ContributionAction.SMART_COMMENTS) {
+                    CommentTargets.smartOf(
+                        activity,
+                        item,
+                        object : CommentTargets.ResolvedCallback {
+                            override fun onResolved(resolved: CommentTargets.ResolvedTarget?) {
+                                val p = resolved?.primary
+                                if (p == null) {
+                                    Feedback.show(activity.window.decorView, R.string.comment_action_needs_commentable)
+                                    return
+                                }
+                                val alt = resolved.alt
+                                onOpenComment(
+                                    CommentRequest(
+                                        isAlbum = p.album,
+                                        targetId = p.id,
+                                        targetName = p.name,
+                                        altIsAlbum = alt?.album,
+                                        altTargetId = alt?.id ?: 0L,
+                                        altTargetName = alt?.name.orEmpty(),
+                                        albumTracks = resolved.albumTracks,
+                                    ),
+                                )
+                            }
+
+                            override fun onUnavailable(message: String) {
+                                Feedback.showLong(activity.window.decorView, message)
+                            }
+                        },
+                    )
                 } else if (action == ContributionAction.ALBUM_COMMENTS) {
-                    val target = CommentTargets.albumOf(item)
-                    if (target == null) {
-                        Feedback.show(activity.window.decorView, R.string.action_needs_album)
-                    } else {
-                        onOpenComment(
-                            CommentRequest(
-                                isAlbum = true,
-                                targetId = target.id,
-                                targetName = target.name,
-                            ),
-                        )
-                    }
+                    CommentTargets.albumOfAsync(
+                        activity,
+                        item,
+                        object : CommentTargets.ResolvedCallback {
+                            override fun onResolved(resolved: CommentTargets.ResolvedTarget?) {
+                                val p = resolved?.primary
+                                if (p == null) {
+                                    Feedback.show(activity.window.decorView, R.string.action_needs_album)
+                                    return
+                                }
+                                val alt = resolved.alt
+                                onOpenComment(
+                                    CommentRequest(
+                                        isAlbum = true,
+                                        targetId = p.id,
+                                        targetName = p.name,
+                                        altIsAlbum = alt?.album,
+                                        altTargetId = alt?.id ?: 0L,
+                                        altTargetName = alt?.name.orEmpty(),
+                                        albumTracks = resolved.albumTracks,
+                                    ),
+                                )
+                            }
+
+                            override fun onUnavailable(message: String) {
+                                Feedback.showLong(activity.window.decorView, message)
+                            }
+                        },
+                    )
                 } else if (action == ContributionAction.SONG_COMMENTS) {
                     CommentTargets.songOf(
                         activity,
@@ -2384,9 +2541,9 @@ private fun ContributionCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_album_muted),
+                                imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Album,
                                 contentDescription = null,
-                                tint = COUITheme.colorScheme.labelSecondary,
+                                tint = COUITheme.colorScheme.labelTertiary,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
@@ -2592,10 +2749,18 @@ fun CouiContributionPager(
     val canNext = holder.page < pages
     val colors = COUITheme.colorScheme
 
-    // 居中紧凑官方 FloatingToolbar 悬浮液态玻璃胶囊（内置完整 5 控 + 空白区防穿透）：
-    // 严格对齐 COUI 2.1.0 官方 FloatingToolbar(items) / FloatingNavigationBar 胶囊手感
-    // （1:1 TouchMotion 阻尼跟手 + 对数几何形变 + VelocityTracker 初速度回弹，零 rotationZ），
-    // 内部图标按钮同 FloatingToolbarItemView 不叠加第二层形变，保证整颗液态玻璃胶囊顺滑一体跟手。
+    val rawPagerHaptic = io.github.suqi8.coui.kmp.utils.rememberCouiHaptic()
+    val pagerHaptic = remember(context, rawPagerHaptic) {
+        {
+            if (HapticsManager.sceneEnabled(context, WikiPrefs.KEY_HAPTIC_SCENE_PAGER)) {
+                rawPagerHaptic(io.github.suqi8.coui.kmp.utils.CouiHapticEffect.Switch)
+            }
+        }
+    }
+
+    // 居中紧凑官方 FloatingToolbar 悬浮液态玻璃胶囊（内置完整 5 控）：
+    // 1) 移除外层 Row 空 clickable 截流，避免轻点按钮边缘间隙被静默吞掉；
+    // 2) 扩充 5 颗控件有效触控热区至 40-44dp 并保持 couiCapsuleTouchMotion 节点常驻不重建。
     io.github.suqi8.coui.kmp.basic.FloatingToolbar(
         modifier = modifier
             .padding(horizontal = 16.dp)
@@ -2607,19 +2772,17 @@ fun CouiContributionPager(
         Row(
             modifier = Modifier
                 .height(48.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PagerIconButton(
                 enabled = canPrev,
                 tonal = false,
                 description = stringResource(R.string.contrib_page_first),
-                onClick = { holder.goToPage(context, 1) },
+                onClick = {
+                    pagerHaptic()
+                    holder.goToPage(context, 1)
+                },
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_first_page),
@@ -2628,27 +2791,33 @@ fun CouiContributionPager(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Spacer(Modifier.width(2.dp))
             PagerIconButton(
                 enabled = canPrev,
                 tonal = true,
                 description = stringResource(R.string.contrib_page_prev),
-                onClick = { holder.goToPage(context, holder.page - 1) },
+                onClick = {
+                    pagerHaptic()
+                    holder.goToPage(context, holder.page - 1)
+                },
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_chevron_left),
+                    imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.ChevronBackward,
                     contentDescription = null,
                     tint = if (canPrev) colors.primary else colors.disable,
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(40.dp)
+                    .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 420f))
                     .clip(CircleShape)
                     .background(colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-                    .clickable(enabled = pages > 1, onClick = onOpenPagePicker)
+                    .clickable(enabled = pages > 1) {
+                        pagerHaptic()
+                        onOpenPagePicker()
+                    }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2667,42 +2836,64 @@ fun CouiContributionPager(
                     }
                     pageInfoSeen = pageInfo
                 }
-                Text(
-                    text = pageInfo,
-                    style = COUITheme.textStyles.bodyS,
-                    color = colors.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.graphicsLayer {
-                        val progress = pageAppear.value
-                        alpha = 0.45f + 0.55f * progress
-                        translationY = (1f - progress) * 4.dp.toPx()
-                        val scale = 0.92f + 0.08f * progress
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AnimatedVisibility(
+                        visible = holder.loading && !holder.refreshing,
+                        enter = fadeIn(tween(140)) + expandHorizontally(tween(160)),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(140)),
+                    ) {
+                        CouiCornerDotsIndicator(
+                            active = true,
+                            state = com.auramusic.wiki.classic.coui.CouiDotsState.Reading,
+                            color = colors.primary,
+                            size = 14.dp,
+                        )
+                    }
+                    Text(
+                        text = pageInfo,
+                        style = COUITheme.textStyles.bodyS,
+                        color = colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            val progress = pageAppear.value
+                            alpha = 0.45f + 0.55f * progress
+                            translationY = (1f - progress) * 4.dp.toPx()
+                            val scale = 0.92f + 0.08f * progress
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                    )
+                }
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             PagerIconButton(
                 enabled = canNext,
                 tonal = true,
                 description = stringResource(R.string.contrib_page_next),
-                onClick = { holder.goToPage(context, holder.page + 1) },
+                onClick = {
+                    pagerHaptic()
+                    holder.goToPage(context, holder.page + 1)
+                },
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_chevron_right),
+                    imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.ChevronForward,
                     contentDescription = null,
                     tint = if (canNext) colors.primary else colors.disable,
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Spacer(Modifier.width(2.dp))
             PagerIconButton(
                 enabled = canNext,
                 tonal = false,
                 description = stringResource(R.string.contrib_page_last),
-                onClick = { holder.goToPage(context, pages) },
+                onClick = {
+                    pagerHaptic()
+                    holder.goToPage(context, pages)
+                },
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_last_page),
@@ -2724,20 +2915,27 @@ private fun PagerIconButton(
     content: @Composable () -> Unit,
 ) {
     val colors = COUITheme.colorScheme
-    CouiCircleIconButton(
-        onClick = onClick,
-        enabled = enabled,
-        size = 34.dp,
-        tonal = false,
-        enableTouchDeform = false,
-        containerColor = if (tonal) {
-            colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
-        } else {
-            Color.Transparent
-        },
-        contentDescription = description,
+    Box(
+        modifier = Modifier
+            .size(width = 40.dp, height = 44.dp)
+            .clip(CircleShape)
+            .semantics { contentDescription = description }
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(
+                    if (tonal) {
+                        colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+                    } else {
+                        Color.Transparent
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
             content()
         }
     }

@@ -227,7 +227,7 @@ final class PlaylistManager {
             preselected.add(playlist.id);
         }
         PlaylistSheet.showMulti(activity, activity.getString(R.string.playlist_pick_multi_title),
-                preselected, picked -> {
+                preselected, false, ids, picked -> {
                     if (picked == null || picked.isEmpty()) {
                         return;
                     }
@@ -384,6 +384,9 @@ final class PlaylistManager {
                             .addTracksToPlaylistDetailed(context, target.id, chunk, token);
                     added += res.added;
                     skipped += res.duplicate;
+                    if (res.added > 0 || res.duplicate > 0) {
+                        MusicApiClient.recordPlaylistTracksAdded(target.id, chunk);
+                    }
                 } catch (WikiException e) {
                     failed += chunk.size();
                     if (error == null) {

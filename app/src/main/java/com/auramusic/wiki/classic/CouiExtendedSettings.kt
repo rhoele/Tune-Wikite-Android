@@ -111,7 +111,7 @@ private fun CouiDisplaySettingsScreen(onBack: () -> Unit) {
                         SwitchPreference(
                             title = stringResource(R.string.settings_show_covers),
                             summary = stringResource(R.string.settings_show_covers_desc),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_album, colors.primary) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Album, colors.primary) },
                             checked = showCovers,
                             onCheckedChange = { checked ->
                                 showCovers = checked
@@ -143,7 +143,7 @@ private fun CouiDisplaySettingsScreen(onBack: () -> Unit) {
                         SwitchPreference(
                             title = stringResource(R.string.settings_show_account_card),
                             summary = stringResource(R.string.settings_show_account_card_desc),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_account, colors.azure) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Account, colors.azure) },
                             checked = showAccount,
                             onCheckedChange = { checked ->
                                 showAccount = checked
@@ -155,7 +155,7 @@ private fun CouiDisplaySettingsScreen(onBack: () -> Unit) {
                         SwitchPreference(
                             title = stringResource(R.string.settings_show_search),
                             summary = stringResource(R.string.settings_show_search_desc),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_wiki_search, colors.orange) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Search, colors.orange) },
                             checked = showSearch,
                             onCheckedChange = { checked ->
                                 showSearch = checked
@@ -468,6 +468,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
     val fixedPlaylists = remember(tick, refresh) { WikiPrefs.fixedPlaylists(context) }
     val albumComment = remember(tick, refresh) { WikiPrefs.fixedComment(context, true).orEmpty() }
     val songComment = remember(tick, refresh) { WikiPrefs.fixedComment(context, false).orEmpty() }
+    var confirmFixedComment by remember(tick, refresh) { mutableStateOf(WikiPrefs.confirmFixedComment(context)) }
 
     val playlistModeLabels = listOf(
         stringResource(R.string.contrib_settings_playlist_fixed),
@@ -768,7 +769,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                     item {
                         ArrowPreference(
                             title = stringResource(R.string.contrib_settings_comment_album),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_album, colors.primary) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Album, colors.primary) },
                             endActions = {
                                 Text(
                                     text = previewCommentText(albumComment),
@@ -789,7 +790,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                     item {
                         ArrowPreference(
                             title = stringResource(R.string.contrib_settings_comment_song),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_music_note, colors.blue) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Song, colors.blue) },
                             endActions = {
                                 Text(
                                     text = previewCommentText(songComment),
@@ -804,6 +805,18 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 lastEditingAlbum = false
                                 commentDraft = WikiPrefs.fixedComment(context, false).orEmpty()
                                 editingCommentAlbum = false
+                            },
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            title = stringResource(R.string.contrib_settings_comment_confirm),
+                            summary = stringResource(R.string.contrib_settings_comment_confirm_desc),
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Ok, colors.green) },
+                            checked = confirmFixedComment,
+                            onCheckedChange = { checked ->
+                                confirmFixedComment = checked
+                                WikiPrefs.setConfirmFixedComment(context, checked)
                             },
                         )
                     }
@@ -826,7 +839,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                         ArrowPreference(
                             title = stringResource(R.string.contrib_settings_whitelist),
                             summary = stringResource(R.string.contrib_settings_whitelist_desc),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_fact_check, colors.green) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Tasks, colors.green) },
                             onClick = {
                                 context.startActivity(Intent(context, CouiWhitelistActivity::class.java))
                             },
@@ -845,7 +858,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             title = stringResource(R.string.contrib_settings_reset),
                             summary = stringResource(R.string.contrib_settings_reset_desc),
                             titleColor = BasicComponentDefaults.titleColor(color = colors.error),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_sync, colors.error) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Reset, colors.error) },
                             onClick = { showResetConfirm = true },
                         )
                     }
@@ -992,7 +1005,7 @@ private fun CouiWhitelistScreen(onBack: () -> Unit) {
                     item {
                         SwitchPreference(
                             title = stringResource(R.string.whitelist_plan_lyric),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_lyrics, colors.primary) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Lyrics, colors.primary) },
                             checked = planLyric,
                             onCheckedChange = { checked ->
                                 planLyric = checked
@@ -1003,7 +1016,7 @@ private fun CouiWhitelistScreen(onBack: () -> Unit) {
                     item {
                         SwitchPreference(
                             title = stringResource(R.string.whitelist_plan_translation),
-                            startAction = { ExtSettingsIcon(R.drawable.ic_translate, colors.azure) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Translate, colors.azure) },
                             checked = planTranslation,
                             onCheckedChange = { checked ->
                                 planTranslation = checked

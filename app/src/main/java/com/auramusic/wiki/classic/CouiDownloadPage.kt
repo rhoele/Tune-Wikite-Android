@@ -2,6 +2,13 @@ package com.auramusic.wiki.classic
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +29,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import com.auramusic.wiki.classic.coui.CouiActionLeadingSlot
+import com.auramusic.wiki.classic.coui.CouiMorphCopyIcon
+import com.auramusic.wiki.classic.coui.CouiMorphExpandIcon
+import com.auramusic.wiki.classic.coui.CouiSemanticIcons
 import com.auramusic.wiki.classic.coui.couiOfficialTouchMotion
 import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.unit.Dp
@@ -173,7 +186,7 @@ internal fun CouiDownloadPage(
         item(key = "dl_input") {
             DownloadSectionCard(
                 title = stringResource(R.string.sc_link_title),
-                iconRes = R.drawable.ic_cloud_download,
+                iconVector = CouiSemanticIcons.Download,
                 accent = colors.orange,
             ) {
                 CouiRectTextField(
@@ -189,7 +202,7 @@ internal fun CouiDownloadPage(
                     showClearButton = true,
                     leadingIcon = {
                         Icon(
-                            painter = painterResource(R.drawable.ic_link),
+                            imageVector = CouiSemanticIcons.Link,
                             contentDescription = null,
                             tint = colors.labelTertiary,
                             modifier = Modifier
@@ -211,7 +224,7 @@ internal fun CouiDownloadPage(
                 ) {
                     PageActionButton(
                         text = stringResource(R.string.sc_action_paste),
-                        iconRes = R.drawable.ic_wiki_paste,
+                        iconVector = CouiSemanticIcons.Paste,
                         kind = PageActionKind.Neutral,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -222,7 +235,9 @@ internal fun CouiDownloadPage(
                     )
                     PageActionButton(
                         text = stringResource(R.string.sc_action_resolve),
-                        iconRes = R.drawable.ic_wiki_search,
+                        iconVector = CouiSemanticIcons.Search,
+                        busy = ui.resolving,
+                        busyState = CouiDotsState.Resolving,
                         kind = PageActionKind.Primary,
                         enabled = !ui.resolving && !ui.audioDownloading,
                         modifier = Modifier.weight(1f),
@@ -232,33 +247,41 @@ internal fun CouiDownloadPage(
                         },
                     )
                 }
-                // 解析进度接真实任务状态（state.resolving），使用轻量 corner-dots 动效与 COUI 平滑进度条，支持即时停止
-                if (ui.resolving) {
-                    Spacer(Modifier.height(12.dp))
-                    com.auramusic.wiki.classic.coui.CouiSmoothLinearProgress(progress = null)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        com.auramusic.wiki.classic.coui.CouiCornerDotsIndicator(
-                            active = true,
-                            color = colors.primary,
-                            size = 18.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.sc_status_resolving),
-                            style = COUITheme.textStyles.bodyS,
-                            color = colors.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PageActionButton(
-                            text = stringResource(R.string.sc_action_stop),
-                            kind = PageActionKind.Danger,
-                            small = true,
-                            onClick = { state.requestStop() },
-                        )
+                // 解析进度接真实任务状态（state.resolving），平滑展开收起避免卡片高度硬跳
+                AnimatedVisibility(
+                    visible = ui.resolving,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(12.dp))
+                        CouiSmoothLinearProgress(progress = null)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CouiCornerDotsIndicator(
+                                active = true,
+                                state = CouiDotsState.Resolving,
+                                color = colors.primary,
+                                size = 18.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.sc_status_resolving),
+                                style = COUITheme.textStyles.bodyS,
+                                color = colors.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PageActionButton(
+                                text = stringResource(R.string.sc_action_stop),
+                                iconVector = CouiSemanticIcons.Close,
+                                kind = PageActionKind.Danger,
+                                small = true,
+                                onClick = { state.requestStop() },
+                            )
+                        }
                     }
                 }
             }
@@ -267,7 +290,7 @@ internal fun CouiDownloadPage(
         item(key = "dl_info") {
             DownloadSectionCard(
                 title = stringResource(R.string.sc_info_title),
-                iconRes = R.drawable.ic_info,
+                iconVector = CouiSemanticIcons.Info,
                 accent = colors.azure,
             ) {
                 val track = ui.track
@@ -366,13 +389,13 @@ internal fun CouiDownloadPage(
                                     PagePill(
                                         text = resText,
                                         accent = colors.green,
-                                        iconRes = R.drawable.ic_image,
+                                        iconVector = CouiSemanticIcons.Image,
                                     )
                                 } else {
                                     PagePill(
                                         text = stringResource(R.string.sc_progress_cover),
                                         accent = colors.azure,
-                                        iconRes = R.drawable.ic_image,
+                                        iconVector = CouiSemanticIcons.Image,
                                     )
                                 }
                             }
@@ -487,13 +510,13 @@ internal fun CouiDownloadPage(
                         PagePill(
                             text = resLabel,
                             accent = resAccent,
-                            iconRes = R.drawable.ic_image,
+                            iconVector = CouiSemanticIcons.Image,
                         )
                         if (duration > 0) {
                             PagePill(
                                 text = formatDuration(duration),
                                 accent = colors.azure,
-                                iconRes = R.drawable.ic_schedule,
+                                iconVector = CouiSemanticIcons.AuditSchedule,
                             )
                         }
                         if (track != null && track.previewOnly) {
@@ -531,7 +554,7 @@ internal fun CouiDownloadPage(
             DownloadSectionCard(
                 title = stringResource(R.string.sc_format_title),
                 desc = stringResource(R.string.sc_format_desc),
-                iconRes = R.drawable.ic_tune,
+                iconVector = CouiSemanticIcons.Tune,
                 accent = colors.violet,
             ) {
                 // 对照 COUI 17 规范：通过 rememberPreciseClickState + preciseClickAnchor 跟踪真实点击位置弹出
@@ -539,14 +562,25 @@ internal fun CouiDownloadPage(
                 val formatClickState = io.github.suqi8.coui.kmp.basic.rememberPreciseClickState()
                 val formatRowShape = RoundedCornerShape(16.dp)
                 Box(Modifier.fillMaxWidth()) {
-                    // r34 视觉一致性优化：表面与卡片同亮度（透明底 + 展开态轻主色底），消除此前
-                    // backgroundWithCard 在卡片内形成的下凹灰/黑洞，边框粗细与 CouiRectTextField 完全一致
+                    // r34 视觉一致性优化：表面与卡片同亮度（透明底 + 展开态轻主色底），边框粗细与 CouiRectTextField 完全一致
                     val formatEnabled = !ui.audioDownloading
-                    val formatBg = if (showFormatPicker) {
-                        colors.primary.copy(alpha = if (colors.isDark) 0.12f else 0.06f)
-                    } else {
-                        Color.Transparent
-                    }
+                    val formatBg by animateColorAsState(
+                        targetValue = if (showFormatPicker) {
+                            colors.primary.copy(alpha = if (colors.isDark) 0.12f else 0.06f)
+                        } else {
+                            Color.Transparent
+                        },
+                        animationSpec = tween(durationMillis = 160),
+                        label = "dlFormatBg",
+                    )
+                    val formatBorderColor by animateColorAsState(
+                        targetValue = couiFieldBorderColor(
+                            focused = showFormatPicker,
+                            enabled = formatEnabled,
+                        ),
+                        animationSpec = tween(durationMillis = 160),
+                        label = "dlFormatBorder",
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -558,10 +592,7 @@ internal fun CouiDownloadPage(
                                     focused = showFormatPicker,
                                     enabled = formatEnabled,
                                 ),
-                                color = couiFieldBorderColor(
-                                    focused = showFormatPicker,
-                                    enabled = formatEnabled,
-                                ),
+                                color = formatBorderColor,
                                 shape = formatRowShape,
                             )
                             .preciseClickAnchor(formatClickState)
@@ -570,7 +601,7 @@ internal fun CouiDownloadPage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.ConvertAudio,
+                            imageVector = CouiSemanticIcons.ConvertAudio,
                             contentDescription = null,
                             tint = if (ui.audioDownloading) colors.labelTertiary else colors.violet,
                             modifier = Modifier.size(22.dp),
@@ -582,11 +613,10 @@ internal fun CouiDownloadPage(
                             color = if (ui.audioDownloading) colors.labelTertiary else colors.labelPrimary,
                             modifier = Modifier.weight(1f),
                         )
-                        Icon(
-                            painter = painterResource(R.drawable.ic_expand_more),
-                            contentDescription = null,
-                            tint = colors.labelTertiary,
-                            modifier = Modifier.size(20.dp),
+                        CouiMorphExpandIcon(
+                            expanded = showFormatPicker,
+                            tint = if (showFormatPicker) colors.primary else colors.labelTertiary,
+                            size = 20.dp,
                         )
                     }
                     io.github.suqi8.coui.kmp.overlay.OverlayListPopup(
@@ -659,7 +689,9 @@ internal fun CouiDownloadPage(
                 ) {
                     PageActionButton(
                         text = stringResource(R.string.sc_action_download_cover),
-                        iconRes = R.drawable.ic_photo_library,
+                        iconVector = CouiSemanticIcons.CoverPhotos,
+                        busy = ui.coverDownloading,
+                        busyState = CouiDotsState.FetchingCover,
                         kind = PageActionKind.Tonal,
                         accent = colors.azure,
                         enabled = !ui.coverDownloading && !ui.audioDownloading,
@@ -668,21 +700,29 @@ internal fun CouiDownloadPage(
                     )
                     PageActionButton(
                         text = audioLabel,
-                        iconRes = R.drawable.ic_cloud_download,
+                        iconVector = CouiSemanticIcons.FileDownloads,
+                        busy = ui.audioDownloading,
+                        busyState = CouiDotsState.Downloading,
                         kind = PageActionKind.Primary,
                         enabled = !ui.audioDownloading,
                         modifier = Modifier.weight(1f),
                         onClick = { state.downloadAudio() },
                     )
                 }
-                if (ui.coverDownloading || ui.audioDownloading) {
-                    Spacer(Modifier.height(12.dp))
-                    val realProgress = if (ui.audioDownloading) {
-                        ui.audioPercent?.let { (it / 100f).coerceIn(0f, 1f) }
-                    } else {
-                        null
+                AnimatedVisibility(
+                    visible = ui.coverDownloading || ui.audioDownloading,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(12.dp))
+                        val realProgress = if (ui.audioDownloading) {
+                            ui.audioPercent?.let { (it / 100f).coerceIn(0f, 1f) }
+                        } else {
+                            null
+                        }
+                        CouiSmoothLinearProgress(progress = realProgress)
                     }
-                    com.auramusic.wiki.classic.coui.CouiSmoothLinearProgress(progress = realProgress)
                 }
                 Spacer(Modifier.height(12.dp))
                 val statusDotsState = when (ui.taskPhase) {
@@ -728,6 +768,7 @@ internal fun CouiDownloadPage(
                     if (ui.busy) {
                         PageActionButton(
                             text = stringResource(R.string.sc_action_stop),
+                            iconVector = CouiSemanticIcons.Close,
                             kind = PageActionKind.Danger,
                             small = true,
                             onClick = { state.requestStop() },
@@ -736,6 +777,7 @@ internal fun CouiDownloadPage(
                     if (ui.hasRetry) {
                         PageActionButton(
                             text = stringResource(R.string.sc_action_retry),
+                            iconVector = CouiSemanticIcons.Refresh,
                             kind = PageActionKind.Tonal,
                             enabled = !ui.busy,
                             small = true,
@@ -750,7 +792,7 @@ internal fun CouiDownloadPage(
             item(key = "dl_failures") {
                 DownloadSectionCard(
                     title = stringResource(R.string.sc_failures_title),
-                    iconRes = R.drawable.ic_report,
+                    iconVector = CouiSemanticIcons.Report,
                     accent = colors.error,
                 ) {
                     ui.failed.forEachIndexed { index, failure ->
@@ -772,6 +814,7 @@ internal fun CouiDownloadPage(
                             Spacer(Modifier.width(8.dp))
                             PageActionButton(
                                 text = stringResource(R.string.sc_failure_retry),
+                                iconVector = CouiSemanticIcons.Refresh,
                                 kind = PageActionKind.Tonal,
                                 enabled = !ui.busy,
                                 small = true,
@@ -787,7 +830,7 @@ internal fun CouiDownloadPage(
             DownloadSectionCard(
                 title = stringResource(R.string.sc_handoff_title),
                 desc = stringResource(R.string.sc_handoff_desc),
-                iconRes = R.drawable.ic_album_upload,
+                iconVector = CouiSemanticIcons.Upload,
                 accent = colors.green,
             ) {
                 CardListGroup {
@@ -819,7 +862,7 @@ internal fun CouiDownloadPage(
                 Spacer(Modifier.height(12.dp))
                 PageActionButton(
                     text = stringResource(R.string.sc_action_handoff),
-                    iconRes = R.drawable.ic_album_upload,
+                    iconVector = CouiSemanticIcons.Upload,
                     kind = PageActionKind.Primary,
                     enabled = ui.canHandoff,
                     modifier = Modifier.fillMaxWidth(),
@@ -920,8 +963,9 @@ private class DownloadUi(state: SoundCloudDownloadState) {
 @Composable
 private fun DownloadSectionCard(
     title: String,
-    iconRes: Int,
     accent: Color,
+    iconRes: Int = 0,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null,
     desc: String? = null,
     content: @Composable () -> Unit,
 ) {
@@ -931,7 +975,13 @@ private fun DownloadSectionCard(
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column(Modifier.padding(16.dp)) {
-            PageSectionHeader(title = title, iconRes = iconRes, accent = accent, desc = desc)
+            PageSectionHeader(
+                title = title,
+                iconRes = iconRes,
+                iconVector = iconVector,
+                accent = accent,
+                desc = desc,
+            )
             Spacer(Modifier.height(14.dp))
             content()
         }
@@ -949,9 +999,10 @@ private fun DownloadSectionCard(
 @Composable
 internal fun PageSectionHeader(
     title: String,
-    iconRes: Int,
     accent: Color,
     modifier: Modifier = Modifier,
+    iconRes: Int = 0,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null,
     desc: String? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -963,12 +1014,21 @@ internal fun PageSectionHeader(
                     .background(accent.copy(alpha = if (COUITheme.colorScheme.isDark) 0.22f else 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp),
-                )
+                if (iconVector != null) {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                } else if (iconRes != 0) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Text(
@@ -996,6 +1056,7 @@ internal fun PagePill(
     accent: Color,
     modifier: Modifier = Modifier,
     iconRes: Int? = null,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null,
 ) {
     Row(
         modifier = modifier
@@ -1004,7 +1065,15 @@ internal fun PagePill(
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (iconRes != null) {
+        if (iconVector != null) {
+            Icon(
+                imageVector = iconVector,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+        } else if (iconRes != null) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
@@ -1027,7 +1096,7 @@ internal fun PagePill(
 internal enum class PageActionKind { Primary, Tonal, Neutral, Danger }
 
 /**
- * 统一的页面操作按钮：COUI [Button] + 前置图标。
+ * 统一的页面操作按钮：COUI [Button] + 前置图标（支持多态复制对勾与 9 粒子忙闲无缝过渡）。
  * 一屏只放一个 [PageActionKind.Primary]，其余用 [PageActionKind.Tonal] / [PageActionKind.Neutral]。
  */
 @Composable
@@ -1037,6 +1106,9 @@ internal fun PageActionButton(
     modifier: Modifier = Modifier,
     iconRes: Int? = null,
     iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    copied: Boolean = false,
+    busy: Boolean = false,
+    busyState: CouiDotsState = CouiDotsState.Parsing,
     kind: PageActionKind = PageActionKind.Neutral,
     accent: Color = Color.Unspecified,
     enabled: Boolean = true,
@@ -1059,7 +1131,11 @@ internal fun PageActionButton(
     }
     val minHeight = if (small) ButtonDefaults.MinHeightSmall else ButtonDefaults.MinHeight
     val cornerRadius = if (small) ButtonDefaults.CornerRadiusSmall else ButtonDefaults.CornerRadius
-    val insideMargin = if (small) ButtonDefaults.InsideMarginSmall else ButtonDefaults.InsideMargin
+    // 使用紧凑合理的水平内边距 + 最多两行折行，确保大字号或并排操作按钮不发生文本截断
+    val insideMargin = remember(small) {
+        if (small) PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        else PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+    }
     // 当 cornerRadius 未指定时按 COUI 按钮规范走高度一半（全圆角胶囊）；使用硬件解析 RoundedCornerShape / CircleShape
     // 直接绘制，避免每颗按钮在滚动列表内新建 RuntimeShader 拖慢 UI 线程。
     val shape = remember(cornerRadius, minHeight) {
@@ -1088,7 +1164,15 @@ internal fun PageActionButton(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
-            PageActionContent(text = text, iconRes = iconRes, iconVector = iconVector, small = small)
+            PageActionContent(
+                text = text,
+                iconRes = iconRes,
+                iconVector = iconVector,
+                copied = copied,
+                busy = busy,
+                busyState = busyState,
+                small = small,
+            )
         }
     }
 }
@@ -1098,17 +1182,32 @@ private fun RowScope.PageActionContent(
     text: String,
     iconRes: Int?,
     iconVector: androidx.compose.ui.graphics.vector.ImageVector?,
+    copied: Boolean,
+    busy: Boolean,
+    busyState: CouiDotsState,
     small: Boolean,
 ) {
     val contentColor = LocalContentColor.current
+    val scheme = COUITheme.colorScheme
     val iconSize = if (small) 16.dp else 18.dp
     if (iconVector != null) {
-        Icon(
-            imageVector = iconVector,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(iconSize),
-        )
+        if (copied) {
+            CouiMorphCopyIcon(
+                copied = true,
+                tint = contentColor,
+                copiedTint = if (contentColor == scheme.onPrimary) contentColor else scheme.green,
+                baseIcon = iconVector,
+                size = iconSize,
+            )
+        } else {
+            CouiActionLeadingSlot(
+                busy = busy,
+                busyState = busyState,
+                idleIcon = iconVector,
+                tint = contentColor,
+                size = iconSize,
+            )
+        }
         Spacer(Modifier.width(6.dp))
     } else if (iconRes != null) {
         Icon(
@@ -1123,7 +1222,8 @@ private fun RowScope.PageActionContent(
         text = text,
         style = if (small) ButtonDefaults.textStyleSmall() else COUITheme.textStyles.buttonM,
         color = contentColor,
-        maxLines = 1,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
 }
@@ -1242,7 +1342,7 @@ private fun SoundCloudCover(
             )
         } else {
             Icon(
-                painter = painterResource(R.drawable.ic_album_muted),
+                imageVector = CouiSemanticIcons.Album,
                 contentDescription = null,
                 tint = colors.labelTertiary,
                 modifier = Modifier.size((size * 0.32f).coerceIn(24.dp, 40.dp)),

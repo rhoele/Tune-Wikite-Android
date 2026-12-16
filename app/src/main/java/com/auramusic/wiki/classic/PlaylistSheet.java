@@ -43,6 +43,13 @@ final class PlaylistSheet {
         return thread;
     });
 
+    /** 后台并发检查各歌单是否已包含待加入单曲/曲目，对齐官方「已添加」状态。 */
+    private static final ExecutorService CONTAINS_POOL = Executors.newFixedThreadPool(4, runnable -> {
+        Thread thread = new Thread(runnable, "playlist-contains");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     private PlaylistSheet() {
     }
 
@@ -167,11 +174,21 @@ final class PlaylistSheet {
      */
     static void showMulti(Activity activity, CharSequence title, List<Long> preselected,
                           boolean allowEmpty, OnPickMulti onPick) {
+        showMulti(activity, title, preselected, allowEmpty, null, onPick);
+    }
+
+    /**
+     * 多选歌单抽屉（支持传入待添加的曲目 ID 列表以按官方逻辑展示「已添加 / 已含 X/N 首」状态）。
+     */
+    static void showMulti(Activity activity, CharSequence title, List<Long> preselected,
+                          boolean allowEmpty, @Nullable List<Long> targetSongIds,
+                          OnPickMulti onPick) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
         if (AppearanceManager.isCoui(activity)) {
-            CouiBusinessSheets.showPlaylistMulti(activity, title, preselected, allowEmpty, onPick);
+            CouiBusinessSheets.showPlaylistMulti(activity, title, preselected, allowEmpty,
+                    targetSongIds, onPick);
             return;
         }
         BottomSheetDialog dialog = new BottomSheetDialog(activity);
@@ -216,6 +233,9 @@ final class PlaylistSheet {
         final java.util.List<MusicApiClient.Playlist> all = new java.util.ArrayList<>();
         final java.util.List<com.google.android.material.checkbox.MaterialCheckBox> boxes =
                 new java.util.ArrayList<>();
+        final java.util.Map<Long, MusicApiClient.PlaylistContainState> containStates =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        final boolean singleTargetTrack = targetSongIds != null && targetSongIds.size() == 1;
         final Runnable[] renderMultiRef = new Runnable[1];
 
         LinearLayout sortRow = buildSortRow(activity, () -> {
@@ -286,13 +306,23 @@ final class PlaylistSheet {
             boxes.clear();
             list.removeAllViews();
             for (MusicApiClient.Playlist playlist : sorted) {
+                MusicApiClient.PlaylistContainState contain = containStates.get(playlist.id);
+                boolean singleAlreadyIn = singleTargetTrack && contain != null && contain.isAllContained();
                 com.google.android.material.checkbox.MaterialCheckBox box =
                         new com.google.android.material.checkbox.MaterialCheckBox(activity);
-                if (selected.containsKey(playlist.id)) {
+                if (singleAlreadyIn) {
+                    selected.remove(playlist.id);
+                    box.setChecked(false);
+                    box.setEnabled(false);
+                } else if (selected.containsKey(playlist.id)) {
                     box.setChecked(true);
                     selected.put(playlist.id, playlist);
                 }
-                list.addView(multiRow(activity, playlist, byRecent, usage, box, () -> {
+                list.addView(multiRow(activity, playlist, byRecent, usage, contain, singleAlreadyIn, box, () -> {
+                    if (singleAlreadyIn) {
+                        Feedback.show(root, R.string.playlist_already_contains_hint);
+                        return;
+                    }
                     if (box.isChecked()) {
                         selected.put(playlist.id, playlist);
                     } else {
@@ -312,10 +342,24 @@ final class PlaylistSheet {
             onPick.onPick(new java.util.ArrayList<>(selected.values()));
         });
         selectAll.setOnClickListener(v -> {
-            boolean selectEverything = selected.size() < all.size();
+            int eligibleCount = 0;
+            for (MusicApiClient.Playlist p : all) {
+                MusicApiClient.PlaylistContainState st = containStates.get(p.id);
+                if (!(singleTargetTrack && st != null && st.isAllContained())) {
+                    eligibleCount++;
+                }
+            }
+            boolean selectEverything = selected.size() < eligibleCount;
             for (int i = 0; i < boxes.size(); i++) {
                 com.google.android.material.checkbox.MaterialCheckBox box = boxes.get(i);
                 MusicApiClient.Playlist playlist = all.get(i);
+                MusicApiClient.PlaylistContainState st = containStates.get(playlist.id);
+                boolean blocked = singleTargetTrack && st != null && st.isAllContained();
+                if (blocked) {
+                    box.setChecked(false);
+                    selected.remove(playlist.id);
+                    continue;
+                }
                 box.setChecked(selectEverything);
                 if (selectEverything) {
                     selected.put(playlist.id, playlist);
@@ -373,6 +417,45 @@ final class PlaylistSheet {
                 sortRow.setVisibility(View.VISIBLE);
                 renderMultiRef[0].run();
                 SheetChrome.fitScrollHeight(activity, scroll, list, 0.55f, 120);
+                // 按网易云官方逻辑：后台 4 并发渐进检查哪些歌单已添加目标曲目
+                if (targetSongIds != null && !targetSongIds.isEmpty()) {
+                    final Context appCtx = activity.getApplicationContext();
+                    final List<MusicApiClient.Playlist> orderedCheck = MusicApiClient.sortPlaylists(
+                            result,
+                            WikiPrefs.playlistSortByRecent(activity),
+                            WikiPrefs.playlistRecentUsageMap(activity));
+                    final java.util.concurrent.atomic.AtomicInteger done =
+                            new java.util.concurrent.atomic.AtomicInteger(0);
+                    final int checkCap = Math.min(orderedCheck.size(), 40);
+                    for (int i = 0; i < checkCap; i++) {
+                        final MusicApiClient.Playlist targetPl = orderedCheck.get(i);
+                        CONTAINS_POOL.execute(() -> {
+                            if (token.isCancelled()) {
+                                return;
+                            }
+                            try {
+                                java.util.Set<Long> existingIds = MusicApiClient
+                                        .fetchPlaylistTrackIdsCached(appCtx, targetPl, token);
+                                if (token.isCancelled()) {
+                                    return;
+                                }
+                                MusicApiClient.PlaylistContainState st = MusicApiClient
+                                        .computePlaylistContainState(existingIds, targetSongIds);
+                                containStates.put(targetPl.id, st);
+                                int finished = done.incrementAndGet();
+                                if (st.isAnyContained() || finished == checkCap || finished % 6 == 0) {
+                                    activity.runOnUiThread(() -> {
+                                        if (dialog.isShowing()) {
+                                            renderMultiRef[0].run();
+                                        }
+                                    });
+                                }
+                            } catch (Exception ignored) {
+                                done.incrementAndGet();
+                            }
+                        });
+                    }
+                }
             });
         });
     }
@@ -467,9 +550,11 @@ final class PlaylistSheet {
         return sb.toString();
     }
 
-    /** 多选行：封面 + 标题/曲目数 + 勾选框，整行可点。 */
+    /** 多选行：封面 + 标题/曲目数 + 官方「已添加」状态 + 勾选框，整行可点。 */
     private static View multiRow(Context context, MusicApiClient.Playlist playlist,
                                  boolean byRecent, java.util.Map<Long, Long> usage,
+                                 @Nullable MusicApiClient.PlaylistContainState containState,
+                                 boolean singleAlreadyIn,
                                  com.google.android.material.checkbox.MaterialCheckBox box,
                                  Runnable onToggle) {
         LinearLayout row = new LinearLayout(context);
@@ -478,6 +563,7 @@ final class PlaylistSheet {
         int v = dp(context, 8);
         int h = dp(context, 8);
         row.setPadding(h, v, h, v);
+        row.setAlpha(singleAlreadyIn ? 0.64f : 1f);
         android.util.TypedValue ripple = new android.util.TypedValue();
         if (context.getTheme().resolveAttribute(
                 android.R.attr.selectableItemBackground, ripple, true)) {
@@ -517,18 +603,32 @@ final class PlaylistSheet {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(name);
 
+        String sub = playlistSubText(context, playlist, byRecent, usage);
+        if (containState != null && containState.isAnyContained()) {
+            String badge = containState.total == 1
+                    ? context.getString(R.string.playlist_contains_single)
+                    : (containState.isAllContained()
+                    ? context.getString(R.string.playlist_contains_all)
+                    : context.getString(R.string.playlist_contains_partial,
+                    containState.matched, containState.total));
+            sub = badge + " · " + sub;
+        }
         TextView count = new TextView(context);
-        count.setText(playlistSubText(context, playlist, byRecent, usage));
+        count.setText(sub);
         count.setTextAppearance(com.google.android.material.R.style
                 .TextAppearance_Material3_BodySmall);
         count.setTextColor(MaterialColors.getColor(count,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
+                containState != null && containState.isAnyContained()
+                        ? androidx.appcompat.R.attr.colorPrimary
+                        : com.google.android.material.R.attr.colorOnSurfaceVariant));
         texts.addView(count);
 
         box.setOnClickListener(null);
         row.addView(box);
         row.setOnClickListener(v2 -> {
-            box.setChecked(!box.isChecked());
+            if (!singleAlreadyIn) {
+                box.setChecked(!box.isChecked());
+            }
             onToggle.run();
         });
         return row;

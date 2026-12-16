@@ -253,23 +253,37 @@ internal fun CouiContributionFormSheet(
                                 color = colors.labelPrimary,
                             )
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val plainCopyState = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
+                            val timelineCopyState = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 PageActionButton(
                                     text = stringResource(R.string.form_copy_plain),
-                                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
+                                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Lyrics,
+                                    copied = plainCopyState.copied,
                                     kind = PageActionKind.Tonal,
                                     accent = colors.primary,
                                     small = true,
-                                    onClick = { copyText(context, LyricTimeline.stripTimeline(lyric)) },
+                                    onClick = {
+                                        plainCopyState.trigger()
+                                        copyText(context, LyricTimeline.stripTimeline(lyric))
+                                    },
                                 )
                                 if (LyricTimeline.hasTimeline(lyric)) {
                                     PageActionButton(
                                         text = stringResource(R.string.form_copy_timeline),
-                                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
+                                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.LyricsTimeline,
+                                        copied = timelineCopyState.copied,
                                         kind = PageActionKind.Tonal,
                                         accent = colors.azure,
                                         small = true,
-                                        onClick = { copyText(context, lyric) },
+                                        onClick = {
+                                            timelineCopyState.trigger()
+                                            copyText(context, lyric)
+                                        },
                                     )
                                 }
                             }
@@ -346,7 +360,7 @@ internal fun CouiContributionFormSheet(
                         )
                         PageActionButton(
                             text = stringResource(R.string.form_action_audio),
-                            iconRes = R.drawable.ic_play_arrow,
+                            iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Play,
                             kind = PageActionKind.Tonal,
                             accent = colors.primary,
                             modifier = Modifier.weight(1f),
@@ -361,7 +375,7 @@ internal fun CouiContributionFormSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PageActionButton(
                         text = stringResource(R.string.form_action_copy_link),
-                        iconRes = R.drawable.ic_link,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Link,
                         kind = PageActionKind.Neutral,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -377,7 +391,7 @@ internal fun CouiContributionFormSheet(
                     )
                     PageActionButton(
                         text = stringResource(R.string.form_action_open),
-                        iconRes = R.drawable.ic_wiki_open,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.OpenExternal,
                         kind = PageActionKind.Primary,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -432,6 +446,7 @@ private fun FormFieldRow(
 ) {
     val colors = COUITheme.colorScheme
     val resolvedValueColor = if (valueColor == Color.Unspecified) colors.labelPrimary else valueColor
+    val copyState = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
     // 短值「标签 + 值」同一行、值右对齐；长值或含换行则改为上下两段，杜绝长文本挤压截断。
     val longValue = value.length > 22 || value.contains('\n')
     if (longValue) {
@@ -447,16 +462,24 @@ private fun FormFieldRow(
                     modifier = Modifier.weight(1f),
                 )
                 if (onCopy != null) {
-                    Icon(
-                        imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
-                        contentDescription = stringResource(R.string.form_copy_content),
-                        tint = colors.primary,
+                    androidx.compose.foundation.layout.Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCopy)
-                            .padding(4.dp)
-                            .size(15.dp),
-                    )
+                            .clickable {
+                                copyState.trigger()
+                                onCopy()
+                            }
+                            .padding(4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        com.auramusic.wiki.classic.coui.CouiMorphCopyIcon(
+                            copied = copyState.copied,
+                            tint = colors.primary,
+                            copiedTint = colors.green,
+                            size = 15.dp,
+                            contentDescription = stringResource(R.string.form_copy_content),
+                        )
+                    }
                 }
             }
             Text(
@@ -486,16 +509,24 @@ private fun FormFieldRow(
             )
             if (onCopy != null) {
                 Spacer(Modifier.width(6.dp))
-                Icon(
-                    imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
-                    contentDescription = stringResource(R.string.form_copy_content),
-                    tint = colors.primary,
+                androidx.compose.foundation.layout.Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onCopy)
-                        .padding(3.dp)
-                        .size(14.dp),
-                )
+                        .clickable {
+                            copyState.trigger()
+                            onCopy()
+                        }
+                        .padding(3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    com.auramusic.wiki.classic.coui.CouiMorphCopyIcon(
+                        copied = copyState.copied,
+                        tint = colors.primary,
+                        copiedTint = colors.green,
+                        size = 14.dp,
+                        contentDescription = stringResource(R.string.form_copy_content),
+                    )
+                }
             }
         }
     }
@@ -594,13 +625,18 @@ private fun ContentGroup(fieldName: String, labelRes: Int, contents: List<String
                 color = colors.labelPrimary,
             )
             Spacer(Modifier.height(6.dp))
+            val blockCopyState = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
             PageActionButton(
                 text = stringResource(R.string.form_copy_content),
                 iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
+                copied = blockCopyState.copied,
                 kind = PageActionKind.Tonal,
                 accent = colors.primary,
                 small = true,
-                onClick = { copyText(context, shown) },
+                onClick = {
+                    blockCopyState.trigger()
+                    copyText(context, shown)
+                },
             )
         }
     }
@@ -692,13 +728,18 @@ private fun AlbumFormBlock(json: String) {
         val summaryText = remember(json) { ContributionFormSheet.formatAlbumSummary(album) }
         if (summaryText.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
+            val summaryCopyState = com.auramusic.wiki.classic.coui.rememberCopyFeedbackState()
             PageActionButton(
                 text = stringResource(R.string.form_copy_album_summary),
                 iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy,
+                copied = summaryCopyState.copied,
                 kind = PageActionKind.Tonal,
                 accent = colors.primary,
                 small = true,
-                onClick = { copyText(context, summaryText) },
+                onClick = {
+                    summaryCopyState.trigger()
+                    copyText(context, summaryText)
+                },
             )
         }
     }

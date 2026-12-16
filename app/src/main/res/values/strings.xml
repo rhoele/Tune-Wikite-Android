@@ -909,6 +909,8 @@
     <string name="action_form_preview">查看表单</string>
     <string name="action_add_playlist">加入歌单</string>
     <string name="action_audio_preview">音频预览</string>
+    <string name="action_smart_comments">打开评论区（智能）</string>
+    <string name="action_smart_fixed_comment">发布固定评论（智能）</string>
     <string name="action_album_comments">打开专辑评论</string>
     <string name="action_song_comments">打开单曲评论</string>
     <string name="action_album_fixed_comment">发布专辑固定评论</string>
@@ -925,6 +927,8 @@
     <string name="action_short_form_preview">查看表单</string>
     <string name="action_short_add_playlist">加入歌单</string>
     <string name="action_short_audio_preview">音频预览</string>
+    <string name="action_short_smart_comments">评论区</string>
+    <string name="action_short_smart_fixed_comment">快捷留言</string>
     <string name="action_short_album_comments">专辑评论</string>
     <string name="action_short_song_comments">单曲评论</string>
     <string name="action_short_album_fixed_comment">专辑留言</string>
@@ -952,9 +956,9 @@
     <string name="settings_contrib_desc">卡片手势、加入歌单、固定评论与白名单进度</string>
     <string name="contrib_settings_title">贡献与互动</string>
     <string name="contrib_settings_section_actions">基础操作</string>
-    <string name="contrib_settings_actions_desc">单击 / 双击 / 长按 · 复制链接、打开页面、App 打开、表单、评论</string>
+    <string name="contrib_settings_actions_desc">单击 / 双击 / 长按 · 支持智能评论、表单、外链与固定评论</string>
     <string name="contrib_settings_section_swipe">滑动操作</string>
-    <string name="contrib_settings_swipe_desc">左滑 / 右滑 · 加入歌单、音频预览</string>
+    <string name="contrib_settings_swipe_desc">左滑 / 右滑 · 支持音频预览、加入歌单、评论区、表单、外链等非发布类动作</string>
     <string name="contrib_settings_reset_desc">把五个手势恢复为默认绑定。</string>
     <string name="contrib_settings_reset">恢复默认操作</string>
     <string name="contrib_settings_reset_confirm">五种手势的绑定将恢复为：单击复制链接、双击打开页面、长按查看表单、左滑音频预览、右滑加入歌单。</string>
@@ -1230,4 +1234,46 @@
     <string name="audio_unplayable_rejected">该补充专辑未被采纳，未生成入库专辑，无法预览音频</string>
     <string name="audio_unplayable_no_id">该条目缺少有效的歌曲或专辑编号，无法加载音频</string>
     <string name="audio_unplayable_unsupported">该类型条目暂不支持音频预览</string>
+
+    <!-- 歌单已添加状态（对齐网易云官方逻辑） -->
+    <string name="playlist_contains_single">已添加</string>
+    <string name="playlist_contains_all">已全部添加</string>
+    <string name="playlist_contains_partial">已含 %1$d/%2$d 首</string>
+    <string name="playlist_checking_contains">正在核对已收藏歌单…</string>
+    <string name="playlist_already_contains_hint">该歌单已添加这首单曲</string>
+
+    <!-- 评论抽屉功能拓展（排序 / 删除 / 楼层回复 / 复制 / 模板 / 切单曲） -->
+    <string name="comment_sort_recommend">推荐</string>
+    <string name="comment_sort_hot">最热</string>
+    <string name="comment_sort_latest">最新</string>
+    <string name="comment_mine_badge">我</string>
+    <string name="comment_delete">删除</string>
+    <string name="comment_delete_title">删除评论</string>
+    <string name="comment_delete_confirm">确定删除这条公开评论？删除后不可恢复。</string>
+    <string name="comment_deleting">正在删除评论…</string>
+    <string name="comment_deleted">评论已删除</string>
+    <string name="comment_delete_failed">删除评论失败：%1$s</string>
+    <string name="comment_copy">复制</string>
+    <string name="comment_copied">已复制评论内容</string>
+    <string name="comment_refresh">刷新评论</string>
+    <string name="comment_fill_fixed">填入固定评论</string>
+    <string name="comment_floor_expand">查看 %1$d 条回复</string>
+    <string name="comment_floor_collapse">收起回复</string>
+    <string name="comment_floor_loading">正在读取楼层回复…</string>
+    <string name="comment_floor_empty">暂无更多楼层回复</string>
+    <string name="comment_floor_failed">楼层回复读取失败：%1$s</string>
+    <string name="comment_floor_more">查看更多回复</string>
+    <string name="comment_switch_track">切换单曲评论</string>
+    <string name="comment_action_needs_commentable">该贡献类型暂不支持评论</string>
+
+    <!-- 固定评论发前确认 -->
+    <string name="contrib_settings_comment_confirm">手势发固定评论前确认</string>
+    <string name="contrib_settings_comment_confirm_desc">开启后先核对目标与文案，并可顺手切换单曲 / 专辑；关闭则一键直发</string>
+    <string name="comment_confirm_title">确认发布固定评论</string>
+    <string name="comment_confirm_target">发布目标</string>
+    <string name="comment_confirm_content">评论内容</string>
+    <string name="comment_confirm_send">立即发布</string>
+    <string name="comment_confirm_switch_album">改发专辑评论</string>
+    <string name="comment_confirm_switch_song">改发单曲评论</string>
+    <string name="comment_confirm_pick_track">选择单曲（%1$d 首）</string>
 </resources>

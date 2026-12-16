@@ -760,14 +760,31 @@ internal fun CouiCornerDotsIndicator(
         label = "cornerDotsColor",
     )
 
-    // 追踪任意两态切换：fromState → state 经由弹簧形变连续过渡
+    // 追踪任意两态切换：记录最近一帧真实渲染姿态，切态瞬间冻结为起点，
+    // 彻底消除连续切态（Connecting→Parsing→Resolving→Ready）或动→静切态（Downloading→Success）的相位回跳。
     var fromState by remember { mutableStateOf(state) }
     var currentState by remember { mutableStateOf(state) }
     val morphAnim = remember { Animatable(1f) }
     val errorShake = remember { Animatable(0f) }
 
+    // 预分配姿态缓冲：每帧零对象分配
+    val frozenFromPose = remember { DotPoseBuffer() }
+    val lastRenderedPose = remember { DotPoseBuffer() }
+    val poseB = remember { DotPoseBuffer() }
+    var hasRenderedFrame by remember { mutableStateOf(false) }
+
     LaunchedEffect(state, motionOn) {
         if (state != currentState) {
+            if (hasRenderedFrame) {
+                for (i in 0..8) {
+                    frozenFromPose.x[i] = lastRenderedPose.x[i]
+                    frozenFromPose.y[i] = lastRenderedPose.y[i]
+                    frozenFromPose.r[i] = lastRenderedPose.r[i]
+                    frozenFromPose.a[i] = lastRenderedPose.a[i]
+                }
+            } else {
+                fillDotPose(currentState, 0f, false, frozenFromPose)
+            }
             fromState = currentState
             currentState = state
             if (motionOn) {
@@ -775,7 +792,7 @@ internal fun CouiCornerDotsIndicator(
                 morphAnim.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(
-                        dampingRatio = 0.74f,
+                        dampingRatio = 0.76f,
                         stiffness = Spring.StiffnessMediumLow,
                     ),
                 )
@@ -819,10 +836,6 @@ internal fun CouiCornerDotsIndicator(
         0f
     }
 
-    // 预分配姿态缓冲：每帧零对象分配
-    val poseA = remember { DotPoseBuffer() }
-    val poseB = remember { DotPoseBuffer() }
-
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -834,18 +847,21 @@ internal fun CouiCornerDotsIndicator(
         }
         val cx = w / 2f + shakePx
         val cy = h / 2f
-        val t = morphAnim.value
+        val t = morphAnim.value.coerceIn(0f, 1f)
         val strokeW = (w * 0.115f).coerceAtLeast(1.4f)
 
-        fillDotPose(fromState, phase, runLoop && !fromState.isTerminal(), poseA)
         fillDotPose(currentState, phase, runLoop, poseB)
 
         val morphing = fromState != currentState && t < 0.995f
         for (i in 0..8) {
-            val nx = if (morphing) poseA.x[i] + (poseB.x[i] - poseA.x[i]) * t else poseB.x[i]
-            val ny = if (morphing) poseA.y[i] + (poseB.y[i] - poseA.y[i]) * t else poseB.y[i]
-            val nr = if (morphing) poseA.r[i] + (poseB.r[i] - poseA.r[i]) * t else poseB.r[i]
-            val na = if (morphing) poseA.a[i] + (poseB.a[i] - poseA.a[i]) * t else poseB.a[i]
+            val nx = if (morphing) frozenFromPose.x[i] + (poseB.x[i] - frozenFromPose.x[i]) * t else poseB.x[i]
+            val ny = if (morphing) frozenFromPose.y[i] + (poseB.y[i] - frozenFromPose.y[i]) * t else poseB.y[i]
+            val nr = if (morphing) frozenFromPose.r[i] + (poseB.r[i] - frozenFromPose.r[i]) * t else poseB.r[i]
+            val na = if (morphing) frozenFromPose.a[i] + (poseB.a[i] - frozenFromPose.a[i]) * t else poseB.a[i]
+            lastRenderedPose.x[i] = nx
+            lastRenderedPose.y[i] = ny
+            lastRenderedPose.r[i] = nr
+            lastRenderedPose.a[i] = na
             val alpha = na.coerceIn(0f, 1f)
             if (alpha > 0.01f && nr > 0.005f) {
                 drawCircle(
@@ -855,70 +871,81 @@ internal fun CouiCornerDotsIndicator(
                 )
             }
         }
+        hasRenderedFrame = true
 
-        // 精细语义叠加线条（按形变进度平滑淡入淡出，与 9 粒子无缝融合）
-        val detailAlpha = if (morphing) t.coerceIn(0f, 1f) else 1f
-        when (currentState) {
-            CouiDotsState.FetchingCover -> {
-                val pulse = if (runLoop) 0.5f + 0.5f * cos(phase) else 0.7f
-                drawCircle(
-                    color = animatedColor.copy(alpha = (0.35f + 0.45f * pulse) * detailAlpha),
-                    radius = half * (0.34f + 0.10f * pulse),
-                    center = Offset(cx, cy),
-                    style = Stroke(width = strokeW * 0.85f),
-                )
+        // 精细语义叠加线条：旧态平滑淡出 (1 - t)，新态平滑淡入 t，双向切态零硬闪
+        fun drawStateOverlay(target: CouiDotsState, weight: Float) {
+            val wAlpha = weight.coerceIn(0f, 1f)
+            if (wAlpha <= 0.01f) return
+            when (target) {
+                CouiDotsState.FetchingCover -> {
+                    val pulse = if (runLoop) 0.5f + 0.5f * cos(phase) else 0.7f
+                    drawCircle(
+                        color = animatedColor.copy(alpha = (0.35f + 0.45f * pulse) * wAlpha),
+                        radius = half * (0.34f + 0.10f * pulse),
+                        center = Offset(cx, cy),
+                        style = Stroke(width = strokeW * 0.85f),
+                    )
+                }
+
+                CouiDotsState.Success -> {
+                    val lineAlpha = (wAlpha * 0.95f).coerceIn(0f, 1f)
+                    drawLine(
+                        color = animatedColor.copy(alpha = lineAlpha),
+                        start = Offset(cx - 0.62f * half, cy + 0.06f * half),
+                        end = Offset(cx - 0.11f * half, cy + 0.46f * half),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = animatedColor.copy(alpha = lineAlpha),
+                        start = Offset(cx - 0.11f * half, cy + 0.46f * half),
+                        end = Offset(cx + 0.68f * half, cy - 0.48f * half),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                CouiDotsState.Error -> {
+                    val lineAlpha = (wAlpha * 0.95f).coerceIn(0f, 1f)
+                    val d = 0.56f * half
+                    drawLine(
+                        color = animatedColor.copy(alpha = lineAlpha),
+                        start = Offset(cx - d, cy - d),
+                        end = Offset(cx + d, cy + d),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = animatedColor.copy(alpha = lineAlpha),
+                        start = Offset(cx + d, cy - d),
+                        end = Offset(cx - d, cy + d),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                CouiDotsState.Cancelled -> {
+                    val lineAlpha = (wAlpha * 0.85f).coerceIn(0f, 1f)
+                    val d = 0.46f * half
+                    drawLine(
+                        color = animatedColor.copy(alpha = lineAlpha),
+                        start = Offset(cx - d, cy - d),
+                        end = Offset(cx + d, cy + d),
+                        strokeWidth = strokeW * 0.9f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                else -> Unit
             }
+        }
 
-            CouiDotsState.Success -> {
-                val lineAlpha = (detailAlpha * 0.95f).coerceIn(0f, 1f)
-                drawLine(
-                    color = animatedColor.copy(alpha = lineAlpha),
-                    start = Offset(cx - 0.62f * half, cy + 0.06f * half),
-                    end = Offset(cx - 0.11f * half, cy + 0.46f * half),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = animatedColor.copy(alpha = lineAlpha),
-                    start = Offset(cx - 0.11f * half, cy + 0.46f * half),
-                    end = Offset(cx + 0.68f * half, cy - 0.48f * half),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            CouiDotsState.Error -> {
-                val lineAlpha = (detailAlpha * 0.95f).coerceIn(0f, 1f)
-                val d = 0.56f * half
-                drawLine(
-                    color = animatedColor.copy(alpha = lineAlpha),
-                    start = Offset(cx - d, cy - d),
-                    end = Offset(cx + d, cy + d),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = animatedColor.copy(alpha = lineAlpha),
-                    start = Offset(cx + d, cy - d),
-                    end = Offset(cx - d, cy + d),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            CouiDotsState.Cancelled -> {
-                val lineAlpha = (detailAlpha * 0.85f).coerceIn(0f, 1f)
-                val d = 0.46f * half
-                drawLine(
-                    color = animatedColor.copy(alpha = lineAlpha),
-                    start = Offset(cx - d, cy - d),
-                    end = Offset(cx + d, cy + d),
-                    strokeWidth = strokeW * 0.9f,
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            else -> Unit
+        if (morphing) {
+            drawStateOverlay(fromState, 1f - t)
+            drawStateOverlay(currentState, t)
+        } else {
+            drawStateOverlay(currentState, 1f)
         }
     }
 }

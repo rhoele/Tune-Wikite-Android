@@ -242,7 +242,14 @@ internal object CouiBusinessSheets {
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         val dialog = ComponentDialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
-        val navOwner = installDialogCouiNavigationEvents(dialog)
+        var fallbackCloseRef: (() -> Unit)? = null
+        val navOwner = installDialogCouiNavigationEvents(
+            dialog = dialog,
+            canFallbackDismiss = { dialog.isShowing && fallbackCloseRef != null },
+            onFallbackDismiss = { fallbackCloseRef?.invoke() },
+        )
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
         dialog.window?.let { win ->
             configureTransparentEdgeToEdgeWindow(win)
             win.decorView.setViewTreeNavigationEventDispatcherOwner(navOwner)
@@ -281,6 +288,9 @@ internal object CouiBusinessSheets {
                             }
                         }
                     }
+                }
+                SideEffect {
+                    fallbackCloseRef = { requestClose(null) }
                 }
 
                 CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides navOwner) {
@@ -335,9 +345,6 @@ internal object CouiBusinessSheets {
                     }
                 }
             }
-        }
-        dialog.setOnDismissListener {
-            navOwner.navigationEventDispatcher.dispose()
         }
         dialog.setContentView(composeView)
         dialog.show()
@@ -485,9 +492,10 @@ private fun CouiPlaylistSheetBody(
         onDismissRequest = { onDismissRequest(null) },
         onDismissFinished = onDismissFinished,
     ) {
-        // r55：统一外层 navigationBarsPadding + 常驻排序栏占位 + 固定中部高度 + 常驻底栏，
-        // 保证加载态 / 错误态 / 空态与列表就绪态在任意字号下严格 0px 等高，彻底消除加载完上跳。
-        val listHeight = if (multi) 400.dp else 440.dp
+        // r55 竖屏 0px 防跳变 + 横屏自适应高度：竖屏保持精确 400/440dp，紧凑横屏允许收缩保底栏不裁切
+        val compactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
+        val maxListHeight = if (compactLand) 200.dp else if (multi) 400.dp else 440.dp
+        val minListHeight = if (compactLand) 108.dp else maxListHeight
         val contentReady = !loading && errorMsg == null && playlists.isNotEmpty()
         val eligibleIds = playlists.filter { pl ->
             val st = containStates[pl.id]
@@ -579,7 +587,8 @@ private fun CouiPlaylistSheetBody(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(listHeight),
+                    .weight(1f, fill = false)
+                    .heightIn(min = minListHeight, max = maxListHeight),
             ) {
                 when {
                     loading -> {
@@ -1005,6 +1014,7 @@ private fun CouiFixedCommentConfirmBody(
         },
         onDismissFinished = onDismissFinished,
     ) {
+        val confirmScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1013,6 +1023,13 @@ private fun CouiFixedCommentConfirmBody(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .couiSheetFadingEdges(confirmScroll)
+                    .verticalScroll(confirmScroll),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1111,6 +1128,7 @@ private fun CouiFixedCommentConfirmBody(
                 style = COUITheme.textStyles.bodyXS,
                 color = if (overLimit) colors.error else colors.labelSecondary,
             )
+            }
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1281,6 +1299,7 @@ private fun CouiUpdateSheetBody(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .heightIn(max = 320.dp)
                     .couiSheetFadingEdges(notesScrollState)
                     .verticalScroll(notesScrollState),

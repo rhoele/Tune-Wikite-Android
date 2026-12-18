@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -90,12 +91,17 @@ fun CouiWikiPage(
         coroutineScope.launch { snackbarHostState.showSnackbar(text) }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.couiPageScroll(scope),
-        contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
-        flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
-    ) {
+    val wide = com.auramusic.wiki.classic.coui.isWideWindow()
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
+                .couiPageScroll(scope),
+            contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
+            flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+        ) {
         item(key = "wiki_input") {
             Card(
                 modifier = Modifier
@@ -314,7 +320,7 @@ fun CouiWikiPage(
                 item(key = "wiki_creative") {
                     WikiSectionCard(
                         title = stringResource(R.string.section_creative),
-                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Theme,
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Creative,
                         accent = colors.violet,
                     ) {
                         WikiField(stringResource(R.string.field_genres), wiki.genres.joinToString("、"))
@@ -351,7 +357,7 @@ fun CouiWikiPage(
                 item(key = "wiki_records") {
                     WikiSectionCard(
                         title = stringResource(R.string.section_records, wiki.records.size),
-                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Tasks,
+                        iconRes = com.auramusic.wiki.classic.coui.CouiSemanticIcons.FactCheckRes,
                         accent = colors.green,
                     ) {
                         if (wiki.records.isEmpty()) {
@@ -387,6 +393,7 @@ fun CouiWikiPage(
                 }
             }
         }
+    }
     }
 }
 

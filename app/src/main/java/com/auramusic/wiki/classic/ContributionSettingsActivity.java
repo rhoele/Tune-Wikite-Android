@@ -355,6 +355,18 @@ public class ContributionSettingsActivity extends BaseActivity {
                 .TextAppearance_Material3_TitleMedium);
         root.addView(title);
 
+        // 横屏或弹出软键盘/表情面板时可滚动主体区，确保底部「清空 / 取消 / 保存」始终可达
+        androidx.core.widget.NestedScrollView bodyScroll =
+                new androidx.core.widget.NestedScrollView(this);
+        bodyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        android.widget.LinearLayout body = new android.widget.LinearLayout(this);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        bodyScroll.addView(body, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(bodyScroll, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
         android.widget.TextView desc = new android.widget.TextView(this);
         desc.setText(R.string.contrib_settings_comment_editor_desc);
         desc.setTextAppearance(R.style.TextAppearance_ClassicWiki_Supporting);
@@ -363,17 +375,18 @@ public class ContributionSettingsActivity extends BaseActivity {
                         android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                         android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         descLp.topMargin = Math.round(4f * getResources().getDisplayMetrics().density);
-        root.addView(desc, descLp);
+        body.addView(desc, descLp);
 
         String current = WikiPrefs.fixedComment(this, album);
         TextInputLayout layout = new TextInputLayout(this);
         layout.setHint(getString(R.string.contrib_settings_comment_hint));
         layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
 
+        boolean compactLand = getResources().getConfiguration().screenHeightDp < 480;
         TextInputEditText edit = new TextInputEditText(this);
         edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        edit.setMinLines(5);
-        edit.setMaxLines(8);
+        edit.setMinLines(compactLand ? 2 : 5);
+        edit.setMaxLines(compactLand ? 4 : 8);
         edit.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
         edit.setText(current);
         edit.setSelection(edit.getText() == null ? 0 : edit.getText().length());
@@ -383,13 +396,58 @@ public class ContributionSettingsActivity extends BaseActivity {
                         android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                         android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         layoutLp.topMargin = Math.round(12f * getResources().getDisplayMetrics().density);
-        root.addView(layout, layoutLp);
+        body.addView(layout, layoutLp);
+
+        final java.util.Map<String, CommentEmojiRegistry.EmojiEntry>[] emojiCatalogBox =
+                new java.util.Map[]{CommentEmojiRegistry.peekCloudCatalog(this)};
+
+        final CommentEmojiUi.InlineInputDecorator inlineEmoji =
+                new CommentEmojiUi.InlineInputDecorator(edit);
+        inlineEmoji.updateCatalog(emojiCatalogBox[0]);
+
+        android.widget.LinearLayout metaRow = new android.widget.LinearLayout(this);
+        metaRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        metaRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        android.widget.LinearLayout.LayoutParams metaLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = Math.round(6f * getResources().getDisplayMetrics().density);
+        body.addView(metaRow, metaLp);
 
         final android.widget.TextView counter = new android.widget.TextView(this);
         counter.setTextAppearance(R.style.TextAppearance_ClassicWiki_Supporting);
         counter.setText(getString(R.string.contrib_settings_comment_counter,
                 current == null ? 0 : current.length()));
-        root.addView(counter);
+        metaRow.addView(counter, new android.widget.LinearLayout.LayoutParams(
+                0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final CommentEmojiUi.PickerController emojiPicker =
+                new CommentEmojiUi.PickerController(this, edit, null);
+        emojiPicker.updateGroups(emojiCatalogBox[0], emojiCatalogBox[0].isEmpty());
+        metaRow.addView(emojiPicker.toggleChip);
+
+        android.widget.LinearLayout.LayoutParams pickerLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        pickerLp.topMargin = Math.round(8f * getResources().getDisplayMetrics().density);
+        body.addView(emojiPicker.panelView, pickerLp);
+
+        new Thread(() -> {
+            java.util.Map<String, CommentEmojiRegistry.EmojiEntry> loaded =
+                    CommentEmojiRegistry.loadCloudCatalog(this, null);
+            runOnUiThread(() -> {
+                if (!dialog.isShowing() || isFinishing()) {
+                    return;
+                }
+                if (!loaded.isEmpty()) {
+                    emojiCatalogBox[0] = loaded;
+                }
+                emojiPicker.updateGroups(emojiCatalogBox[0], false);
+                inlineEmoji.updateCatalog(emojiCatalogBox[0]);
+            });
+        }, "fixed-comment-emoji").start();
 
         android.widget.LinearLayout bottom = new android.widget.LinearLayout(this);
         bottom.setOrientation(android.widget.LinearLayout.HORIZONTAL);
@@ -484,6 +542,9 @@ public class ContributionSettingsActivity extends BaseActivity {
                     androidx.core.view.WindowInsetsCompat.Type.ime()).bottom;
             int nav = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom;
+            if (ime > 0) {
+                emojiPicker.hide();
+            }
             v.setPadding(pad, v.getPaddingTop(), pad, Math.max(Math.max(pad, nav), ime));
             return insets;
         });
@@ -567,6 +628,8 @@ public class ContributionSettingsActivity extends BaseActivity {
                 return R.string.action_form_preview;
             case ADD_TO_PLAYLIST:
                 return R.string.action_add_playlist;
+            case COLLECT_ALBUM:
+                return R.string.action_collect_album;
             case AUDIO_PREVIEW:
                 return R.string.action_audio_preview;
             case SMART_COMMENTS:
@@ -609,6 +672,8 @@ public class ContributionSettingsActivity extends BaseActivity {
                 return R.string.action_short_form_preview;
             case ADD_TO_PLAYLIST:
                 return R.string.action_short_add_playlist;
+            case COLLECT_ALBUM:
+                return R.string.action_short_collect_album;
             case AUDIO_PREVIEW:
                 return R.string.action_short_audio_preview;
             case SMART_COMMENTS:
@@ -642,6 +707,8 @@ public class ContributionSettingsActivity extends BaseActivity {
                 return R.drawable.ic_plagiarism;
             case ADD_TO_PLAYLIST:
                 return R.drawable.ic_library_music;
+            case COLLECT_ALBUM:
+                return R.drawable.ic_star_outline;
             case AUDIO_PREVIEW:
                 return R.drawable.ic_play_arrow;
             case SMART_COMMENTS:

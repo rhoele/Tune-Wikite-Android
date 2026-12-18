@@ -16,18 +16,15 @@
     <dimen name="list_item_spacing">12dp</dimen>
     <!-- 卡片左右滑动时显露的操作区宽度（与卡片圆角一致的外形） -->
     <!--
-      滑动限度：卡片最多平移这么远（约 32dp，色块只露出一条窄边）。
-      达到该距离松手即触发；继续拖动只按对数比率外移，越拖越沉。
+      滑动限度：卡片最多平移 56dp，足以从容居中展示 20dp 图标与四字短标签；
+      达到该距离松手即触发；继续拖动按对数比率外移，越拖越沉。
     -->
-    <dimen name="swipe_action_width">32dp</dimen>
-    <!--
-      操作区需要多铺出的宽度：卡片本身是 24dp 圆角，滑开后在上下边缘会向内收，
-      若色块只铺到滑动限度，就会在角上露出底色形成 V 形缺口。多铺一个圆角半径，
-      让色块藏到卡片圆角下方，接缝才是连续的。
-      数值 = 滑动限度 32dp + 阻尼后最多再露出约 8dp + card_corner_radius 24dp。
-    -->
-    <dimen name="swipe_action_total_width">64dp</dimen>
-    <dimen name="swipe_action_icon">24dp</dimen>
+    <dimen name="swipe_action_width">56dp</dimen>
+    <!-- 藏在卡片 24dp 圆角下方的内侧铺底宽度（24dp 圆角 + 4dp 安全余量） -->
+    <dimen name="swipe_action_hidden_width">28dp</dimen>
+    <!-- 操作区总宽 = 滑动限度 56dp + 内侧铺底 28dp，防止滑开时在上下圆角处露出底色缺口 -->
+    <dimen name="swipe_action_total_width">84dp</dimen>
+    <dimen name="swipe_action_icon">20dp</dimen>
 
     <dimen name="wiki_cover_size">96dp</dimen>
     <dimen name="avatar_size">40dp</dimen>

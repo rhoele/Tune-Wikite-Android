@@ -19,4 +19,6 @@
     <item name="tag_cou_corner" type="id" />
     <!-- COUI：已挂在 ViewOverlay 上的顶部渐隐高光描边层 -->
     <item name="tag_cou_highlight" type="id" />
+    <!-- 评论内联表情异步渲染代际标记，防止复用 TextView 错位 -->
+    <item name="comment_emoji_render_gen" type="id" />
 </resources>

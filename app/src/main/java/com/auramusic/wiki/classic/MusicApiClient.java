@@ -30,6 +30,9 @@ public final class MusicApiClient {
     private static final String THREAD_SONG_PREFIX = "R_SO_4_";
     /** 专辑评论线程前缀 */
     private static final String THREAD_ALBUM_PREFIX = "R_AL_3_";
+    /** 会话内专辑收藏状态缓存（albumId -> isSub），双 UI 共用，退出登录时清空。 */
+    private static final java.util.Map<Long, Boolean> ALBUM_SUB_CACHE =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<Long, Boolean>());
 
     private MusicApiClient() {
     }
@@ -211,29 +214,43 @@ public final class MusicApiClient {
         public final int replyCount;
         /** 父评论 ID（楼层回复归属用，0 表示顶层评论） */
         public final long parentCommentId;
+        /** 富文本正文（含 {@code <c0m_cvt j="..."/>} 云端动态表情标签，无则为空串） */
+        public final String richContent;
+        /** 被回复评论的富文本正文（无则为空串） */
+        public final String replyToRichContent;
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked) {
             this(commentId, nickname, content, likedCount, liked, 0L, "", "", "", "", false,
-                    0L, "", 0, 0L);
+                    0L, "", 0, 0L, "", "");
         }
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
                 long time, String timeStr, String replyToNickname, String replyToContent) {
             this(commentId, nickname, content, likedCount, liked, time, timeStr,
-                    replyToNickname, replyToContent, "", false, 0L, "", 0, 0L);
+                    replyToNickname, replyToContent, "", false, 0L, "", 0, 0L, "", "");
         }
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
                 long time, String timeStr, String replyToNickname, String replyToContent,
                 String ipLocation, boolean hot) {
             this(commentId, nickname, content, likedCount, liked, time, timeStr,
-                    replyToNickname, replyToContent, ipLocation, hot, 0L, "", 0, 0L);
+                    replyToNickname, replyToContent, ipLocation, hot, 0L, "", 0, 0L, "", "");
         }
 
         Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
                 long time, String timeStr, String replyToNickname, String replyToContent,
                 String ipLocation, boolean hot, long userId, String avatarUrl,
                 int replyCount, long parentCommentId) {
+            this(commentId, nickname, content, likedCount, liked, time, timeStr,
+                    replyToNickname, replyToContent, ipLocation, hot, userId, avatarUrl,
+                    replyCount, parentCommentId, "", "");
+        }
+
+        Comment(long commentId, String nickname, String content, long likedCount, boolean liked,
+                long time, String timeStr, String replyToNickname, String replyToContent,
+                String ipLocation, boolean hot, long userId, String avatarUrl,
+                int replyCount, long parentCommentId,
+                String richContent, String replyToRichContent) {
             this.commentId = commentId;
             this.nickname = nickname == null ? "" : nickname;
             this.content = content == null ? "" : content;
@@ -249,6 +266,8 @@ public final class MusicApiClient {
             this.avatarUrl = avatarUrl == null ? "" : avatarUrl;
             this.replyCount = Math.max(0, replyCount);
             this.parentCommentId = Math.max(0L, parentCommentId);
+            this.richContent = richContent == null ? "" : richContent;
+            this.replyToRichContent = replyToRichContent == null ? "" : replyToRichContent;
         }
 
         public boolean isMine(long currentUid) {
@@ -942,6 +961,81 @@ public final class MusicApiClient {
         return new AddTracksResult(songIds.size(), 0);
     }
 
+    // ------------------------------------------------------------------
+    // 收藏 / 取消收藏专辑（官方「我的专辑」收藏接口，与加入歌单相互独立）
+    // ------------------------------------------------------------------
+
+    /** 读取本会话内缓存的专辑收藏状态（未知返回 null）。 */
+    @Nullable
+    public static Boolean peekAlbumSubscribed(long albumId) {
+        return albumId > 0L ? ALBUM_SUB_CACHE.get(albumId) : null;
+    }
+
+    /** 清空专辑收藏状态缓存（切换账号 / 退出登录时调用）。 */
+    public static void clearAlbumSubscribedCache() {
+        ALBUM_SUB_CACHE.clear();
+    }
+
+    /**
+     * 查询当前账号是否已收藏指定专辑（{@code /api/album/detail/dynamic}）。
+     * 该状态对应网易云官方「收藏专辑 / 我的专辑」，与是否将曲目加入歌单无关。
+     */
+    public static boolean fetchAlbumSubscribed(Context context, long albumId,
+                                               @Nullable Http.CancelToken token)
+            throws WikiException {
+        requireCredential(context);
+        if (albumId <= 0L) {
+            throw new WikiException(WikiException.Kind.EMPTY, "无效的专辑 ID");
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("id", albumId);
+        } catch (Exception ignored) {
+            // 同上
+        }
+        JSONObject root = NetEaseWeApi.post("/api/album/detail/dynamic", payload,
+                WikiPrefs.cookie(context), token);
+        ensureOk(root, "读取专辑收藏状态");
+        boolean isSub = root.optBoolean("isSub", false);
+        ALBUM_SUB_CACHE.put(albumId, isSub);
+        return isSub;
+    }
+
+    /**
+     * 收藏或取消收藏整张专辑到网易云「我的专辑」（{@code /api/album/sub} / {@code /api/album/unsub}）。
+     * 该操作仅作用于专辑实体本身，不会将专辑曲目写入任何歌单。
+     */
+    public static void setAlbumSubscribed(Context context, long albumId, boolean subscribe,
+                                          @Nullable Http.CancelToken token)
+            throws WikiException {
+        requireCredential(context);
+        if (albumId <= 0L) {
+            throw new WikiException(WikiException.Kind.EMPTY, "无效的专辑 ID");
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("id", albumId);
+            payload.put("t", subscribe ? 1 : 0);
+        } catch (Exception ignored) {
+            // 同上
+        }
+        String path = subscribe ? "/api/album/sub" : "/api/album/unsub";
+        JSONObject root = NetEaseWeApi.post(path, payload, WikiPrefs.cookie(context), token);
+        int code = root == null ? -1 : root.optInt("code", 200);
+        String msg = root == null ? "" : root.optString("message", root.optString("msg", ""));
+        // 幂等兜底：已收藏再次收藏或未收藏再次取消时直接同步最终态
+        if (subscribe && (code == 501 || (msg != null && msg.contains("已收藏")))) {
+            ALBUM_SUB_CACHE.put(albumId, true);
+            return;
+        }
+        if (!subscribe && (code == 501 || (msg != null && msg.contains("未收藏")))) {
+            ALBUM_SUB_CACHE.put(albumId, false);
+            return;
+        }
+        ensureOk(root, subscribe ? "收藏专辑" : "取消收藏专辑");
+        ALBUM_SUB_CACHE.put(albumId, subscribe);
+    }
+
     /** 进程级歌单曲目 ID 轻量缓存：以 (trackUpdateTime, trackCount) 判定是否新鲜，减少重复请求。 */
     private static final class CachedPlaylistTracks {
         final long trackUpdateTime;
@@ -1154,8 +1248,27 @@ public final class MusicApiClient {
             } else {
                 payload.put("cursor", "0");
             }
-            JSONObject root = NetEaseWeApi.post("/api/v2/resource/comments", payload,
-                    WikiPrefs.cookie(context), token);
+            // 优先走 App 端 EAPI `/api/comment/resource/comments/get`：
+            // 网易云 `/api/v2/resource/comments`（含 WEAPI）会把 <c0m_cvt> 云端动态表情剥离成纯文本 [xxx]，
+            // 仅 App 端 `/api/comment/resource/comments/get` 返回官方原始 richContent（纯文本评论为 null，官方表情带 <c0m_cvt>）。
+            JSONObject eapiPayload = new JSONObject();
+            eapiPayload.put("threadId", threadId);
+            eapiPayload.put("pageNo", safePageNo);
+            eapiPayload.put("pageSize", safePageSize);
+            eapiPayload.put("sortType", effectiveSort.sortType);
+            eapiPayload.put("showInner", true);
+            eapiPayload.put("cursor", payload.optString("cursor", "0"));
+            JSONObject root = null;
+            try {
+                root = NetEaseEapi.post("/api/comment/resource/comments/get", eapiPayload,
+                        WikiPrefs.deviceId(context), WikiPrefs.cookie(context), token);
+            } catch (Exception eapiErr) {
+                Log.d(TAG, "EAPI 评论列表降级 WEAPI：" + eapiErr.getMessage());
+            }
+            if (root == null || root.optInt("code", -1) != 200 || root.optJSONObject("data") == null) {
+                root = NetEaseWeApi.post("/api/v2/resource/comments", payload,
+                        WikiPrefs.cookie(context), token);
+            }
             if (root != null && root.optInt("code", -1) == 200) {
                 JSONObject data = root.optJSONObject("data");
                 if (data != null) {
@@ -1218,8 +1331,17 @@ public final class MusicApiClient {
         } catch (Exception ignored) {
             // 同上
         }
-        JSONObject root = NetEaseWeApi.post("/api/resource/comment/floor/get", payload,
-                WikiPrefs.cookie(context), token);
+        JSONObject root = null;
+        try {
+            root = NetEaseEapi.post("/api/resource/comment/floor/get", payload,
+                    WikiPrefs.deviceId(context), WikiPrefs.cookie(context), token);
+        } catch (Exception eapiErr) {
+            Log.d(TAG, "EAPI 楼层回复降级 WEAPI：" + eapiErr.getMessage());
+        }
+        if (root == null || root.optInt("code", -1) != 200 || root.optJSONObject("data") == null) {
+            root = NetEaseWeApi.post("/api/resource/comment/floor/get", payload,
+                    WikiPrefs.cookie(context), token);
+        }
         ensureOk(root, "楼层回复");
         JSONObject data = root.optJSONObject("data");
         if (data == null) {
@@ -1283,10 +1405,12 @@ public final class MusicApiClient {
         if (content.trim().isEmpty()) {
             return null;
         }
+        String richContent = sanitizeOptionalJsonString(item.optString("richContent", ""));
         long time = item.optLong("time", 0L);
         String timeStr = item.optString("timeStr", "").trim();
         String replyNick = "";
         String replyContent = "";
+        String replyRichContent = "";
         JSONArray replied = item.optJSONArray("beReplied");
         if (replied != null && replied.length() > 0) {
             JSONObject firstReply = replied.optJSONObject(0);
@@ -1296,6 +1420,7 @@ public final class MusicApiClient {
                     replyNick = rUser.optString("nickname", "").trim();
                 }
                 replyContent = firstReply.optString("content", "").trim();
+                replyRichContent = sanitizeOptionalJsonString(firstReply.optString("richContent", ""));
             }
         }
         String ipLoc = "";
@@ -1315,7 +1440,16 @@ public final class MusicApiClient {
         return new Comment(item.optLong("commentId", 0L), nickname, content,
                 item.optLong("likedCount", 0L), item.optBoolean("liked", false),
                 time, timeStr, replyNick, replyContent, ipLoc, hot,
-                userId, avatarUrl, replyCount, parentCommentId);
+                userId, avatarUrl, replyCount, parentCommentId,
+                richContent, replyRichContent);
+    }
+
+    private static String sanitizeOptionalJsonString(@Nullable String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        return "null".equalsIgnoreCase(trimmed) ? "" : trimmed;
     }
 
     /**
@@ -1376,6 +1510,8 @@ public final class MusicApiClient {
         if (threadId == null || threadId.isEmpty()) {
             throw new WikiException(WikiException.Kind.EMPTY, "缺少评论目标");
         }
+        String richContent = CommentEmojiRegistry.resolveRichContent(context, text, token);
+        long resourceId = threadResourceId(threadId);
         JSONObject web = new JSONObject();
         JSONObject app = new JSONObject();
         try {
@@ -1385,14 +1521,31 @@ public final class MusicApiClient {
             app.put("threadId", threadId);
             app.put("content", text);
             app.put("resourceType", resourceTypeOf(threadId));
+            if (resourceId > 0L) {
+                app.put("resourceId", String.valueOf(resourceId));
+            }
             app.put("expressionPicId", "-1");
             app.put("bubbleId", "-1");
+
+            if (richContent != null) {
+                web.put("resourceType", resourceTypeOf(threadId));
+                if (resourceId > 0L) {
+                    web.put("resourceId", String.valueOf(resourceId));
+                }
+                web.put("expressionPicId", "-1");
+                web.put("bubbleId", "-1");
+                web.put("richContent", richContent);
+                app.put("richContent", richContent);
+            }
         } catch (Exception ignored) {
             // 字段名固定且都是字符串，理论上不会走到这里
         }
+        // 命中云端动态表情时走官方 v1/resource/comments/add 路径以落库 richContent，普通纯文本保持原路径
+        String webPath = richContent != null ? "/api/v1/resource/comments/add" : "/api/resource/comments/add";
+        String appPath = richContent != null ? "/api/v1/resource/comments/add" : "/api/resource/comments/add";
         // 优先走网页写通道（os=pc + Watchman 170 字符真令牌实测首跳即 200），失败再降级 App 通道
-        JSONObject root = postWrite(context, "/api/resource/comments/add", web,
-                "/api/resource/comments/add", app, "发表评论", false, token);
+        JSONObject root = postWrite(context, webPath, web,
+                appPath, app, "发表评论", false, token);
         int code = root.optInt("code", 200);
         if (code != 200 && code != 0) {
             throw new WikiException(WikiException.Kind.EMPTY, "评论未发布（服务端返回 " + code + "）");
@@ -1404,7 +1557,8 @@ public final class MusicApiClient {
         Log.d(TAG, "评论接口返回成功但无 comment 实体，生成本地乐观回显条目");
         return new Comment(0L, SessionManager.displayName(context), text,
                 0L, false, System.currentTimeMillis(), "刚刚", "", "", "", false,
-                SessionManager.userId(context), SessionManager.avatarUrl(context), 0, 0L);
+                SessionManager.userId(context), SessionManager.avatarUrl(context), 0, 0L,
+                richContent == null ? "" : richContent, "");
     }
 
     /**
@@ -1425,6 +1579,8 @@ public final class MusicApiClient {
         if (threadId == null || threadId.isEmpty() || commentId <= 0L) {
             throw new WikiException(WikiException.Kind.EMPTY, "缺少回复目标");
         }
+        String richContent = CommentEmojiRegistry.resolveRichContent(context, text, token);
+        long resourceId = threadResourceId(threadId);
         JSONObject web = new JSONObject();
         JSONObject app = new JSONObject();
         try {
@@ -1436,14 +1592,30 @@ public final class MusicApiClient {
             app.put("commentId", String.valueOf(commentId));
             app.put("content", text);
             app.put("resourceType", resourceTypeOf(threadId));
+            if (resourceId > 0L) {
+                app.put("resourceId", String.valueOf(resourceId));
+            }
             app.put("expressionPicId", "-1");
             app.put("bubbleId", "-1");
+
+            if (richContent != null) {
+                web.put("resourceType", resourceTypeOf(threadId));
+                if (resourceId > 0L) {
+                    web.put("resourceId", String.valueOf(resourceId));
+                }
+                web.put("expressionPicId", "-1");
+                web.put("bubbleId", "-1");
+                web.put("richContent", richContent);
+                app.put("richContent", richContent);
+            }
         } catch (Exception ignored) {
             // 同上
         }
-        // 同 postComment：优先网页 Watchman 同源通道，失败降级 App 通道
-        JSONObject root = postWrite(context, "/api/v1/comment/reply", web,
-                "/api/resource/comments/reply", app, "回复评论", false, token);
+        // 同 postComment：命中云端动态表情时走官方 v1/resource/comments/reply 路径以落库 richContent
+        String webPath = richContent != null ? "/api/v1/resource/comments/reply" : "/api/v1/comment/reply";
+        String appPath = richContent != null ? "/api/v1/resource/comments/reply" : "/api/resource/comments/reply";
+        JSONObject root = postWrite(context, webPath, web,
+                appPath, app, "回复评论", false, token);
         int code = root.optInt("code", 200);
         if (code != 200 && code != 0) {
             throw new WikiException(WikiException.Kind.EMPTY, "回复未发布（服务端返回 " + code + "）");
@@ -1454,7 +1626,8 @@ public final class MusicApiClient {
         }
         return new Comment(0L, SessionManager.displayName(context), text,
                 0L, false, System.currentTimeMillis(), "刚刚", "", "", "", false,
-                SessionManager.userId(context), SessionManager.avatarUrl(context), 0, commentId);
+                SessionManager.userId(context), SessionManager.avatarUrl(context), 0, commentId,
+                richContent == null ? "" : richContent, "");
     }
 
     /** 根据 threadId 推导网易云 App 通道 resourceType（歌曲=0，专辑=3）。 */

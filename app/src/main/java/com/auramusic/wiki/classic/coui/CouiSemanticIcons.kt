@@ -40,6 +40,7 @@ import io.github.suqi8.coui.kmp.icon.extended.AddFolder
 import io.github.suqi8.coui.kmp.icon.extended.Alarm
 import io.github.suqi8.coui.kmp.icon.extended.Album
 import io.github.suqi8.coui.kmp.icon.extended.Back
+import io.github.suqi8.coui.kmp.icon.extended.Background
 import io.github.suqi8.coui.kmp.icon.extended.Backup
 import io.github.suqi8.coui.kmp.icon.extended.Blocklist
 import io.github.suqi8.coui.kmp.icon.extended.ChevronBackward
@@ -51,9 +52,11 @@ import io.github.suqi8.coui.kmp.icon.extended.Contacts
 import io.github.suqi8.coui.kmp.icon.extended.ContactsCircle
 import io.github.suqi8.coui.kmp.icon.extended.ConvertFile
 import io.github.suqi8.coui.kmp.icon.extended.Copy
+import io.github.suqi8.coui.kmp.icon.extended.Create
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Download
 import io.github.suqi8.coui.kmp.icon.extended.Edit
+import io.github.suqi8.coui.kmp.icon.extended.Email
 import io.github.suqi8.coui.kmp.icon.extended.ExpandLess
 import io.github.suqi8.coui.kmp.icon.extended.ExpandMore
 import io.github.suqi8.coui.kmp.icon.extended.Favorites
@@ -200,6 +203,8 @@ internal object CouiSemanticIcons {
 
     // 账号、通知、设置与系统语义
     val Settings: ImageVector get() = COUIIcons.Settings
+    val Appearance: ImageVector get() = COUIIcons.Background
+    val Creative: ImageVector get() = COUIIcons.Create
     val Theme: ImageVector get() = COUIIcons.Theme
     val Tune: ImageVector get() = COUIIcons.Tune
     val Layers: ImageVector get() = COUIIcons.Layers
@@ -207,7 +212,9 @@ internal object CouiSemanticIcons {
     val Grid: ImageVector get() = COUIIcons.GridView
     val SplitLayout: ImageVector get() = COUIIcons.HorizontalSplit
     val Notification: ImageVector get() = COUIIcons.Alarm
+    val AuditInbox: ImageVector get() = COUIIcons.Email
     val AuditSchedule: ImageVector get() = COUIIcons.Stopwatch
+    val Duration: ImageVector get() = COUIIcons.Timer
     val Recent: ImageVector get() = COUIIcons.Recent
     val Calendar: ImageVector get() = COUIIcons.Months
     val Tasks: ImageVector get() = COUIIcons.Tasks
@@ -227,7 +234,12 @@ internal object CouiSemanticIcons {
     val Show: ImageVector get() = COUIIcons.Show
     val Hide: ImageVector get() = COUIIcons.Hide
 
-    // 项目专用高辨识度 VectorDrawable（COUI 图标库无精确对应时保留）
+    // 项目专用高辨识度 VectorDrawable（避免 COUI 图标库语义偏离或重复）
+    val NotificationRes: Int = R.drawable.ic_notifications
+    val PaletteRes: Int = R.drawable.ic_palette
+    val ScenesRes: Int = R.drawable.ic_category
+    val FactCheckRes: Int = R.drawable.ic_fact_check
+    val RejectRuleRes: Int = R.drawable.ic_rule
     val GestureTapRes: Int = R.drawable.ic_gesture_tap
     val MotionRes: Int = R.drawable.ic_motion
     val VibrationRes: Int = R.drawable.ic_vibration

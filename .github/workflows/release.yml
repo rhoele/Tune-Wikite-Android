@@ -8,8 +8,9 @@
 #   KEYSTORE_PASSWORD    keystore 口令
 #   KEY_ALIAS            密钥别名
 #   KEY_PASSWORD         密钥口令
-# 可选仓库 Variables：
-#   FCM_SERVER_BASE_URL  推送服务地址（https://…，留空表示不启用推送）
+# 可选仓库 Variables（v1.3.0 默认关闭公开远程 FCM，两项均留空即可）：
+#   ENABLE_FCM           设为 true 才启用远程 FCM（留空或 false 表示禁用）
+#   FCM_SERVER_BASE_URL  推送服务地址（https://…，需配合 ENABLE_FCM=true）
 
 name: Build Release APK
 
@@ -80,8 +81,9 @@ jobs:
 
       - name: Build release APK
         env:
+          ENABLE_FCM: ${{ vars.ENABLE_FCM }}
           FCM_SERVER_BASE_URL: ${{ vars.FCM_SERVER_BASE_URL }}
-        run: ./gradlew assembleRelease --stacktrace
+        run: ./gradlew assembleRelease "-PENABLE_FCM=${ENABLE_FCM:-false}" "-PFCM_SERVER_BASE_URL=${FCM_SERVER_BASE_URL:-}" --stacktrace
 
       - name: Verify signature and checksum
         run: |
@@ -90,7 +92,8 @@ jobs:
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)
           test -n "$APKSIGNER" || { echo "::error::未找到 apksigner"; exit 1; }
           "$APKSIGNER" verify --verbose --print-certs "$APK"
-          OUT="TuneWikite-${GITHUB_REF_NAME}-release.apk"
+          SAFE_REF="${GITHUB_REF_NAME//\//-}"
+          OUT="TuneWikite-${SAFE_REF}-release.apk"
           cp "$APK" "$OUT"
           sha256sum "$OUT" | tee SHA256SUMS.txt
 

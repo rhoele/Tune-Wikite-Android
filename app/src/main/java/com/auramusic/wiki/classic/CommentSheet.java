@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -67,6 +68,9 @@ final class CommentSheet {
         Runnable onReplyChanged;
         /** 各顶层评论的楼层回复展开态缓存。 */
         final java.util.Map<Long, FloorCache> floors = new java.util.HashMap<>();
+        /** 云端评论表情字典缓存（用于内联渲染与表情面板）。 */
+        java.util.Map<String, CommentEmojiRegistry.EmojiEntry> emojiCatalog =
+                java.util.Collections.emptyMap();
     }
 
     private static final class FloorCache {
@@ -179,6 +183,7 @@ final class CommentSheet {
         titleRow.addView(openWeb);
 
         final PageState state = new PageState();
+        state.emojiCatalog = CommentEmojiRegistry.peekCloudCatalog(activity);
 
         // 排序切换栏 + 刷新按钮（推荐 / 最热 / 最新）
         LinearLayout sortRow = new LinearLayout(activity);
@@ -456,6 +461,31 @@ final class CommentSheet {
         sendLp.leftMargin = dp(activity, 8);
         compose.addView(send, sendLp);
 
+        // 输入框原地内联渲染官方云端图片表情与高清小黄脸（零重复预览条）
+        final CommentEmojiUi.InlineInputDecorator inlineEmoji =
+                new CommentEmojiUi.InlineInputDecorator(input);
+        inlineEmoji.updateCatalog(state.emojiCatalog);
+
+        // 工具行：表情开关 + 填入固定评论
+        LinearLayout toolsRow = new LinearLayout(activity);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams toolsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        toolsLp.topMargin = dp(activity, 6);
+        root.addView(toolsRow, toolsLp);
+
+        final CommentEmojiUi.PickerController[] emojiPickerBox = new CommentEmojiUi.PickerController[1];
+        CommentEmojiUi.PickerController emojiPicker = new CommentEmojiUi.PickerController(
+                activity, input, () -> {
+            if (!state.typing) {
+                SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
+            }
+        });
+        emojiPickerBox[0] = emojiPicker;
+        emojiPicker.updateGroups(state.emojiCatalog, state.emojiCatalog.isEmpty());
+        toolsRow.addView(emojiPicker.toggleChip);
+
         // 设置页里已保存的固定评论直接预填，用户可改完再发；并附「填入固定评论」一键复位入口
         final String[] currentFixed = {WikiPrefs.fixedComment(activity, activeAlbum[0])};
         final TextView fillFixedBtn = new TextView(activity);
@@ -467,7 +497,7 @@ final class CommentSheet {
         fillFixedBtn.setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4));
         LinearLayout.LayoutParams fillLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        fillLp.topMargin = dp(activity, 4);
+        fillLp.leftMargin = dp(activity, 8);
         fillFixedBtn.setOnClickListener(v -> {
             HapticsManager.tap(v);
             String tpl = currentFixed[0].trim();
@@ -476,11 +506,17 @@ final class CommentSheet {
                 input.setSelection(tpl.length());
             }
         });
-        root.addView(fillFixedBtn, fillLp);
+        toolsRow.addView(fillFixedBtn, fillLp);
+
+        LinearLayout.LayoutParams pickerLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pickerLp.topMargin = dp(activity, 8);
+        root.addView(emojiPicker.panelView, pickerLp);
 
         Runnable syncInputState = () -> {
             CharSequence cur = input.getText();
-            String trimmed = cur == null ? "" : cur.toString().trim();
+            String rawText = cur == null ? "" : cur.toString();
+            String trimmed = rawText.trim();
             int len = trimmed.length();
             boolean overLimit = len > MusicApiClient.MAX_COMMENT_LENGTH;
             CommentRateLimiter.Status st = CommentRateLimiter.status(activity);
@@ -577,6 +613,7 @@ final class CommentSheet {
                 return;
             }
             send.setEnabled(false);
+            emojiPicker.hide();
             Feedback.show(root, R.string.comment_sending);
             final Http.CancelToken postToken = state.token;
             final String sendThread = activeThread[0];
@@ -628,7 +665,12 @@ final class CommentSheet {
                                 state.total = Math.max(state.total + 1, state.items.size());
                             }
                             render(activity, list, scroll, sendThread, dialog, state);
-                            SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                            if (scroll.getParent() instanceof ViewGroup) {
+                    SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
+                            scroll, list, 0.90f, 72);
+                } else {
+                    SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                }
                             scroll.smoothScrollTo(0, 0);
                         } else {
                             loadPage(activity, list, scroll, sendThread, dialog, state, true);
@@ -670,11 +712,14 @@ final class CommentSheet {
             boolean typing = ime > 0;
             if (typing != state.typing) {
                 state.typing = typing;
+                if (typing) {
+                    emojiPicker.hide();
+                }
                 // 打字期间收起评论列表，把空间留给输入；收起键盘后恢复列表
                 scroll.setVisibility(typing ? View.GONE : View.VISIBLE);
                 divider.setVisibility(typing ? View.GONE : View.VISIBLE);
                 if (!typing) {
-                    SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                    SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
                 }
             }
             v.setPadding(pad, v.getPaddingTop(), pad,
@@ -684,7 +729,7 @@ final class CommentSheet {
         dialog.show();
 
         showLoading(activity, list);
-        SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+        SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
         dialog.setOnDismissListener(d -> {
             cooldownHandler.removeCallbacks(cooldownTick[0]);
             if (state.token != null) {
@@ -692,6 +737,25 @@ final class CommentSheet {
             }
         });
         loadPage(activity, list, scroll, activeThread[0], dialog, state, true);
+        // 静默补齐/刷新完整云端评论表情字典（供表情面板分组与列表内联图标使用）
+        IO.execute(() -> {
+            java.util.Map<String, CommentEmojiRegistry.EmojiEntry> loaded =
+                    CommentEmojiRegistry.loadCloudCatalog(activity, sheetToken);
+            activity.runOnUiThread(() -> {
+                if (!dialog.isShowing() || activity.isFinishing()) {
+                    return;
+                }
+                if (!loaded.isEmpty()) {
+                    state.emojiCatalog = loaded;
+                }
+                emojiPicker.updateGroups(state.emojiCatalog, false);
+                inlineEmoji.updateCatalog(state.emojiCatalog);
+                syncInputState.run();
+                if (!state.items.isEmpty()) {
+                    render(activity, list, scroll, activeThread[0], dialog, state);
+                }
+            });
+        });
     }
 
     /**
@@ -748,7 +812,12 @@ final class CommentSheet {
                         showError(activity, list, failure);
                     } else {
                         Feedback.showLong(list, failure);
-                        SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                        if (scroll.getParent() instanceof ViewGroup) {
+                    SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
+                            scroll, list, 0.90f, 72);
+                } else {
+                    SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                }
                     }
                     return;
                 }
@@ -777,7 +846,12 @@ final class CommentSheet {
                 } else {
                     render(activity, list, scroll, threadId, dialog, state);
                 }
-                SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                if (scroll.getParent() instanceof ViewGroup) {
+                    SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
+                            scroll, list, 0.90f, 72);
+                } else {
+                    SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+                }
                 // 发布评论期间用户点了发送：这里补一次从头刷新，才能看到刚发的评论
                 if (state.pendingReset) {
                     state.pendingReset = false;
@@ -945,11 +1019,12 @@ final class CommentSheet {
                 TextView reply = new TextView(activity);
                 String prefix = comment.replyToNickname.isEmpty()
                         ? "" : "@" + comment.replyToNickname + "：";
-                reply.setText(prefix + comment.replyToContent);
                 reply.setTextAppearance(com.google.android.material.R.style
                         .TextAppearance_Material3_BodySmall);
                 reply.setTextColor(MaterialColors.getColor(reply,
                         com.google.android.material.R.attr.colorOnSurfaceVariant));
+                CommentEmojiUi.bindEmojiText(reply, prefix,
+                        comment.replyToRichContent, comment.replyToContent, state.emojiCatalog);
                 reply.setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 8), dp(activity, 4));
                 reply.setBackground(SheetChrome.rounded(reply,
                         com.google.android.material.R.attr.colorSurfaceContainerLow, 8));
@@ -961,12 +1036,13 @@ final class CommentSheet {
             }
 
             TextView content = new TextView(activity);
-            content.setText(comment.content);
             content.setTextAppearance(com.google.android.material.R.style
                     .TextAppearance_Material3_BodyMedium);
             content.setTextColor(MaterialColors.getColor(content,
                     com.google.android.material.R.attr.colorOnSurface));
             content.setLineSpacing(0f, 1.15f);
+            CommentEmojiUi.bindEmojiText(content, "",
+                    comment.richContent, comment.content, state.emojiCatalog);
             LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1086,10 +1162,11 @@ final class CommentSheet {
                             ? activity.getString(R.string.unknown_creator) : floor.nickname;
                     String prefix = floor.replyToNickname.isEmpty()
                             ? nick + "：" : nick + " 回复 @" + floor.replyToNickname + "：";
-                    rowTv.setText(prefix + floor.content);
                     rowTv.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
                     rowTv.setTextColor(MaterialColors.getColor(rowTv,
                             com.google.android.material.R.attr.colorOnSurface));
+                    CommentEmojiUi.bindEmojiText(rowTv, prefix,
+                            floor.richContent, floor.content, state.emojiCatalog);
                     rowTv.setPadding(0, dp(activity, i > 0 ? 4 : 0), 0, dp(activity, 2));
                     rowTv.setOnClickListener(v -> {
                         HapticsManager.tap(v);

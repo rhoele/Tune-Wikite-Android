@@ -3,6 +3,8 @@ package com.auramusic.wiki.classic
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -20,6 +22,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -160,6 +164,7 @@ internal fun CouiAudioPreviewSheet(
     onMinimize: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onAddToPlaylist: (AudioPreviewController.Track?) -> Unit,
+    onAddAlbumToPlaylist: () -> Unit = {},
     onAddSelectedToPlaylist: (List<Long>) -> Unit = {},
     onComment: (CommentRequest) -> Unit,
 ) {
@@ -182,6 +187,26 @@ internal fun CouiAudioPreviewSheet(
     var selectionMode by remember(tracks, show) { mutableStateOf(false) }
     val selectedIndices = remember(tracks, show) { mutableStateListOf<Int>() }
     var showCommentTargetPicker by remember(tracks, show) { mutableStateOf(false) }
+    var showPlaylistTargetPicker by remember(tracks, show) { mutableStateOf(false) }
+    var albumSubscribed by remember(albumId, show) {
+        mutableStateOf<Boolean?>(MusicApiClient.peekAlbumSubscribed(albumId))
+    }
+    LaunchedEffect(show, albumId) {
+        if (show && albumId > 0L && WikiPrefs.hasCookie(context)) {
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching {
+                    MusicApiClient.fetchAlbumSubscribed(
+                        context.applicationContext,
+                        albumId,
+                        Http.CancelToken(),
+                    )
+                }.getOrNull()
+            }
+            if (fetched != null) {
+                albumSubscribed = fetched
+            }
+        }
+    }
     val activeSession = show || minimized
 
     DisposableEffect(activeSession, tracks, startIndex) {
@@ -397,6 +422,8 @@ internal fun CouiAudioPreviewSheet(
             val fromBottomPx = (col.size.height.toFloat() - localPos.y).coerceAtLeast(0f)
             onCoverBottomOffsetChanged?.invoke(fromBottomPx, cov.size.width.toFloat())
         }
+        val compactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
+        val sheetScroll = androidx.compose.foundation.rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -405,6 +432,7 @@ internal fun CouiAudioPreviewSheet(
                     emitCoverBottomOffset()
                 }
                 .navigationBarsPadding()
+                .then(if (compactLand) Modifier.verticalScroll(sheetScroll) else Modifier)
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 16.dp),
         ) {
@@ -634,16 +662,96 @@ internal fun CouiAudioPreviewSheet(
                     val trackForComment = current
                     val resolvedAlbumName = albumName.ifBlank { stringResource(R.string.unknown_song) }
                     val resolvedTrackName = trackForComment?.name.orEmpty().ifBlank { stringResource(R.string.unknown_song) }
+                    val hostActivity = context as? Activity
+                    val compactActions = albumId > 0L
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PageActionButton(
-                            text = stringResource(R.string.form_action_playlist),
-                            iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Playlist,
-                            kind = PageActionKind.Tonal,
-                            accent = colors.primary,
-                            enabled = current != null || albumId > 0L,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onAddToPlaylist(current) },
-                        )
+                        // 多曲专辑加入歌单：对齐评论按钮交互，弹出菜单明确选择「当前曲目加入歌单」或「全部曲目加入歌单」；单曲直达歌单
+                        val playlistClickState = io.github.suqi8.coui.kmp.basic.rememberPreciseClickState()
+                        Box(modifier = Modifier.weight(1f)) {
+                            PageActionButton(
+                                text = stringResource(R.string.form_action_playlist),
+                                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Playlist,
+                                kind = PageActionKind.Tonal,
+                                accent = colors.primary,
+                                small = compactActions,
+                                enabled = current != null || albumId > 0L,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .preciseClickAnchor(playlistClickState),
+                                onClick = {
+                                    if (multiTrack && albumId > 0L && trackForComment != null) {
+                                        showPlaylistTargetPicker = true
+                                    } else if (trackForComment != null) {
+                                        onAddToPlaylist(trackForComment)
+                                    } else if (albumId > 0L) {
+                                        onAddAlbumToPlaylist()
+                                    }
+                                },
+                            )
+                            val playlistPopupItems = remember(resolvedTrackName, queue.size) {
+                                listOf(
+                                    context.getString(R.string.audio_playlist_song, resolvedTrackName),
+                                    context.getString(R.string.audio_playlist_album, queue.size),
+                                )
+                            }
+                            io.github.suqi8.coui.kmp.overlay.OverlayListPopup(
+                                show = showPlaylistTargetPicker && multiTrack && albumId > 0L && trackForComment != null,
+                                popupPositionProvider = io.github.suqi8.coui.kmp.basic.ListPopupDefaults.ContextMenuPositionProvider,
+                                preciseClickState = playlistClickState,
+                                onDismissRequest = { showPlaylistTargetPicker = false },
+                            ) {
+                                io.github.suqi8.coui.kmp.basic.ListPopupColumn {
+                                    playlistPopupItems.forEachIndexed { idx, label ->
+                                        io.github.suqi8.coui.kmp.basic.DropdownImpl(
+                                            text = label,
+                                            optionSize = playlistPopupItems.size,
+                                            isSelected = false,
+                                            index = idx,
+                                            onSelectedIndexChange = { which ->
+                                                showPlaylistTargetPicker = false
+                                                if (which == 0 && trackForComment != null) {
+                                                    onAddToPlaylist(trackForComment)
+                                                } else {
+                                                    onAddAlbumToPlaylist()
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (albumId > 0L) {
+                            val isSub = albumSubscribed == true
+                            PageActionButton(
+                                text = stringResource(
+                                    if (isSub) R.string.album_collected_short
+                                    else R.string.album_collect_short,
+                                ),
+                                iconVector = if (isSub) {
+                                    com.auramusic.wiki.classic.coui.CouiSemanticIcons.FavoritesFill
+                                } else {
+                                    com.auramusic.wiki.classic.coui.CouiSemanticIcons.Favorites
+                                },
+                                kind = PageActionKind.Tonal,
+                                accent = if (isSub) colors.green else colors.violet,
+                                small = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (hostActivity != null) {
+                                        val desired = albumSubscribed?.let { !it }
+                                        ContributionActions.toggleAlbumCollect(
+                                            hostActivity,
+                                            albumId,
+                                            resolvedAlbumName,
+                                            hostActivity.window.decorView,
+                                            desired,
+                                        ) { nextSub ->
+                                            albumSubscribed = nextSub
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         // 单曲 / 专辑评论选择：通过 rememberPreciseClickState + preciseClickAnchor 跟踪真实点击位置弹出
                         val commentClickState = io.github.suqi8.coui.kmp.basic.rememberPreciseClickState()
                         Box(modifier = Modifier.weight(1f)) {
@@ -652,6 +760,7 @@ internal fun CouiAudioPreviewSheet(
                                 iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Comment,
                                 kind = PageActionKind.Tonal,
                                 accent = colors.azure,
+                                small = compactActions,
                                 enabled = current != null || albumId > 0L,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -746,19 +855,18 @@ internal fun CouiAudioPreviewSheet(
                         Text(
                             text = stringResource(R.string.action_clear),
                             style = COUITheme.textStyles.bodyS,
-                            color = colors.labelSecondary,
+                            color = if (selectedIndices.isNotEmpty()) colors.labelSecondary else colors.disable,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
+                                .clickable(enabled = selectedIndices.isNotEmpty()) {
                                     haptic(CouiHapticEffect.Switch)
                                     selectedIndices.clear()
-                                    selectionMode = false
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                         )
                         Spacer(Modifier.weight(1f))
                         PageActionButton(
-                            text = stringResource(R.string.playlist_add_selected, selectedIndices.size),
+                            text = stringResource(R.string.audio_add_selected_to_playlist, selectedIndices.size),
                             iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Playlist,
                             kind = PageActionKind.Primary,
                             small = true,
@@ -818,7 +926,7 @@ internal fun CouiAudioPreviewSheet(
                 state = queueListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 240.dp)
+                    .heightIn(max = if (compactLand) 156.dp else 240.dp)
                     .couiSheetFadingEdges(queueListState),
             ) {
                 itemsIndexed(queue) { index, track ->
@@ -1813,14 +1921,31 @@ internal fun rememberCouiAudioShellState(
     }
     DisposableEffect(activeCoverUrl) {
         var alive = true
-        if (sharedCoverRaw == null && !activeCoverUrl.isNullOrEmpty() && CoverLoader.canLoad(activeCoverUrl)) {
+        var retryRunnable: Runnable? = null
+        val retryDelaysMs = longArrayOf(1200L, 2600L)
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        fun requestCover(attempt: Int) {
+            if (!alive || activeCoverUrl.isNullOrEmpty() || !CoverLoader.canLoad(activeCoverUrl)) return
             CoverLoader.get().loadBitmapAsync(activeCoverUrl, 200) { loaded ->
-                if (alive && loaded != null && !loaded.isRecycled) {
+                if (!alive) return@loadBitmapAsync
+                if (loaded != null && !loaded.isRecycled) {
                     sharedCoverRaw = loaded
+                } else if (attempt < retryDelaysMs.size) {
+                    val next = Runnable { requestCover(attempt + 1) }
+                    retryRunnable = next
+                    mainHandler.postDelayed(next, retryDelaysMs[attempt])
                 }
             }
         }
-        onDispose { alive = false }
+        if (sharedCoverRaw == null && !activeCoverUrl.isNullOrEmpty() && CoverLoader.canLoad(activeCoverUrl)) {
+            requestCover(0)
+        }
+        onDispose {
+            alive = false
+            retryRunnable?.let { mainHandler.removeCallbacks(it) }
+            retryRunnable = null
+        }
     }
     val sharedCoverBitmap: ImageBitmap? = remember(sharedCoverRaw) {
         val bmp = sharedCoverRaw
@@ -2030,12 +2155,13 @@ internal fun CouiShellAudioSheetsHost(
                 onDismissAudio()
             },
             onAddToPlaylist = { track ->
-                if (activity != null) {
-                    if (req.albumId > 0L) {
-                        PlaylistManager.addAlbum(activity, req.albumId, req.albumName)
-                    } else if (track != null) {
-                        PlaylistManager.addSong(activity, track.id, track.name)
-                    }
+                if (activity != null && track != null) {
+                    PlaylistManager.addSong(activity, track.id, track.name)
+                }
+            },
+            onAddAlbumToPlaylist = {
+                if (activity != null && req.albumId > 0L) {
+                    PlaylistManager.addAlbum(activity, req.albumId, req.albumName)
                 }
             },
             onAddSelectedToPlaylist = { ids ->

@@ -277,7 +277,7 @@ private fun CouiDownloadSettingsScreen(
         }
 
         item(key = "dl_auto") {
-            PreferenceCategory(title = stringResource(R.string.download_auto_threshold))
+            PreferenceCategory(title = stringResource(R.string.download_section_auto_clean))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 CardListGroup {
                     item {
@@ -292,7 +292,7 @@ private fun CouiDownloadSettingsScreen(
                                 }
                             },
                             title = stringResource(R.string.download_auto_threshold),
-                            summary = stringResource(R.string.download_threshold_sheet_desc),
+                            summary = stringResource(R.string.download_auto_threshold_coui_desc),
                             startAction = { CouiRowVectorIcon(CouiSemanticIcons.Filter, colors.green) },
                             endActions = {
                                 Text(
@@ -315,7 +315,7 @@ private fun CouiDownloadSettingsScreen(
                                     DownloadStore.maybeAutoClean(context)
                                     refresh++
                                 },
-                                title = stringResource(R.string.download_auto_threshold),
+                                title = stringResource(R.string.download_auto_threshold_slider_title),
                                 valueText = thresholdLabel(thresholdMb),
                                 valueRange = 0.5f..10f,
                                 steps = 18,
@@ -334,7 +334,7 @@ private fun CouiDownloadSettingsScreen(
                                 }
                             },
                             title = stringResource(R.string.download_auto_days),
-                            summary = stringResource(R.string.download_period_sheet_desc),
+                            summary = stringResource(R.string.download_auto_days_coui_desc),
                             startAction = { CouiRowVectorIcon(CouiSemanticIcons.Recent, colors.cyan) },
                             endActions = {
                                 Text(
@@ -357,7 +357,7 @@ private fun CouiDownloadSettingsScreen(
                                     DownloadStore.maybeAutoClean(context)
                                     refresh++
                                 },
-                                title = stringResource(R.string.download_auto_days),
+                                title = stringResource(R.string.download_auto_days_slider_title),
                                 valueText = periodLabel(days),
                                 valueRange = 1f..90f,
                                 steps = 88,

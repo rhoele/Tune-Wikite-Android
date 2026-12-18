@@ -24,6 +24,8 @@ public enum ContributionAction {
     FORM_PREVIEW("form_preview"),
     /** 加入歌单（按设置页的「固定歌单 / 每次选择」执行） */
     ADD_TO_PLAYLIST("add_playlist"),
+    /** 收藏或取消收藏整张专辑到「我的专辑」（与加入歌单相互独立） */
+    COLLECT_ALBUM("collect_album"),
     /** 打开音频预览播放器（以当前页可播放条目为队列） */
     AUDIO_PREVIEW("audio_preview"),
     /** 智能打开评论区：单曲/单曲专辑进单曲评论，多曲专辑进专辑评论（均可在抽屉内一键切换） */
@@ -86,9 +88,9 @@ public enum ContributionAction {
         return this == AUDIO_PREVIEW || this == ADD_TO_PLAYLIST;
     }
 
-    /** 该动作是否只能作用于专辑类目标（专辑）。 */
+    /** 该动作是否只能作用于专辑类目标（专辑 / 已通过补充专辑）。 */
     public boolean requiresAlbum() {
-        return this == ALBUM_COMMENTS || this == ALBUM_FIXED_COMMENT;
+        return this == ALBUM_COMMENTS || this == ALBUM_FIXED_COMMENT || this == COLLECT_ALBUM;
     }
 
     /**
@@ -96,9 +98,9 @@ public enum ContributionAction {
      *
      * <p>手势权限边界：
      * <ul>
-     *   <li>公开发布类（固定评论）：仅允许单击与长按，禁止双击与左右滑动防误发；</li>
-     *   <li>滑动操作（左滑 / 右滑）：开放全部非公开发布类动作（音频预览、加入歌单、智能评论、
-     *       查看表单、复制链接、打开网页 / App 及显式单曲/专辑评论）；</li>
+     *   <li>公开发布类（固定评论）：全部 5 种手势均支持绑定，配合「手势发固定评论前确认」防误触；</li>
+     *   <li>滑动操作（左滑 / 右滑）：开放全部动作（音频预览、加入歌单、智能评论、
+     *       固定评论、查看表单、复制链接、打开网页 / App 及显式单曲/专辑评论）；</li>
      *   <li>基础操作（单击 / 双击 / 长按）：保留全部非滑动专属基础动作。</li>
      * </ul>
      */
@@ -108,9 +110,6 @@ public enum ContributionAction {
         }
         if (gesture == null) {
             return false;
-        }
-        if (isPublishing()) {
-            return gesture == ContributionGesture.TAP || gesture == ContributionGesture.LONG_PRESS;
         }
         if (ContributionGesture.isSwipe(gesture)) {
             return true;

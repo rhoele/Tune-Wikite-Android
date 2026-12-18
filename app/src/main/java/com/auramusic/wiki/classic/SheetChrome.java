@@ -126,8 +126,9 @@ final class SheetChrome {
                     reserved += mlp.topMargin + mlp.bottomMargin;
                 }
             }
-            int available = Math.max(dp(activity, minDp), maxTotal - reserved);
-            int height = Math.min(available, Math.max(dp(activity, minDp), content.getHeight()));
+            int rawAvailable = Math.max(0, maxTotal - reserved);
+            int safeMin = Math.min(dp(activity, minDp), rawAvailable);
+            int height = Math.min(rawAvailable, Math.max(safeMin, content.getHeight()));
             ViewGroup.LayoutParams lp = scroll.getLayoutParams();
             if (lp != null && lp.height != height) {
                 lp.height = height;

@@ -28,9 +28,10 @@ final class FcmTokenUploader {
     private FcmTokenUploader() {
     }
 
-    /** 上报令牌；未配置服务地址或令牌为空时静默跳过 */
+    /** 上报令牌；未启用远程推送、未配置服务地址或令牌为空时静默跳过 */
     static void upload(Context context, String token) {
-        if (context == null || token == null || token.trim().isEmpty()) {
+        if (context == null || token == null || token.trim().isEmpty()
+                || !FcmManager.isFeatureEnabled()) {
             return;
         }
         final String baseUrl = BuildConfig.FCM_SERVER_BASE_URL == null
@@ -88,7 +89,7 @@ final class FcmTokenUploader {
         final Context app = context.getApplicationContext();
         final String baseUrl = BuildConfig.FCM_SERVER_BASE_URL == null
                 ? "" : BuildConfig.FCM_SERVER_BASE_URL.trim();
-        if (baseUrl.isEmpty() || !FcmManager.isConfigured(app)) {
+        if (!FcmManager.isFeatureEnabled() || baseUrl.isEmpty() || !FcmManager.isConfigured(app)) {
             WikiPrefs.setFcmUploadedToken(app, "");
             return;
         }

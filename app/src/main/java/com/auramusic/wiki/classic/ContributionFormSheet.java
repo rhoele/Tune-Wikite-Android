@@ -116,16 +116,20 @@ final class ContributionFormSheet {
         meta.setGravity(Gravity.CENTER_VERTICAL);
         meta.setPadding(0, dp(activity, 6), 0, 0);
 
-        TextView artist = new TextView(activity);
         String artistText = item.displayArtist();
-        artist.setText(artistText.isEmpty()
-                ? activity.getString(R.string.form_unknown_artist) : artistText);
-        artist.setTextIsSelectable(true);
-        artist.setTextAppearance(com.google.android.material.R.style
-                .TextAppearance_Material3_BodyMedium);
-        artist.setTextColor(MaterialColors.getColor(artist,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
-        meta.addView(artist);
+        boolean showArtist = !artistText.isEmpty()
+                || item.routeType() != NetEaseWikiClient.TYPE_ARTIST;
+        if (showArtist) {
+            TextView artist = new TextView(activity);
+            artist.setText(artistText.isEmpty()
+                    ? activity.getString(R.string.form_unknown_artist) : artistText);
+            artist.setTextIsSelectable(true);
+            artist.setTextAppearance(com.google.android.material.R.style
+                    .TextAppearance_Material3_BodyMedium);
+            artist.setTextColor(MaterialColors.getColor(artist,
+                    com.google.android.material.R.attr.colorOnSurfaceVariant));
+            meta.addView(artist);
+        }
 
         TextView status = new TextView(activity);
         status.setText(Contribution.statusName(item.status));
@@ -140,7 +144,7 @@ final class ContributionFormSheet {
                 com.google.android.material.R.attr.colorOnSecondaryContainer));
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusLp.leftMargin = dp(activity, 8);
+        statusLp.leftMargin = showArtist ? dp(activity, 8) : 0;
         meta.addView(status, statusLp);
 
         int typeLabel = NetEaseWikiClient.typeLabelRes(item.routeType());
@@ -351,7 +355,7 @@ final class ContributionFormSheet {
         java.util.List<String> shortTags = new java.util.ArrayList<>();
         java.util.List<String> longBlocks = new java.util.ArrayList<>();
         for (String content : contents) {
-            String shown = displayContent(activity, content);
+            String shown = formatDisplayContent(activity, fieldName, content);
             if (shouldShowExplicitCopyButton(fieldName, shown)) {
                 longBlocks.add(shown);
             } else if (!shown.isEmpty()) {
@@ -561,28 +565,140 @@ final class ContributionFormSheet {
         body.addView(view);
     }
 
-    /** 明细内容的可读化：艺人数组转名称、图片 JSON 转数量，其余保持原始文本。 */
-    private static String displayContent(Activity activity, String content) {
+    /**
+     * 明细内容的可读化（双 UI 共用）：
+     * <ul>
+     *   <li>艺人 / 标签 / 曲目对象数组提取人可读名称；</li>
+     *   <li>图片 JSON 按真实原图/1:1 裁剪与有效图片键计数，不再误把元数据键数当图片张数；</li>
+     *   <li>单层对象优先提取可读名称字段，避免直接把原始 JSON 甩到界面；</li>
+     *   <li>艺人「类型 / 地区」若下发纯数字枚举码，映射为官方中文表述。</li>
+     * </ul>
+     */
+    static String formatDisplayContent(Context context, @androidx.annotation.Nullable String fieldName,
+                                       @androidx.annotation.Nullable String content) {
         String value = content == null ? "" : content.trim();
+        if (value.isEmpty() || "null".equalsIgnoreCase(value)) {
+            return "";
+        }
+        String field = fieldName == null ? "" : fieldName.trim();
         if (value.startsWith("[")) {
             try {
-                String names = namesFromArray(new org.json.JSONArray(value));
+                org.json.JSONArray arr = new org.json.JSONArray(value);
+                String names = namesFromArray(arr);
                 if (!names.isEmpty()) {
                     return names;
+                }
+                if (arr.length() > 0 && looksLikeImagePayload(value)) {
+                    return arr.length() == 1
+                            ? context.getString(R.string.form_image_single)
+                            : context.getString(R.string.form_image_files, arr.length());
                 }
             } catch (Exception ignored) {
                 // 不是合法 JSON 数组：按原文展示
             }
         }
-        if (value.startsWith("{") && value.contains("nosKey")) {
+        if (value.startsWith("{")) {
             try {
-                int count = new org.json.JSONObject(value).length();
-                return activity.getString(R.string.form_image_files, count);
+                org.json.JSONObject obj = new org.json.JSONObject(value);
+                if (looksLikeImagePayload(value)) {
+                    return describeImageObject(context, obj);
+                }
+                String extracted = extractReadableObjectText(obj);
+                if (!extracted.isEmpty()) {
+                    return mapFieldEnumIfNeeded(field, extracted);
+                }
             } catch (Exception ignored) {
-                // 同上
+                // 非法 JSON 回退原文
             }
         }
-        return pretty(value);
+        return mapFieldEnumIfNeeded(field, pretty(value));
+    }
+
+    private static boolean looksLikeImagePayload(String raw) {
+        return raw.contains("nosKey") || raw.contains("NosKey")
+                || raw.contains("picUrl") || raw.contains("imgUrl")
+                || raw.contains("img1v1Url");
+    }
+
+    private static String describeImageObject(Context context, org.json.JSONObject obj) {
+        boolean hasRaw = false;
+        boolean hasSquare = false;
+        int imageKeyCount = 0;
+        java.util.Iterator<String> keys = obj.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            String v = obj.optString(k, "").trim();
+            if (v.isEmpty() || "null".equalsIgnoreCase(v)) {
+                continue;
+            }
+            String lower = k.toLowerCase(Locale.ROOT);
+            boolean isImgKey = lower.contains("noskey") || lower.contains("picurl")
+                    || lower.contains("imgurl") || lower.endsWith("url");
+            if (!isImgKey) {
+                continue;
+            }
+            imageKeyCount++;
+            if (lower.contains("1v1") || lower.contains("square") || lower.contains("crop")) {
+                hasSquare = true;
+            } else if (lower.contains("raw") || lower.contains("origin")
+                    || lower.equals("noskey") || lower.equals("picurl")) {
+                hasRaw = true;
+            }
+        }
+        if (hasRaw && hasSquare) {
+            return context.getString(R.string.form_image_raw_and_square);
+        }
+        if (imageKeyCount <= 1) {
+            return context.getString(R.string.form_image_single);
+        }
+        return context.getString(R.string.form_image_files, imageKeyCount);
+    }
+
+    private static String extractReadableObjectText(org.json.JSONObject obj) {
+        String[] keys = {"name", "label", "title", "artistName", "songName",
+                "albumName", "tagName", "value", "text", "desc"};
+        for (String key : keys) {
+            String v = obj.optString(key, "").trim();
+            if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) {
+                return v;
+            }
+        }
+        return "";
+    }
+
+    static String mapFieldEnumIfNeeded(String fieldName, String value) {
+        if (fieldName.isEmpty() || value.isEmpty()) {
+            return value;
+        }
+        if (fieldName.contains("地区")) {
+            switch (value) {
+                case "7":
+                    return "华语";
+                case "96":
+                    return "欧美";
+                case "8":
+                    return "日本";
+                case "16":
+                    return "韩国";
+                case "0":
+                    return "其他";
+                default:
+                    return value;
+            }
+        }
+        if (fieldName.contains("类型") && !fieldName.contains("专辑")) {
+            switch (value) {
+                case "1":
+                    return "男歌手";
+                case "2":
+                    return "女歌手";
+                case "3":
+                    return "乐队/组合";
+                default:
+                    return value;
+            }
+        }
+        return value;
     }
 
     /**
@@ -592,7 +708,7 @@ final class ContributionFormSheet {
      * 只有一个 {@code name} 取法会把数组原样 JSON 丢到界面上。
      */
     private static String namesFromArray(org.json.JSONArray array) {
-        String[] keys = {"name", "artistName", "songName", "albumName"};
+        String[] keys = {"name", "artistName", "songName", "albumName", "tagName", "label", "value"};
         for (String key : keys) {
             String names = joinObjects(array, key);
             if (!names.isEmpty()) {
@@ -724,6 +840,65 @@ final class ContributionFormSheet {
             LinearLayout.LayoutParams audioLp = weightLp();
             audioLp.leftMargin = gap;
             row.addView(audio, audioLp);
+
+            if (album) {
+                MaterialButton collectBtn = new MaterialButton(activity);
+                applyTonal(collectBtn);
+                collectBtn.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
+                collectBtn.setIconPadding(dp(activity, 6));
+                collectBtn.setIconSize(dp(activity, 18));
+                final long knownAlbumId = item.routeType() == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT
+                        ? AlbumTargetResolver.cachedAlbumId(item)
+                        : id;
+                final Boolean[] subState = {MusicApiClient.peekAlbumSubscribed(knownAlbumId)};
+                Runnable renderCollect = () -> {
+                    boolean isSub = Boolean.TRUE.equals(subState[0]);
+                    collectBtn.setText(isSub
+                            ? R.string.form_action_album_collected
+                            : R.string.form_action_collect_album);
+                    collectBtn.setIconResource(isSub
+                            ? R.drawable.ic_star_filled
+                            : R.drawable.ic_star_outline);
+                };
+                renderCollect.run();
+                if (knownAlbumId > 0L && WikiPrefs.hasCookie(activity)) {
+                    new Thread(() -> {
+                        try {
+                            boolean isSub = MusicApiClient.fetchAlbumSubscribed(
+                                    activity.getApplicationContext(), knownAlbumId, new Http.CancelToken());
+                            activity.runOnUiThread(() -> {
+                                if (!activity.isFinishing() && !activity.isDestroyed() && dialog.isShowing()) {
+                                    subState[0] = isSub;
+                                    renderCollect.run();
+                                }
+                            });
+                        } catch (Exception ignored) {
+                            // 静默忽略初始状态探测失败
+                        }
+                    }, "album-sub-probe").start();
+                }
+                collectBtn.setOnClickListener(v -> {
+                    HapticsManager.tap(v);
+                    if (knownAlbumId > 0L && subState[0] != null) {
+                        ContributionActions.toggleAlbumCollect(
+                                activity, knownAlbumId, item.displayName(), container,
+                                !subState[0], nextSub -> {
+                                    subState[0] = nextSub;
+                                    renderCollect.run();
+                                });
+                    } else {
+                        ContributionActions.collectAlbum(activity, item, container, nextSub -> {
+                            subState[0] = nextSub;
+                            renderCollect.run();
+                        });
+                    }
+                });
+                LinearLayout.LayoutParams collectLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                collectLp.topMargin = gap;
+                container.addView(collectBtn, collectLp);
+            }
         }
 
         // 第二行：复制链接（轻） + 打开页面（主）。复制不关闭抽屉，方便复制完继续看表单
@@ -764,8 +939,10 @@ final class ContributionFormSheet {
         button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
                 MaterialColors.getColor(button,
                         com.google.android.material.R.attr.colorSecondaryContainer)));
-        button.setTextColor(MaterialColors.getColor(button,
-                com.google.android.material.R.attr.colorOnSecondaryContainer));
+        int fg = MaterialColors.getColor(button,
+                com.google.android.material.R.attr.colorOnSecondaryContainer);
+        button.setTextColor(fg);
+        button.setIconTint(android.content.res.ColorStateList.valueOf(fg));
     }
 
     // ------------------------------------------------------------------
@@ -872,7 +1049,7 @@ final class ContributionFormSheet {
         }
         StringBuilder sb = new StringBuilder();
         appendSummaryLine(sb, "专辑名", album.optString("albumName", ""));
-        appendSummaryLine(sb, "译名", album.optString("transName", ""));
+        appendSummaryLine(sb, "翻译名", album.optString("transName", ""));
         appendSummaryLine(sb, "副标题", album.optString("subtitle", ""));
         appendSummaryLine(sb, "专辑艺人", joinObjects(album.optJSONArray("artistIds"), "name"));
         appendSummaryLine(sb, "发行公司", album.optString("company", ""));
@@ -880,11 +1057,11 @@ final class ContributionFormSheet {
         if (publish > 0L) {
             appendSummaryLine(sb, "发行时间", formatTime(publish));
         }
-        appendSummaryLine(sb, "语言", album.optString("language", ""));
+        appendSummaryLine(sb, "语种", album.optString("language", ""));
         appendSummaryLine(sb, "专辑类型", album.optString("albumType", ""));
         appendSummaryLine(sb, "曲风", joinObjects(album.optJSONArray("songTags"), "name"));
-        appendSummaryLine(sb, "专辑简介", album.optString("desc", ""));
-        appendSummaryLine(sb, "来源", album.optString("source", ""));
+        appendSummaryLine(sb, "专辑介绍", album.optString("desc", ""));
+        appendSummaryLine(sb, "资料来源", album.optString("source", ""));
         org.json.JSONArray discs = album.optJSONArray("albumSongDiscVoList");
         if (discs != null && discs.length() > 0) {
             if (sb.length() > 0) {

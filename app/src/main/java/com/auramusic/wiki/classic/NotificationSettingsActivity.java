@@ -27,6 +27,10 @@ public class NotificationSettingsActivity extends BaseActivity {
         bindToolbar(R.string.settings_group_notification);
 
         rowPermission = findViewById(R.id.row_permission);
+        rowPermission.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            openSystemSettings();
+        });
         findViewById(R.id.row_test_notification).setOnClickListener(v -> {
             HapticsManager.tap(v);
             sendTestNotification();

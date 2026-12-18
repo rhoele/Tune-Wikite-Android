@@ -106,7 +106,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_xl"
+                android:layout_marginTop="@dimen/spacing_md"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/settings_section_download"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
@@ -144,7 +144,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_xl"
+                android:layout_marginTop="@dimen/spacing_md"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/settings_section_account_notify"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
@@ -215,7 +215,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_xl"
+                android:layout_marginTop="@dimen/spacing_md"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/settings_section_other"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
@@ -262,6 +262,7 @@
                         android:paddingEnd="@dimen/settings_row_inset"
                         app:md3IconTileColor="tertiary"
                         app:md3LeadingIcon="@drawable/ic_info"
+                        app:md3Supporting="@string/settings_group_about_desc"
                         app:md3Title="@string/settings_group_about"
                         app:md3TrailingMode="chevron" />
 

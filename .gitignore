@@ -17,7 +17,9 @@ keystore.properties
 *.pfx
 
 # ---- 服务端密钥与依赖 ----
+app/google-services.json
 server/fcm/.env
+server/fcm/service-account.json
 server/fcm/data/
 server/fcm/node_modules/
 

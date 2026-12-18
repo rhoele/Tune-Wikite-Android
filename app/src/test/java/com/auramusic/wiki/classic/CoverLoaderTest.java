@@ -103,6 +103,14 @@ public class CoverLoaderTest {
         assertEquals(url, CoverLoader.withCdnSize(url, 200));
     }
 
+    /** 21x21 经典静态小黄脸地址不追加 ?param=，避免冗余磁盘缓存键 */
+    @Test
+    public void skipsCdnSizeForClassicEmojiAssets() {
+        String url = "https://s1.music.126.net/style/web2/emt/emoji_86.png";
+        assertTrue(CoverLoader.isClassicEmojiAssetUrl(url));
+        assertEquals(url, CoverLoader.withCdnSize(url, 96));
+    }
+
     // ---------------------- 采样率 ----------------------
 
     @Test

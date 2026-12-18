@@ -73,7 +73,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_lg"
+                android:layout_marginTop="@dimen/spacing_sm"
                 android:text="@string/contrib_settings_section_swipe"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
 
@@ -105,7 +105,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_lg"
+                android:layout_marginTop="@dimen/spacing_sm"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/contrib_settings_section_playlist"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
@@ -129,7 +129,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_lg"
+                android:layout_marginTop="@dimen/spacing_sm"
                 android:text="@string/contrib_settings_section_comments"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
 
@@ -161,7 +161,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_lg"
+                android:layout_marginTop="@dimen/spacing_sm"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/contrib_settings_section_whitelist"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
@@ -199,7 +199,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_lg"
+                android:layout_marginTop="@dimen/spacing_sm"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/contrib_settings_section_reset"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />

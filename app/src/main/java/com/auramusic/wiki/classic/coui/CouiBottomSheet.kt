@@ -223,7 +223,11 @@ fun CouiBottomSheet(
 
     DisposableEffect(activity, mounted) {
         val dialog = ComponentDialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
-        val navOwner = installDialogCouiNavigationEvents(dialog)
+        val navOwner = installDialogCouiNavigationEvents(
+            dialog = dialog,
+            canFallbackDismiss = { hostState.innerShow && hostState.allowDismiss },
+            onFallbackDismiss = { hostState.onDismissRequest?.invoke() },
+        )
         dialog.setCancelable(false)
         dialog.setCanceledOnTouchOutside(false)
         dialog.window?.let { win ->
@@ -324,7 +328,7 @@ fun CouiBottomSheet(
             if (dialog.isShowing) {
                 runCatching { dialog.dismiss() }
             }
-            navOwner.navigationEventDispatcher.dispose()
+            runCatching { navOwner.navigationEventDispatcher.dispose() }
         }
     }
 }

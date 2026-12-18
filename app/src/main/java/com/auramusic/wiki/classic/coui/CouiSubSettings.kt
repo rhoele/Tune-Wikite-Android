@@ -91,8 +91,8 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 else R.string.settings_permission_off_short,
                             ),
                             startAction = {
-                                CouiRowVectorIcon(
-                                    CouiSemanticIcons.Notification,
+                                CouiRowDrawableIcon(
+                                    CouiSemanticIcons.NotificationRes,
                                     if (enabled) colors.primary else colors.error,
                                 )
                             },
@@ -308,7 +308,7 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
             }
         }
         item(key = "ac_cloud") {
-            PreferenceCategory(title = stringResource(R.string.settings_section_account_credentials))
+            PreferenceCategory(title = stringResource(R.string.settings_section_account_cloud_credentials))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 CardListGroup {
                     item {

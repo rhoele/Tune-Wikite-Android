@@ -15,6 +15,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -156,12 +158,17 @@ internal fun CouiDownloadPage(
     }
     val colors = COUITheme.colorScheme
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.couiPageScroll(scope),
-        contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
-        flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
-    ) {
+    val wide = com.auramusic.wiki.classic.coui.isWideWindow()
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
+                .couiPageScroll(scope),
+            contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
+            flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+        ) {
         item(key = "dl_header") {
             Column(
                 modifier = Modifier
@@ -516,7 +523,7 @@ internal fun CouiDownloadPage(
                             PagePill(
                                 text = formatDuration(duration),
                                 accent = colors.azure,
-                                iconVector = CouiSemanticIcons.AuditSchedule,
+                                iconVector = CouiSemanticIcons.Duration,
                             )
                         }
                         if (track != null && track.previewOnly) {
@@ -876,6 +883,7 @@ internal fun CouiDownloadPage(
                 )
             }
         }
+    }
     }
 
     val fallbackBlur = com.auramusic.wiki.classic.coui.panelBlur(

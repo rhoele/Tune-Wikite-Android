@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v1.3.0 一次性「更新亮点」底部抽屉（原版 Material 3 侧）：
+  沿用 UpdateSheet 的 M3 底部抽屉骨架（拖拽把手 + 大标题 + 可滚动亮点列表 + 底部动作栏）。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingBottom="@dimen/spacing_lg">
+
+    <com.google.android.material.bottomsheet.BottomSheetDragHandleView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="@dimen/spacing_xs" />
+
+    <TextView
+        android:id="@+id/tv_whats_new_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/settings_row_inset"
+        android:paddingTop="@dimen/spacing_sm"
+        android:paddingEnd="@dimen/settings_row_inset"
+        android:paddingBottom="@dimen/spacing_xs"
+        android:text="@string/whats_new_v130_title"
+        android:textAppearance="?attr/textAppearanceTitleLarge" />
+
+    <TextView
+        android:id="@+id/tv_whats_new_subtitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/settings_row_inset"
+        android:paddingEnd="@dimen/settings_row_inset"
+        android:text="@string/whats_new_v130_subtitle"
+        android:textAppearance="?attr/textAppearanceBodyMedium"
+        android:textColor="?attr/colorOnSurfaceVariant" />
+
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/whats_new_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="@dimen/settings_row_inset"
+            android:paddingEnd="@dimen/settings_row_inset"
+            android:paddingBottom="@dimen/spacing_sm" />
+
+    </androidx.core.widget.NestedScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:gravity="end|center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/settings_row_inset"
+        android:paddingEnd="@dimen/settings_row_inset">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_whats_new_secondary"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/whats_new_action_keep_classic" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_whats_new_primary"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:text="@string/whats_new_action_try_coui" />
+
+    </LinearLayout>
+
+</LinearLayout>

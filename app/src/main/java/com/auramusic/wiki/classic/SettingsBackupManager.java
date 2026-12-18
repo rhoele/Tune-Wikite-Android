@@ -94,6 +94,7 @@ public final class SettingsBackupManager {
         m.put(WikiPrefs.KEY_PLAYLIST_SORT, ValueType.STRING);
         m.put(WikiPrefs.KEY_COMMENT_ALBUM, ValueType.STRING);
         m.put(WikiPrefs.KEY_COMMENT_SONG, ValueType.STRING);
+        m.put(WikiPrefs.KEY_CONFIRM_FIXED_COMMENT, ValueType.BOOLEAN);
         m.put(WikiPrefs.KEY_WHITELIST_PLAN_LYRIC, ValueType.BOOLEAN);
         m.put(WikiPrefs.KEY_WHITELIST_PLAN_TRANSLATION, ValueType.BOOLEAN);
         m.put(WikiPrefs.KEY_BG_AUDIT, ValueType.BOOLEAN);

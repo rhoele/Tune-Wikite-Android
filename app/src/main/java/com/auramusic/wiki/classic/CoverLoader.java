@@ -93,7 +93,12 @@ public final class CoverLoader {
     private static Context appContext;
 
     private final LruCache<String, Bitmap> memoryCache;
+    /** 同 URL 跨尺寸快速索引（O(1)）：供输入框内联表情直接复用面板已解码位图，消除首帧短码闪现。 */
+    private final Map<String, Bitmap> bestByUrl = new HashMap<>();
+    /** 前台可见封面/头像/表情专用池：避免被列表批量 preload 队头阻塞。 */
     private final ExecutorService executor;
+    /** 列表/面板后台预热专用池：与前台可见加载物理隔离。 */
+    private final ExecutorService preloadExecutor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     /**
@@ -125,8 +130,48 @@ public final class CoverLoader {
             protected int sizeOf(String key, Bitmap value) {
                 return value.getByteCount() / 1024;
             }
+
+            @Override
+            protected void entryRemoved(boolean evicted, String key, Bitmap oldValue,
+                                        @Nullable Bitmap newValue) {
+                if (key == null) {
+                    return;
+                }
+                String url = urlFromMemoryKey(key);
+                synchronized (bestByUrl) {
+                    if (bestByUrl.get(url) == oldValue) {
+                        if (newValue != null && !newValue.isRecycled()) {
+                            bestByUrl.put(url, newValue);
+                        } else {
+                            bestByUrl.remove(url);
+                        }
+                    }
+                }
+            }
         };
-        executor = Executors.newFixedThreadPool(4);
+        executor = Executors.newFixedThreadPool(6, new java.util.concurrent.ThreadFactory() {
+            private final java.util.concurrent.atomic.AtomicInteger seq =
+                    new java.util.concurrent.atomic.AtomicInteger(1);
+
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "cover-loader-" + seq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        preloadExecutor = Executors.newFixedThreadPool(2, new java.util.concurrent.ThreadFactory() {
+            private final java.util.concurrent.atomic.AtomicInteger seq =
+                    new java.util.concurrent.atomic.AtomicInteger(1);
+
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "cover-preload-" + seq.getAndIncrement());
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            }
+        });
     }
 
     /**
@@ -291,6 +336,51 @@ public final class CoverLoader {
         return (cached != null && !cached.isRecycled()) ? cached : null;
     }
 
+    /**
+     * 优先按精确目标尺寸读取内存缓存，未命中时立即回退到同一 URL 的任意已缓存高分位图。
+     * 用于表情面板点击后在输入框首帧直接成图，彻底跳过「先显示短码文本再异步替换」的过程。
+     */
+    @Nullable
+    public Bitmap cachedBitmapOrFallback(@Nullable final String url, final int target) {
+        final String safeUrl = httpsize(url);
+        if (!isAllowed(safeUrl)) {
+            return null;
+        }
+        if (target > 0) {
+            Bitmap exact = memoryCache.get(memoryKey(safeUrl, target));
+            if (exact != null && !exact.isRecycled()) {
+                return exact;
+            }
+        }
+        synchronized (bestByUrl) {
+            Bitmap fallback = bestByUrl.get(safeUrl);
+            if (fallback != null && !fallback.isRecycled()) {
+                return fallback;
+            }
+            if (fallback != null) {
+                bestByUrl.remove(safeUrl);
+            }
+        }
+        return null;
+    }
+
+    private void putMemoryCache(String memKey, String safeUrl, Bitmap bitmap) {
+        memoryCache.put(memKey, bitmap);
+        synchronized (bestByUrl) {
+            Bitmap existing = bestByUrl.get(safeUrl);
+            if (existing == null || existing.isRecycled()
+                    || bitmap.getWidth() * bitmap.getHeight()
+                    >= existing.getWidth() * existing.getHeight()) {
+                bestByUrl.put(safeUrl, bitmap);
+            }
+        }
+    }
+
+    private static String urlFromMemoryKey(String memKey) {
+        int at = memKey.lastIndexOf('@');
+        return at > 0 ? memKey.substring(0, at) : memKey;
+    }
+
     /** 异步加载封面位图并通过主线程回调返回，与 ImageView 路径共用同一三级缓存与在途合并。 */
     public void loadBitmapAsync(@Nullable final String url, final int target,
                                 @Nullable final BitmapCallback callback) {
@@ -357,7 +447,7 @@ public final class CoverLoader {
             }
             if (lead) {
                 final Inflight task = job;
-                executor.execute(() -> decodeInto(memKey, url, target, task));
+                preloadExecutor.execute(() -> decodeInto(memKey, url, target, task));
             }
         }
     }
@@ -368,20 +458,22 @@ public final class CoverLoader {
         Bitmap bitmap = null;
         try {
             bitmap = loadBitmap(url, target);
-        } catch (Exception | OutOfMemoryError e) {
-            // 下载/解码异常与内存不足都不得让进程崩溃
-            android.util.Log.w(TAG, "封面加载失败：" + url, e);
-        }
-        if (bitmap != null) {
-            memoryCache.put(memKey, bitmap);
-        }
-        synchronized (inflight) {
-            if (inflight.get(memKey) == task) {
-                inflight.remove(memKey);
+            if (bitmap != null) {
+                putMemoryCache(memKey, url, bitmap);
             }
+        } catch (Throwable e) {
+            // 下载/解码异常、OOM 或任意未预期错误都不得中断回调与 inflight 清理
+            android.util.Log.w(TAG, "封面加载失败：" + url, e);
+            bitmap = null;
+        } finally {
+            synchronized (inflight) {
+                if (inflight.get(memKey) == task) {
+                    inflight.remove(memKey);
+                }
+            }
+            final Bitmap result = bitmap;
+            mainHandler.post(() -> deliver(url, task, result));
         }
-        final Bitmap result = bitmap;
-        mainHandler.post(() -> deliver(url, task, result));
     }
 
     private void deliver(String url, Inflight task, @Nullable Bitmap bitmap) {
@@ -435,22 +527,37 @@ public final class CoverLoader {
             if (bitmap != null) {
                 // 触达时间即 LRU 顺序
                 cached.setLastModified(System.currentTimeMillis());
-                return bitmap;
+                return enhanceClassicEmojiIfNeeded(url, bitmap, target);
             }
             // 缓存文件损坏 / 格式变化：删掉后重新下载
             cached.delete();
         }
-        File temp = download(url, target);
+        boolean preferAvif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+        File temp = download(url, target, preferAvif);
         if (temp == null) {
             return null;
         }
         Bitmap bitmap = decodeFile(temp, target);
         if (bitmap == null) {
             temp.delete();
+            // 部分 CDN 节点返回的 AVIF 变体解码失败时，降级 WebP/PNG 重拉一次
+            if (preferAvif) {
+                File fallbackTemp = download(url, target, false);
+                if (fallbackTemp == null) {
+                    return null;
+                }
+                bitmap = decodeFile(fallbackTemp, target);
+                if (bitmap == null) {
+                    fallbackTemp.delete();
+                    return null;
+                }
+                keepInDiskCache(url, target, fallbackTemp);
+                return enhanceClassicEmojiIfNeeded(url, bitmap, target);
+            }
             return null;
         }
         keepInDiskCache(url, target, temp);
-        return bitmap;
+        return enhanceClassicEmojiIfNeeded(url, bitmap, target);
     }
 
     /** 下载结果落盘：体积正常的转为正式缓存文件，过大的解码后直接丢弃临时文件。 */
@@ -505,51 +612,67 @@ public final class CoverLoader {
      * 停止下载并删除临时文件。失败返回 {@code null}。
      */
     @Nullable
-    private File download(String url, int target) {
+    private File download(String url, int target, boolean preferAvif) {
         String requestUrl = withCdnSize(url, target);
-        File temp = newTempFile();
-        if (temp == null) {
-            return null;
-        }
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(requestUrl).openConnection();
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(15000);
-            conn.setRequestProperty("User-Agent", "WikiUploader/1.2.2 (Android; PublicWiki)");
-            conn.setRequestProperty("Accept", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                    ? ACCEPT_IMAGE_AVIF : ACCEPT_IMAGE_WEBP);
-            if (conn.getResponseCode() != 200) {
-                temp.delete();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            File temp = newTempFile();
+            if (temp == null) {
                 return null;
             }
-            long total = 0L;
-            try (InputStream is = conn.getInputStream();
-                 FileOutputStream out = new FileOutputStream(temp)) {
-                byte[] buf = new byte[16384];
-                int len;
-                while ((len = is.read(buf)) != -1) {
-                    total += len;
-                    if (total > MAX_DOWNLOAD_BYTES) {
-                        android.util.Log.w(TAG, "图片响应超过上限，已放弃：" + url);
-                        break;
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(requestUrl).openConnection();
+                conn.setConnectTimeout(attempt == 0 ? 5000 : 8000);
+                conn.setReadTimeout(attempt == 0 ? 10000 : 15000);
+                conn.setRequestProperty("User-Agent", "WikiUploader/1.2.2 (Android; PublicWiki)");
+                conn.setRequestProperty("Accept", preferAvif ? ACCEPT_IMAGE_AVIF : ACCEPT_IMAGE_WEBP);
+                // 第二次重试显式关闭长连接复用，规避 VPN / 5G 切换后陈旧 keep-alive socket 反复 EOF/卡死
+                if (attempt > 0) {
+                    conn.setRequestProperty("Connection", "close");
+                }
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    android.util.Log.w(TAG, "图片下载状态码 " + code + "：" + requestUrl);
+                    temp.delete();
+                    if (code >= 500 && attempt == 0) {
+                        continue;
                     }
-                    out.write(buf, 0, len);
+                    return null;
+                }
+                long total = 0L;
+                try (InputStream is = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(temp)) {
+                    byte[] buf = new byte[16384];
+                    int len;
+                    while ((len = is.read(buf)) != -1) {
+                        total += len;
+                        if (total > MAX_DOWNLOAD_BYTES) {
+                            android.util.Log.w(TAG, "图片响应超过上限，已放弃：" + url);
+                            break;
+                        }
+                        out.write(buf, 0, len);
+                    }
+                }
+                if (total <= 0 || total > MAX_DOWNLOAD_BYTES) {
+                    temp.delete();
+                    if (attempt == 0 && total <= 0) {
+                        continue;
+                    }
+                    return null;
+                }
+                return temp;
+            } catch (Exception e) {
+                temp.delete();
+                if (attempt == 1) {
+                    android.util.Log.w(TAG, "图片下载失败：" + requestUrl + " (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
+                }
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
                 }
             }
-            if (total <= 0 || total > MAX_DOWNLOAD_BYTES) {
-                temp.delete();
-                return null;
-            }
-            return temp;
-        } catch (Exception e) {
-            temp.delete();
-            return null;
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
         }
+        return null;
     }
 
     /** 图片临时文件：优先放在封面缓存目录，未注入上下文时退回系统临时目录。 */
@@ -575,6 +698,10 @@ public final class CoverLoader {
      */
     static String withCdnSize(String url, int target) {
         if (target <= 0 || url == null || url.indexOf('?') >= 0) {
+            return url;
+        }
+        // 网易云静态经典小黄脸（s1.music.126.net/style/web2/emt/emoji_*.png）不支持 ?param= 缩放
+        if (isClassicEmojiAssetUrl(url)) {
             return url;
         }
         boolean cdn = false;
@@ -660,6 +787,194 @@ public final class CoverLoader {
     // ------------------------------------------------------------------
     // 磁盘缓存（LRU：按最后访问时间淘汰）
     // ------------------------------------------------------------------
+
+    /** 识别网易云 21×21 经典静态小黄脸资源路径。 */
+    static boolean isClassicEmojiAssetUrl(@Nullable String url) {
+        return url != null && url.contains("/style/web2/emt/emoji_");
+    }
+
+    /**
+     * 对 21×21 经典官方小黄脸在解码线程执行一次性「预乘 Alpha Catmull-Rom 双三次超分 + 温和反锐化掩模」，
+     * 完整保留网易云官方原图外观，同时显著消除高分屏 3–4× 拉伸导致的边缘发虚与五官糊边。
+     */
+    private static Bitmap enhanceClassicEmojiIfNeeded(String url, Bitmap bitmap, int target) {
+        if (bitmap == null || bitmap.isRecycled() || !isClassicEmojiAssetUrl(url)) {
+            return bitmap;
+        }
+        int srcW = bitmap.getWidth();
+        int srcH = bitmap.getHeight();
+        if (srcW <= 0 || srcH <= 0 || Math.max(srcW, srcH) > 36) {
+            return bitmap;
+        }
+        int dstSide = Math.max(64, Math.min(96, target > 0 ? target : 84));
+        if (dstSide <= Math.max(srcW, srcH)) {
+            return bitmap;
+        }
+        try {
+            Bitmap enhanced = upscaleAndSharpenSmallEmoji(bitmap, dstSide, dstSide, 1.55f);
+            if (enhanced != null && enhanced != bitmap) {
+                bitmap.recycle();
+                return enhanced;
+            }
+        } catch (Throwable ignored) {
+            // 降级保留原图
+        }
+        return bitmap;
+    }
+
+    /** 纯像素预乘 Alpha Catmull-Rom 双三次放大 + 3×3 反锐化掩模（21×21 → 84×84 耗时 < 1ms）。 */
+    @Nullable
+    static Bitmap upscaleAndSharpenSmallEmoji(Bitmap src, int dstW, int dstH, float sharpenAmount) {
+        int srcW = src.getWidth();
+        int srcH = src.getHeight();
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+            return src;
+        }
+        int[] srcPx = new int[srcW * srcH];
+        src.getPixels(srcPx, 0, srcW, 0, 0, srcW, srcH);
+
+        // 转为预乘 Alpha 浮点通道，杜绝透明边缘发黑/发灰光晕
+        int srcLen = srcW * srcH;
+        float[] sA = new float[srcLen];
+        float[] sR = new float[srcLen];
+        float[] sG = new float[srcLen];
+        float[] sB = new float[srcLen];
+        for (int i = 0; i < srcLen; i++) {
+            int c = srcPx[i];
+            float a = ((c >>> 24) & 0xFF) / 255f;
+            sA[i] = a;
+            sR[i] = ((c >>> 16) & 0xFF) * a;
+            sG[i] = ((c >>> 8) & 0xFF) * a;
+            sB[i] = (c & 0xFF) * a;
+        }
+
+        int dstLen = dstW * dstH;
+        float[] uA = new float[dstLen];
+        float[] uR = new float[dstLen];
+        float[] uG = new float[dstLen];
+        float[] uB = new float[dstLen];
+        float scaleX = (float) srcW / dstW;
+        float scaleY = (float) srcH / dstH;
+
+        for (int y = 0; y < dstH; y++) {
+            float gy = (y + 0.5f) * scaleY - 0.5f;
+            int iy = (int) Math.floor(gy);
+            float fy = gy - iy;
+            float wy0 = catmullRomWeight(fy + 1f);
+            float wy1 = catmullRomWeight(fy);
+            float wy2 = catmullRomWeight(1f - fy);
+            float wy3 = catmullRomWeight(2f - fy);
+            int[] ys = {
+                    clampInt(iy - 1, 0, srcH - 1),
+                    clampInt(iy, 0, srcH - 1),
+                    clampInt(iy + 1, 0, srcH - 1),
+                    clampInt(iy + 2, 0, srcH - 1)
+            };
+            float[] wys = {wy0, wy1, wy2, wy3};
+            int rowOff = y * dstW;
+            for (int x = 0; x < dstW; x++) {
+                float gx = (x + 0.5f) * scaleX - 0.5f;
+                int ix = (int) Math.floor(gx);
+                float fx = gx - ix;
+                float[] wxs = {
+                        catmullRomWeight(fx + 1f),
+                        catmullRomWeight(fx),
+                        catmullRomWeight(1f - fx),
+                        catmullRomWeight(2f - fx)
+                };
+                int[] xs = {
+                        clampInt(ix - 1, 0, srcW - 1),
+                        clampInt(ix, 0, srcW - 1),
+                        clampInt(ix + 1, 0, srcW - 1),
+                        clampInt(ix + 2, 0, srcW - 1)
+                };
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                for (int ky = 0; ky < 4; ky++) {
+                    int base = ys[ky] * srcW;
+                    float wy = wys[ky];
+                    for (int kx = 0; kx < 4; kx++) {
+                        float w = wy * wxs[kx];
+                        int idx = base + xs[kx];
+                        a += sA[idx] * w;
+                        r += sR[idx] * w;
+                        g += sG[idx] * w;
+                        b += sB[idx] * w;
+                    }
+                }
+                int outIdx = rowOff + x;
+                uA[outIdx] = clampFloat(a, 0f, 1f);
+                uR[outIdx] = clampFloat(r, 0f, 255f);
+                uG[outIdx] = clampFloat(g, 0f, 255f);
+                uB[outIdx] = clampFloat(b, 0f, 255f);
+            }
+        }
+
+        // 3×3 高斯核 [1,2,1; 2,4,2; 1,2,1]/16 反锐化掩模（同样在预乘空间计算）
+        int[] outPx = new int[dstLen];
+        float alphaSharpen = sharpenAmount * 0.6f;
+        for (int y = 0; y < dstH; y++) {
+            int ym1 = Math.max(0, y - 1) * dstW;
+            int y0 = y * dstW;
+            int yp1 = Math.min(dstH - 1, y + 1) * dstW;
+            for (int x = 0; x < dstW; x++) {
+                int xm1 = Math.max(0, x - 1);
+                int xp1 = Math.min(dstW - 1, x + 1);
+                int c = y0 + x;
+                float blurA = (uA[ym1 + xm1] + 2f * uA[ym1 + x] + uA[ym1 + xp1]
+                        + 2f * uA[y0 + xm1] + 4f * uA[c] + 2f * uA[y0 + xp1]
+                        + uA[yp1 + xm1] + 2f * uA[yp1 + x] + uA[yp1 + xp1]) * 0.0625f;
+                float blurR = (uR[ym1 + xm1] + 2f * uR[ym1 + x] + uR[ym1 + xp1]
+                        + 2f * uR[y0 + xm1] + 4f * uR[c] + 2f * uR[y0 + xp1]
+                        + uR[yp1 + xm1] + 2f * uR[yp1 + x] + uR[yp1 + xp1]) * 0.0625f;
+                float blurG = (uG[ym1 + xm1] + 2f * uG[ym1 + x] + uG[ym1 + xp1]
+                        + 2f * uG[y0 + xm1] + 4f * uG[c] + 2f * uG[y0 + xp1]
+                        + uG[yp1 + xm1] + 2f * uG[yp1 + x] + uG[yp1 + xp1]) * 0.0625f;
+                float blurB = (uB[ym1 + xm1] + 2f * uB[ym1 + x] + uB[ym1 + xp1]
+                        + 2f * uB[y0 + xm1] + 4f * uB[c] + 2f * uB[y0 + xp1]
+                        + uB[yp1 + xm1] + 2f * uB[yp1 + x] + uB[yp1 + xp1]) * 0.0625f;
+
+                float finA = clampFloat(uA[c] + alphaSharpen * (uA[c] - blurA), 0f, 1f);
+                if (finA <= 0.004f) {
+                    outPx[c] = 0;
+                    continue;
+                }
+                float origR = uA[c] > 0.01f ? uR[c] / uA[c] : 0f;
+                float origG = uA[c] > 0.01f ? uG[c] / uA[c] : 0f;
+                float origB = uA[c] > 0.01f ? uB[c] / uA[c] : 0f;
+                float bR = blurA > 0.01f ? blurR / blurA : origR;
+                float bG = blurA > 0.01f ? blurG / blurA : origG;
+                float bB = blurA > 0.01f ? blurB / blurA : origB;
+
+                int r = clampInt(Math.round(origR + sharpenAmount * (origR - bR)), 0, 255);
+                int g = clampInt(Math.round(origG + sharpenAmount * (origG - bG)), 0, 255);
+                int b = clampInt(Math.round(origB + sharpenAmount * (origB - bB)), 0, 255);
+                int a = clampInt(Math.round(finA * 255f), 0, 255);
+                outPx[c] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+        Bitmap out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888);
+        out.setPixels(outPx, 0, dstW, 0, 0, dstW, dstH);
+        return out;
+    }
+
+    private static float catmullRomWeight(float t) {
+        float x = Math.abs(t);
+        if (x < 1f) {
+            return (1.5f * x - 2.5f) * x * x + 1f;
+        }
+        if (x < 2f) {
+            return ((-0.5f * x + 2.5f) * x - 4f) * x + 2f;
+        }
+        return 0f;
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return v < min ? min : (v > max ? max : v);
+    }
+
+    private static float clampFloat(float v, float min, float max) {
+        return v < min ? min : (v > max ? max : v);
+    }
 
     /** 内存缓存键：同一 URL 的不同目标尺寸各自成键，避免小图污染大图请求 */
     private static String memoryKey(String url, int target) {

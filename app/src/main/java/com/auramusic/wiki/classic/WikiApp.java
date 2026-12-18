@@ -18,6 +18,8 @@ public class WikiApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // 须在写入任何其它偏好之前执行：区分全新安装与老用户升级（如接口通道卡片默认值迁移）
+        WikiPrefs.migrateDefaultsIfNeeded(this);
         AppearanceManager.applyDefaultNightMode(this);
 
         DynamicColorsOptions options = new DynamicColorsOptions.Builder()

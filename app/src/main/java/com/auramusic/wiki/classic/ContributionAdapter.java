@@ -472,7 +472,12 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
             }
             ContributionAction action = adapter.actionResolver.resolve(gesture);
             if (label != null) {
-                label.setText(ContributionSettingsActivity.actionLabel(panel.getContext(), action));
+                int shortRes = ContributionSettingsActivity.actionShortLabelRes(action);
+                if (shortRes != 0) {
+                    label.setText(shortRes);
+                } else {
+                    label.setText(ContributionSettingsActivity.actionLabel(panel.getContext(), action));
+                }
             }
             if (icon != null) {
                 icon.setImageResource(ContributionSettingsActivity.actionIconRes(action));

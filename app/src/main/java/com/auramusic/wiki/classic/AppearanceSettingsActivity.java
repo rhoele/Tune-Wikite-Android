@@ -1,6 +1,7 @@
 package com.auramusic.wiki.classic;
 
 import android.animation.ValueAnimator;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
@@ -154,6 +155,13 @@ public class AppearanceSettingsActivity extends BaseActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 双 UI：界面风格为 COUI 时直接转入真正的 Compose COUI 外观页，绝不渲染旧版 XML 中间态。
+        if (AppearanceManager.isCoui(this)) {
+            startActivity(new Intent(this,
+                    com.auramusic.wiki.classic.coui.CouiAppearanceActivity.class));
+            finish();
+            return;
+        }
         setContentView(R.layout.activity_settings_appearance);
         bindToolbar(R.string.appearance_title);
 
@@ -574,7 +582,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
                 R.drawable.ic_text_fields, Md3ListItemView.TILE_TERTIARY, false);
 
         // ---------- 界面风格（原版 / COUI） ----------
-        // 切换会推进外观修订号，整栈页面重建后生效；业务数据（登录、表单草稿等）不受影响
+        // 切换至 COUI 时直接清空旧任务栈并启动真正的 Compose COUI 主界面（与 COUI 切回原版对称）
         LinearLayout uiStyle = findViewById(R.id.list_ui_style);
         SettingsRows.addOptionRow(getLayoutInflater(), uiStyle,
                 R.string.appearance_ui_style, R.string.appearance_ui_style_desc,
@@ -582,21 +590,6 @@ public class AppearanceSettingsActivity extends BaseActivity {
                         AppearanceManager.uiStyle(this))),
                 this::pickUiStyle,
                 R.drawable.ic_style_coui, Md3ListItemView.TILE_PRIMARY, asCards);
-        if (AppearanceManager.isCoui(this)) {
-            // 两项只在 COUI 模式下出现：原版用户看不到无效开关
-            SettingsRows.addSwitchRow(getLayoutInflater(), uiStyle,
-                    R.string.appearance_coui_follow_material,
-                    R.string.appearance_coui_follow_material_desc,
-                    AppearanceManager.couiFollowMaterial(this),
-                    this::onCouiFollowMaterialToggled,
-                    R.drawable.ic_palette, Md3ListItemView.TILE_SECONDARY, asCards);
-            SettingsRows.addSwitchRow(getLayoutInflater(), uiStyle,
-                    R.string.appearance_coui_rim_light,
-                    R.string.appearance_coui_rim_light_desc,
-                    AppearanceManager.couiRimLightEnabled(this),
-                    this::onCouiRimLightToggled,
-                    R.drawable.ic_rim_light, Md3ListItemView.TILE_TERTIARY, asCards);
-        }
         applyRowHostStyle(uiStyle, asCards);
         if (asCards) {
             SettingsRows.applyGroupedCorners(uiStyle);
@@ -695,6 +688,14 @@ public class AppearanceSettingsActivity extends BaseActivity {
             AppearanceManager.setUiStyle(this, coui
                     ? AppearanceManager.UI_STYLE_COUI
                     : AppearanceManager.UI_STYLE_CLASSIC);
+            if (coui) {
+                Intent toCoui = new Intent(this,
+                        com.auramusic.wiki.classic.coui.CouiMainActivity.class);
+                toCoui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                startActivity(toCoui);
+                finish();
+                return;
+            }
             toastApplied();
             reloadSelf();
         });

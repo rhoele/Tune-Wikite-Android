@@ -260,19 +260,83 @@ final class AudioPreviewSheet {
                 R.string.form_action_playlist, R.drawable.ic_library_music);
         toPlaylist.setOnClickListener(v -> {
             HapticsManager.tap(v);
-            if (albumId > 0L) {
+            AudioPreviewController.Track track = controller.current();
+            if (multiTrack && albumId > 0L && track != null) {
+                String safeAlbumName = albumName == null ? "" : albumName;
+                OptionSheet.show(activity,
+                        activity.getString(R.string.audio_playlist_pick_title),
+                        new CharSequence[]{
+                                activity.getString(R.string.audio_playlist_song, track.name),
+                                activity.getString(R.string.audio_playlist_album, controller.queue().size())},
+                        new CharSequence[]{
+                                activity.getString(R.string.audio_playlist_song_desc),
+                                activity.getString(R.string.audio_playlist_album_desc)},
+                        which -> {
+                            if (which == 0) {
+                                PlaylistManager.addSong(activity, track.id, track.name, root);
+                            } else {
+                                PlaylistManager.addAlbum(activity, albumId, safeAlbumName, root);
+                            }
+                        });
+                return;
+            }
+            if (track != null) {
+                PlaylistManager.addSong(activity, track.id, track.name, root);
+            } else if (albumId > 0L) {
                 // 锚点用抽屉内的 root：Snackbar 若挂在 Activity 上会被抽屉盖住
                 PlaylistManager.addAlbum(activity, albumId,
                         albumName == null ? "" : albumName, root);
-                return;
-            }
-            AudioPreviewController.Track track = controller.current();
-            if (track != null) {
-                PlaylistManager.addSong(activity, track.id, track.name, root);
             }
         });
         actions.addView(toPlaylist, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (albumId > 0L) {
+            final Boolean[] albumSubState = {MusicApiClient.peekAlbumSubscribed(albumId)};
+            MaterialButton collectAlbum = tonalButton(activity, root,
+                    Boolean.TRUE.equals(albumSubState[0])
+                            ? R.string.album_collected_short : R.string.album_collect_short,
+                    Boolean.TRUE.equals(albumSubState[0])
+                            ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
+            collectAlbum.setMaxLines(1);
+            collectAlbum.setPadding(dp(activity, 8), collectAlbum.getPaddingTop(),
+                    dp(activity, 8), collectAlbum.getPaddingBottom());
+            Runnable renderCollect = () -> {
+                boolean isSub = Boolean.TRUE.equals(albumSubState[0]);
+                collectAlbum.setText(isSub ? R.string.album_collected_short : R.string.album_collect_short);
+                collectAlbum.setIconResource(isSub ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
+            };
+            if (WikiPrefs.hasCookie(activity)) {
+                new Thread(() -> {
+                    try {
+                        boolean isSub = MusicApiClient.fetchAlbumSubscribed(
+                                activity.getApplicationContext(), albumId, new Http.CancelToken());
+                        activity.runOnUiThread(() -> {
+                            if (!activity.isFinishing() && !activity.isDestroyed() && dialog.isShowing()) {
+                                albumSubState[0] = isSub;
+                                renderCollect.run();
+                            }
+                        });
+                    } catch (Exception ignored) {
+                        // 静默忽略初始收藏态拉取失败
+                    }
+                }, "audio-album-sub-probe").start();
+            }
+            collectAlbum.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                String safeAlbumName = albumName == null ? "" : albumName;
+                Boolean desired = albumSubState[0] == null ? null : !albumSubState[0];
+                ContributionActions.toggleAlbumCollect(
+                        activity, albumId, safeAlbumName, root, desired, nextSub -> {
+                            albumSubState[0] = nextSub;
+                            renderCollect.run();
+                        });
+            });
+            LinearLayout.LayoutParams collectLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            collectLp.leftMargin = dp(activity, 8);
+            actions.addView(collectAlbum, collectLp);
+        }
 
         MaterialButton comments = tonalButton(activity, root,
                 R.string.audio_comment, R.drawable.ic_comment);
@@ -316,7 +380,7 @@ final class AudioPreviewSheet {
         selectionBar.addView(barSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         MaterialButton addSelected = new MaterialButton(activity);
-        addSelected.setText(activity.getString(R.string.playlist_add_selected, 0));
+        addSelected.setText(activity.getString(R.string.audio_add_selected_to_playlist, 0));
         addSelected.setIconResource(R.drawable.ic_library_music);
         addSelected.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
         addSelected.setIconPadding(dp(activity, 6));
@@ -434,12 +498,11 @@ final class AudioPreviewSheet {
         });
 
         clearSelection.setOnClickListener(v -> {
+            if (selected.isEmpty()) {
+                return;
+            }
             selected.clear();
-            selectionMode[0] = false;
-            selectToggle.setText(R.string.audio_queue_select);
-            selectionBar.setVisibility(View.GONE);
-            actions.setVisibility(View.VISIBLE);
-            renderRows(activity, rows, controller, selected, false,
+            renderRows(activity, rows, controller, selected, true,
                     selectedCount, addSelected);
         });
 
@@ -465,8 +528,17 @@ final class AudioPreviewSheet {
                     selectedCount, addSelected);
         });
 
-        dialog.setContentView(root);
-        CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        boolean compactLand = activity.getResources().getConfiguration().screenHeightDp < 480;
+        View sheetContent = root;
+        if (compactLand) {
+            NestedScrollView outerScroll = new NestedScrollView(activity);
+            outerScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            outerScroll.addView(root, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            sheetContent = outerScroll;
+        }
+        dialog.setContentView(sheetContent);
+        CouiStyleHelper.applyBottomSheetChrome(dialog, sheetContent);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
@@ -777,7 +849,7 @@ final class AudioPreviewSheet {
         }
         if (addSelected != null) {
             addSelected.setEnabled(!selected.isEmpty());
-            addSelected.setText(context.getString(R.string.playlist_add_selected, selected.size()));
+            addSelected.setText(context.getString(R.string.audio_add_selected_to_playlist, selected.size()));
         }
     }
 
@@ -820,10 +892,12 @@ final class AudioPreviewSheet {
                                               int textRes, int iconRes) {
         MaterialButton button = new MaterialButton(activity);
         button.setText(textRes);
+        button.setSingleLine(true);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setIconResource(iconRes);
         button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
-        button.setIconPadding(dp(activity, 8));
-        button.setIconSize(dp(activity, 18));
+        button.setIconPadding(dp(activity, 5));
+        button.setIconSize(dp(activity, 16));
         int fg = MaterialColors.getColor(token,
                 com.google.android.material.R.attr.colorOnSecondaryContainer);
         button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
@@ -835,7 +909,7 @@ final class AudioPreviewSheet {
         button.setInsetBottom(0);
         button.setMinHeight(0);
         button.setMinimumHeight(dp(activity, 40));
-        button.setPadding(dp(activity, 8), 0, dp(activity, 8), 0);
+        button.setPadding(dp(activity, 6), 0, dp(activity, 6), 0);
         return button;
     }
 

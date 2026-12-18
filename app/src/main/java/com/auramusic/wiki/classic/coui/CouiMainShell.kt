@@ -44,7 +44,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.auramusic.wiki.classic.AlbumUploadState
@@ -308,6 +314,10 @@ internal fun CouiMainShell(
     // 实时监听 AuditInbox 未读审核消息：驱动顶栏铃铛红点角标与未读消息抽屉
     var inboxVersion by remember { mutableIntStateOf(0) }
     var showAuditInbox by remember { mutableStateOf(false) }
+    // 一次性 v1.3.0 更新亮点抽屉（首次进入时展示一次，与原版共用 WhatsNewCatalog 状态）
+    var showWhatsNew by rememberSaveable {
+        mutableStateOf(com.auramusic.wiki.classic.WhatsNewCatalog.shouldShow(context))
+    }
     // 方向 3：跨 Tab 音频预览提升至主壳层，最小化后切换至百科/下载/上传页仍可悬浮听歌并一键展开
     var shellAudioRequest by remember { mutableStateOf<AudioPreviewRequest?>(null) }
     var shellAudioMinimized by remember { mutableStateOf(false) }
@@ -446,7 +456,7 @@ internal fun CouiMainShell(
                 redDot = if (unreadCount > 0) unreadCount else null,
             ) {
                 Icon(
-                    imageVector = CouiSemanticIcons.Notification,
+                    imageVector = CouiSemanticIcons.AuditInbox,
                     contentDescription = stringResource(R.string.msg_title),
                     tint = COUITheme.colorScheme.labelPrimary,
                 )
@@ -488,20 +498,59 @@ internal fun CouiMainShell(
             }
         },
         // 贡献页吸顶筛选栏位于 Scaffold 之外的最顶层（高于 TopAppBarGlow 绝不切头），
-        // 仅当列表内联 filter_header 滚至顶栏底边时无缝接管，采样页面 backdrop 施加清晰磨砂分界。
+        // 在贡献页内常驻组合树并通过 layout 控制显隐，滚过筛选栏瞬间零组合开销（0ms），绝不丢帧。
+        topOverlayGlowHeightPx = if (tab == CouiTab.Contribute) {
+            {
+                if (!contribChrome.isFilterPinned) {
+                    0
+                } else {
+                    val primaryH = contribChrome.pinnedPrimaryHeightPx.takeIf { it > 0 }
+                        ?: with(density) { 46.dp.roundToPx() }
+                    val statusH = if (contribChrome.statusRowCollapsed) {
+                        0
+                    } else {
+                        contribChrome.pinnedStatusHeightPx.takeIf { it > 0 }
+                            ?: with(density) { 47.dp.roundToPx() }
+                    }
+                    primaryH + statusH
+                }
+            }
+        } else {
+            null
+        },
         topOverlay = { topInsetPx ->
-            if (tab == CouiTab.Contribute && contribChrome.isFilterPinned) {
+            if (tab == CouiTab.Contribute) {
+                val wideOverlay = isWideWindow()
+                val safeHorizontal = androidx.compose.foundation.layout.WindowInsets.displayCutout
+                    .union(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                    .only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset { IntOffset(0, topInsetPx()) },
+                        .windowInsetsPadding(safeHorizontal)
+                        .layout { measurable, constraints ->
+                            if (!contribChrome.isFilterPinned) {
+                                // 未吸顶时跳过绘制与触摸命中，同时完整保留组合树与记忆状态
+                                layout(0, 0) {}
+                            } else {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    placeable.placeRelative(0, topInsetPx())
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.TopCenter,
                 ) {
+                    Box(
+                        modifier = if (wideOverlay) Modifier.widthIn(max = 960.dp).fillMaxWidth()
+                        else Modifier.fillMaxWidth(),
+                    ) {
                     ContributionFilterBar(
                         selectedType = holder.type,
                         selectedStatus = holder.status,
                         showStatusRow = !contribChrome.statusRowCollapsed,
                         pinned = true,
-                        typeListState = contribChrome.pinnedTypeListState,
+                        typeScrollState = contribChrome.pinnedTypeScrollState,
                         statusScrollState = contribChrome.pinnedStatusScrollState,
                         onSelectType = {
                             if (it == holder.type && contribChrome.statusRowCollapsed) {
@@ -512,21 +561,26 @@ internal fun CouiMainShell(
                         },
                         onSelectStatus = { holder.selectStatus(context, it) },
                         onExpandStatusRow = { contribChrome.statusRowCollapsed = false },
+                        onMeasureRowHeights = { primaryH, statusH ->
+                            if (primaryH > 0) contribChrome.pinnedPrimaryHeightPx = primaryH
+                            if (statusH > 0) contribChrome.pinnedStatusHeightPx = statusH
+                        },
                     )
+                    }
                 }
             }
         },
-        // 保持 COUI 原生悬浮底栏 + 居中紧凑官方 FloatingToolbar 分页胶囊（内置原生 couiTouchMotion + 防穿透）；
+        // 保持 COUI 原生悬浮底栏 + 居中紧凑官方 FloatingToolbar 分页胶囊（常驻组合树，滚动收起跳过模糊采样）；
         // 页码抽屉提升至 CouiContributionPage 内渲染，避免在 floatingToolbar 槽位里发生坐标错位。
         floatingToolbar = {
             val bottomOffset = with(density) { (navBarHeightPx.toDp() - 4.dp).coerceAtLeast(0.dp) }
-            val pagerVisible = tab == CouiTab.Contribute &&
+            val pagerPresent = tab == CouiTab.Contribute &&
                 (holder.items.isNotEmpty() || (holder.loading && holder.totalPages > 1)) &&
-                !holder.notLoggedIn &&
-                !contribChrome.statusRowCollapsed
+                !holder.notLoggedIn
             CouiContributionPager(
                 holder = holder,
-                visible = pagerVisible,
+                present = pagerPresent,
+                visible = !contribChrome.statusRowCollapsed,
                 onOpenPagePicker = { contribChrome.showPagePicker = true },
                 modifier = Modifier.padding(bottom = bottomOffset),
             )
@@ -577,6 +631,14 @@ internal fun CouiMainShell(
             }
         },
         floatingOverlay = {
+            // 一次性 v1.3.0 更新亮点抽屉（位于 floatingOverlay，走独立 ComponentDialog 宿主）
+            CouiWhatsNewSheet(
+                show = showWhatsNew,
+                onDismiss = {
+                    com.auramusic.wiki.classic.WhatsNewCatalog.markSeen(context)
+                    showWhatsNew = false
+                },
+            )
             // COUI 原生「审核消息」未读收件箱抽屉（位于 layerBackdrop 之外，享有完整页面 backdrop 模糊）
             CouiAuditInboxSheet(
                 show = showAuditInbox,

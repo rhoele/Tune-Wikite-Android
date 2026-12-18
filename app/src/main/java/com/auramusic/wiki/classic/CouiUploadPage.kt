@@ -26,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -226,12 +227,17 @@ internal fun CouiUploadPage(
         state.searchArtists(keyword)
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.couiPageScroll(scope),
-        contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
-        flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
-    ) {
+    val wide = com.auramusic.wiki.classic.coui.isWideWindow()
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
+                .couiPageScroll(scope),
+            contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
+            flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+        ) {
         if (ui.bannerKind != 0) {
             item(key = "up_banner") {
                 UploadBanner(
@@ -1050,6 +1056,7 @@ internal fun CouiUploadPage(
             }
         }
     }
+    }
 
     // 发行日期选择器：支持纯数字直接输入（如 20261213 自动匹配 2026-12-13）并与三列滚轮双向同步
     CouiBottomSheet(
@@ -1405,12 +1412,13 @@ private fun ArtistPickerSheet(
                     modifier = Modifier.padding(start = 28.dp, end = 24.dp, top = 2.dp, bottom = 4.dp),
                 )
             }
+            val pickerCompactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
             LazyColumn(
                 state = pickerListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(min = 160.dp, max = 380.dp)
+                    .heightIn(min = if (pickerCompactLand) 88.dp else 160.dp, max = if (pickerCompactLand) 220.dp else 380.dp)
                     .couiSheetFadingEdges(pickerListState),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
             ) {

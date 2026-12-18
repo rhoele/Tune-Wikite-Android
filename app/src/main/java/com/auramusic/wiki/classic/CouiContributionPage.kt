@@ -5,6 +5,7 @@ import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -24,6 +25,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +48,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -69,6 +72,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -76,12 +80,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.auramusic.wiki.classic.coui.CouiCircleIconButton
@@ -890,10 +896,13 @@ class ContributionChromeState {
     var isFilterPinned by mutableStateOf(false)
     var statusRowCollapsed by mutableStateOf(false)
     var showPagePicker by mutableStateOf(false)
+    // 吸顶筛选栏两层的稳态测量高度，供 UnifiedTopAppBarGlow 按离散档位更新高度，避免副标签栏动画期间逐帧重建 Vulkan 模糊层
+    var pinnedPrimaryHeightPx by mutableIntStateOf(0)
+    var pinnedStatusHeightPx by mutableIntStateOf(0)
 
-    // 内联与吸顶各自持有独立滚动状态，在吸顶切换瞬间双向同步偏移，避免 Compose 双挂载冲突或跳回最左
-    val inlineTypeListState: LazyListState = LazyListState()
-    val pinnedTypeListState: LazyListState = LazyListState()
+    // 内联与吸顶各自持有独立 ScrollState，在吸顶切换瞬间 0px 跳变同步横向偏移（零 LazyRow Subcompose 开销）
+    val inlineTypeScrollState: androidx.compose.foundation.ScrollState = androidx.compose.foundation.ScrollState(0)
+    val pinnedTypeScrollState: androidx.compose.foundation.ScrollState = androidx.compose.foundation.ScrollState(0)
     val inlineStatusScrollState: androidx.compose.foundation.ScrollState = androidx.compose.foundation.ScrollState(0)
     val pinnedStatusScrollState: androidx.compose.foundation.ScrollState = androidx.compose.foundation.ScrollState(0)
 }
@@ -1084,8 +1093,65 @@ internal fun CouiContributionPage(
     val disabledPanelBg = remember(container4Color, bgColor) {
         container4Color.compositeOver(bgColor)
     }
+    val themeColors = COUITheme.colorScheme
+    val themeTextStyles = COUITheme.textStyles
+    val unknownTimeText = stringResource(R.string.unknown_time)
+    val newBadgeText = stringResource(R.string.msg_new_badge)
+    val cardStyles = remember(
+        themeColors,
+        themeTextStyles,
+        opaqueCardColor,
+        cardRimColor,
+        leftPanelBg,
+        rightPanelBg,
+        disabledPanelBg,
+        unknownTimeText,
+        newBadgeText,
+    ) {
+        ContributionCardStyles(
+            colors = themeColors,
+            titleStyle = themeTextStyles.bodyL.copy(
+                fontFamily = ClassicDisplayFontFamily,
+                color = themeColors.labelPrimary,
+            ),
+            artistStyle = themeTextStyles.bodyS.copy(
+                fontFamily = ClassicDisplayFontFamily,
+                color = themeColors.labelSecondary,
+            ),
+            timeStyle = themeTextStyles.bodyXS.copy(
+                color = themeColors.labelSecondary,
+            ),
+            badgeBaseStyle = themeTextStyles.bodyXS,
+            typeBadgeStyle = themeTextStyles.bodyXS.copy(color = themeColors.labelSecondary),
+            newBadgeStyle = themeTextStyles.bodyXS.copy(color = themeColors.primary),
+            newBadgeBg = themeColors.primary.copy(alpha = if (themeColors.isDark) 0.24f else 0.14f),
+            unreadStrokeColor = themeColors.primary.copy(alpha = if (themeColors.isDark) 0.85f else 0.72f),
+            opaqueCardColor = opaqueCardColor,
+            cardRimColor = cardRimColor,
+            leftPanelBg = leftPanelBg,
+            rightPanelBg = rightPanelBg,
+            disabledPanelBg = disabledPanelBg,
+            unknownTimeText = unknownTimeText,
+            newBadgeText = newBadgeText,
+        )
+    }
+    val isListScrolling = remember(listState) { { listState.isScrollInProgress } }
     val stableItems = remember(holder.items, holder.coverVersion) {
-        holder.items.map { StableContribution(it, it.coverUrl.orEmpty()) }
+        holder.items.map { item ->
+            val typeRes = NetEaseWikiClient.typeLabelRes(item.routeType())
+            val typeLabel = if (typeRes != 0) context.getString(typeRes) else ""
+            StableContribution(
+                raw = item,
+                stableKey = item.stableKey(),
+                listKey = item.stableKey() + "#" + (if (item.type > 0) item.type else item.sourceType),
+                coverUrl = item.coverUrl.orEmpty(),
+                displayName = item.displayName(),
+                artistName = item.artistName.orEmpty(),
+                statusName = Contribution.statusName(item.status),
+                typeLabel = typeLabel,
+                formattedTime = if (item.createTime > 0) formatTime(item.createTime) else null,
+            )
+        }
     }
 
     // 吸顶筛选栏位于顶部可选卡片（通道 / 账号 / 搜索）之后，保持原版布局顺序：
@@ -1097,16 +1163,10 @@ internal fun CouiContributionPage(
     // 内联 ↔ 吸顶切换瞬间同步主/副标签栏的横向滚动偏移，彻底消除吸顶时标签栏跳回最左侧的问题
     LaunchedEffect(chromeState.isFilterPinned) {
         if (chromeState.isFilterPinned) {
-            chromeState.pinnedTypeListState.scrollToItem(
-                chromeState.inlineTypeListState.firstVisibleItemIndex,
-                chromeState.inlineTypeListState.firstVisibleItemScrollOffset,
-            )
+            chromeState.pinnedTypeScrollState.scrollTo(chromeState.inlineTypeScrollState.value)
             chromeState.pinnedStatusScrollState.scrollTo(chromeState.inlineStatusScrollState.value)
         } else {
-            chromeState.inlineTypeListState.scrollToItem(
-                chromeState.pinnedTypeListState.firstVisibleItemIndex,
-                chromeState.pinnedTypeListState.firstVisibleItemScrollOffset,
-            )
+            chromeState.inlineTypeScrollState.scrollTo(chromeState.pinnedTypeScrollState.value)
             chromeState.inlineStatusScrollState.scrollTo(chromeState.pinnedStatusScrollState.value)
         }
     }
@@ -1219,22 +1279,26 @@ internal fun CouiContributionPage(
     // 页面选择器已提升至 CouiMainShell 的 bottomBar（layerBackdrop 外），获取真实 COUI 17 模糊材质。
     Box(Modifier.fillMaxSize()) {
         val pullState = rememberPullToRefreshState()
-        val listContentAlpha by animateFloatAsState(
+        val listContentAlpha = animateFloatAsState(
             targetValue = if (holder.loading && !holder.refreshing && holder.items.isNotEmpty()) 0.62f else 1f,
             animationSpec = tween(durationMillis = 180),
             label = "contribListAlpha",
         )
+        val isWideContrib = com.auramusic.wiki.classic.coui.isWideWindow()
         PullToRefresh(
             isRefreshing = holder.refreshing,
             onRefresh = { holder.refresh(context) },
             modifier = Modifier.fillMaxSize(),
             pullToRefreshState = pullState,
         ) {
+            Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .then(if (isWideContrib) Modifier.widthIn(max = 960.dp) else Modifier)
                     .couiPageScroll(scope)
-                    .graphicsLayer { alpha = listContentAlpha },
+                    .graphicsLayer { alpha = listContentAlpha.value },
                 // 页面选择器悬浮在底栏之上，额外留出它的 50dp + 8dp 间距 + 14dp 呼吸感，
                 // 保证最后一张卡片不会被选择器或底栏遮挡；使用懒读 PaddingValues 避免滚动时每帧整页重组。
                 contentPadding = rememberExtraBottomPadding(scope.contentPadding, 72.dp),
@@ -1299,7 +1363,7 @@ internal fun CouiContributionPage(
                     selectedStatus = holder.status,
                     showStatusRow = true,
                     pinned = false,
-                    typeListState = chromeState.inlineTypeListState,
+                    typeScrollState = chromeState.inlineTypeScrollState,
                     statusScrollState = chromeState.inlineStatusScrollState,
                     onSelectType = { holder.selectType(context, it) },
                     onSelectStatus = { holder.selectStatus(context, it) },
@@ -1375,37 +1439,96 @@ internal fun CouiContributionPage(
                 )
             }
 
-            else -> itemsIndexed(
-                stableItems,
-                // key 里带上条目自身真实类型：不同筛选条件下同一记录不会被复用成旧类型的卡片
-                key = { _, it ->
-                    it.raw.stableKey() + "#" + (if (it.raw.type > 0) it.raw.type else it.raw.sourceType)
-                },
-                contentType = { _, _ -> "contribution_card" },
-            ) { _, wrapped ->
-                val itemKey = wrapped.raw.stableKey()
-                val isPulsing = holder.pulseKey == itemKey
-                ContributionCard(
-                    wrapped = wrapped,
-                    unread = unread.contains(itemKey),
-                    pulseScale = if (isPulsing) activePulseScale.value else 1f,
-                    pulseAlpha = if (isPulsing) activePulseAlpha.value else 0f,
-                    showCover = showCovers,
-                    rimLightEnabled = rimLightEnabled,
-                    leftAction = leftSwipeAction,
-                    rightAction = rightSwipeAction,
-                    opaqueCardColor = opaqueCardColor,
-                    cardRimColor = cardRimColor,
-                    leftPanelBg = leftPanelBg,
-                    rightPanelBg = rightPanelBg,
-                    disabledPanelBg = disabledPanelBg,
-                    haptic = haptic,
-                    isListScrolling = { listState.isScrollInProgress },
-                    onPreview = onPreviewCard,
-                    onAudioPreview = onAudioPreviewCard,
-                    onOpenComment = onOpenCommentCard,
-                )
+            else -> if (!isWideContrib) {
+                itemsIndexed(
+                    stableItems,
+                    // key 里带上条目自身真实类型：不同筛选条件下同一记录不会被复用成旧类型的卡片
+                    key = { _, it -> it.listKey },
+                    contentType = { _, _ -> "contribution_card" },
+                ) { _, wrapped ->
+                    val itemKey = wrapped.stableKey
+                    val isPulsing = holder.pulseKey == itemKey
+                    ContributionCard(
+                        wrapped = wrapped,
+                        unread = unread.contains(itemKey),
+                        pulseScale = if (isPulsing) activePulseScale.value else 1f,
+                        pulseAlpha = if (isPulsing) activePulseAlpha.value else 0f,
+                        showCover = showCovers,
+                        rimLightEnabled = rimLightEnabled,
+                        leftAction = leftSwipeAction,
+                        rightAction = rightSwipeAction,
+                        styles = cardStyles,
+                        coroutineScope = coroutineScope,
+                        haptic = haptic,
+                        isListScrolling = isListScrolling,
+                        onPreview = onPreviewCard,
+                        onAudioPreview = onAudioPreviewCard,
+                        onOpenComment = onOpenCommentCard,
+                    )
+                }
+            } else {
+                val pairCount = (stableItems.size + 1) / 2
+                items(
+                    count = pairCount,
+                    key = { rowIdx -> "row2_${stableItems[rowIdx * 2].listKey}" },
+                    contentType = { "contribution_row_2col" },
+                ) { rowIdx ->
+                    val left = stableItems[rowIdx * 2]
+                    val right = stableItems.getOrNull(rowIdx * 2 + 1)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            val leftKey = left.stableKey
+                            val leftPulsing = holder.pulseKey == leftKey
+                            ContributionCard(
+                                wrapped = left,
+                                unread = unread.contains(leftKey),
+                                pulseScale = if (leftPulsing) activePulseScale.value else 1f,
+                                pulseAlpha = if (leftPulsing) activePulseAlpha.value else 0f,
+                                showCover = showCovers,
+                                rimLightEnabled = rimLightEnabled,
+                                leftAction = leftSwipeAction,
+                                rightAction = rightSwipeAction,
+                                styles = cardStyles,
+                                coroutineScope = coroutineScope,
+                                haptic = haptic,
+                                isListScrolling = isListScrolling,
+                                onPreview = onPreviewCard,
+                                onAudioPreview = onAudioPreviewCard,
+                                onOpenComment = onOpenCommentCard,
+                            )
+                        }
+                        Box(Modifier.weight(1f)) {
+                            if (right != null) {
+                                val rightKey = right.stableKey
+                                val rightPulsing = holder.pulseKey == rightKey
+                                ContributionCard(
+                                    wrapped = right,
+                                    unread = unread.contains(rightKey),
+                                    pulseScale = if (rightPulsing) activePulseScale.value else 1f,
+                                    pulseAlpha = if (rightPulsing) activePulseAlpha.value else 0f,
+                                    showCover = showCovers,
+                                    rimLightEnabled = rimLightEnabled,
+                                    leftAction = leftSwipeAction,
+                                    rightAction = rightSwipeAction,
+                                    styles = cardStyles,
+                                    coroutineScope = coroutineScope,
+                                    haptic = haptic,
+                                    isListScrolling = isListScrolling,
+                                    onPreview = onPreviewCard,
+                                    onAudioPreview = onAudioPreviewCard,
+                                    onOpenComment = onOpenCommentCard,
+                                )
+                            }
+                        }
+                    }
+                }
             }
+        }
         }
         }
         }
@@ -1471,12 +1594,13 @@ internal fun CouiContributionPage(
             albumName = req.albumName,
             onDismiss = { audioRequest = null },
             onAddToPlaylist = { track ->
-                if (activity != null) {
-                    if (req.albumId > 0L) {
-                        PlaylistManager.addAlbum(activity, req.albumId, req.albumName)
-                    } else if (track != null) {
-                        PlaylistManager.addSong(activity, track.id, track.name)
-                    }
+                if (activity != null && track != null) {
+                    PlaylistManager.addSong(activity, track.id, track.name)
+                }
+            },
+            onAddAlbumToPlaylist = {
+                if (activity != null && req.albumId > 0L) {
+                    PlaylistManager.addAlbum(activity, req.albumId, req.albumName)
                 }
             },
             onAddSelectedToPlaylist = { ids ->
@@ -2032,9 +2156,9 @@ private fun SearchCard(
     }
 }
 
-/** 原版尺寸：滑动限度 32dp（卡片最大平移），色块总宽 64dp（内侧 32dp 藏在卡片下），越界缓冲 16dp，图标漂移 10dp。 */
-private val SWIPE_TRAVEL = 32.dp
-private val SWIPE_PANEL_WIDTH = 64.dp
+/** 滑动限度 56dp（可从容单行容纳 4 字短标签与 20dp 图标），色块总宽 84dp（内侧 28dp 藏在卡片圆角下杜绝露底），越界缓冲 16dp，图标漂移 10dp。 */
+private val SWIPE_TRAVEL = 56.dp
+private val SWIPE_PANEL_WIDTH = 84.dp
 private val SWIPE_OVERDRAG = 16.dp
 private val SWIPE_ICON_DRIFT = 10.dp
 private const val SWIPE_SETTLE_MS = 150
@@ -2065,10 +2189,102 @@ private fun resistSwipe(raw: Float, direction: Int, max: Float, overdragCap: Flo
 
 /** 贡献卡片硬件加速圆角形状：背景与描边共用同一解析 RRect，Skia Vulkan 单次硬件 DRRect 绘制，零 RuntimeShader、零 SW Path Mask、零离屏层。 */
 private val ContributionCardShape = RoundedCornerShape(24.dp)
+private val ContributionCoverPlaceholderShape = RoundedCornerShape(12.dp)
 
-/** 列表渲染期只读包装：Java `Contribution` 含可变字段会被 Compose 判为不稳定，包装后允许跳过未变卡片重组。 */
+/** 列表渲染期只读包装：预计算全部展示字段与键，滚动组合阶段零字符串拼接、零 SimpleDateFormat 格式化。 */
 @Immutable
-private data class StableContribution(val raw: Contribution, val coverUrl: String)
+private data class StableContribution(
+    val raw: Contribution,
+    val stableKey: String,
+    val listKey: String,
+    val coverUrl: String,
+    val displayName: String,
+    val artistName: String,
+    val statusName: String,
+    val typeLabel: String,
+    val formattedTime: String?,
+)
+
+/** 卡片层共享预合并样式包：彻底省去每张卡片 5 处 COUI Text 的 LocalTextStyle/TextStyle.merge 分配。 */
+@Immutable
+private class ContributionCardStyles(
+    val colors: Colors,
+    val titleStyle: TextStyle,
+    val artistStyle: TextStyle,
+    val timeStyle: TextStyle,
+    val badgeBaseStyle: TextStyle,
+    val typeBadgeStyle: TextStyle,
+    val newBadgeStyle: TextStyle,
+    val newBadgeBg: Color,
+    val unreadStrokeColor: Color,
+    val opaqueCardColor: Color,
+    val cardRimColor: Color,
+    val leftPanelBg: Color,
+    val rightPanelBg: Color,
+    val disabledPanelBg: Color,
+    val unknownTimeText: String,
+    val newBadgeText: String,
+) {
+    private val approvedPair = statusBadgeColors(Contribution.STATUS_APPROVED, colors)
+    private val partialPair = statusBadgeColors(Contribution.STATUS_PARTIAL, colors)
+    private val rejectedPair = statusBadgeColors(Contribution.STATUS_REJECTED, colors)
+    private val pendingPair = statusBadgeColors(Contribution.STATUS_PENDING, colors)
+    private val defaultPair = statusBadgeColors(-1, colors)
+
+    private val approvedStyle = badgeBaseStyle.copy(color = approvedPair.second)
+    private val partialStyle = badgeBaseStyle.copy(color = partialPair.second)
+    private val rejectedStyle = badgeBaseStyle.copy(color = rejectedPair.second)
+    private val pendingStyle = badgeBaseStyle.copy(color = pendingPair.second)
+    private val defaultStyle = badgeBaseStyle.copy(color = defaultPair.second)
+
+    fun statusBg(status: Int): Color = when (status) {
+        Contribution.STATUS_APPROVED -> approvedPair.first
+        Contribution.STATUS_PARTIAL -> partialPair.first
+        Contribution.STATUS_REJECTED -> rejectedPair.first
+        Contribution.STATUS_PENDING, Contribution.STATUS_AUDITING -> pendingPair.first
+        else -> defaultPair.first
+    }
+
+    fun statusTextStyle(status: Int): TextStyle = when (status) {
+        Contribution.STATUS_APPROVED -> approvedStyle
+        Contribution.STATUS_PARTIAL -> partialStyle
+        Contribution.STATUS_REJECTED -> rejectedStyle
+        Contribution.STATUS_PENDING, Contribution.STATUS_AUDITING -> pendingStyle
+        else -> defaultStyle
+    }
+}
+
+/** 懒初始化卡片滑动状态：静止滚动零 Animatable、零 derivedStateOf 分配，仅在真正横滑时才按需实例化动画器。 */
+@Stable
+private class CardSwipeState {
+    var offsetPx by mutableFloatStateOf(0f)
+        private set
+    var swipeSide by mutableIntStateOf(0)
+        private set
+
+    private var anim: Animatable<Float, *>? = null
+
+    fun updateOffset(value: Float) {
+        offsetPx = value
+        val nextSide = when {
+            value < -0.5f -> -1
+            value > 0.5f -> 1
+            else -> 0
+        }
+        if (nextSide != swipeSide) {
+            swipeSide = nextSide
+        }
+    }
+
+    suspend fun animateBack(from: Float) {
+        val targetAnim = anim ?: Animatable(from).also { anim = it }
+        targetAnim.snapTo(from)
+        targetAnim.animateTo(0f, tween(durationMillis = SWIPE_SETTLE_MS)) {
+            updateOffset(value)
+        }
+        updateOffset(0f)
+    }
+}
 
 @Composable
 private fun ContributionCard(
@@ -2080,11 +2296,8 @@ private fun ContributionCard(
     rimLightEnabled: Boolean,
     leftAction: ContributionAction,
     rightAction: ContributionAction,
-    opaqueCardColor: Color,
-    cardRimColor: Color,
-    leftPanelBg: Color,
-    rightPanelBg: Color,
-    disabledPanelBg: Color,
+    styles: ContributionCardStyles,
+    coroutineScope: kotlinx.coroutines.CoroutineScope,
     haptic: (io.github.suqi8.coui.kmp.utils.CouiHapticEffect) -> Unit,
     isListScrolling: () -> Boolean,
     onPreview: (Contribution) -> Unit,
@@ -2092,31 +2305,18 @@ private fun ContributionCard(
     onOpenComment: (CommentRequest) -> Unit,
 ) {
     val item = wrapped.raw
+    val itemKey = wrapped.stableKey
     val context = LocalContext.current
     val activity = context as? android.app.Activity
-    val scope = rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    // 拖动限度是 swipe_action_width（32dp），越界缓冲 16dp，图标漂移 10dp
     val travelPx = with(density) { SWIPE_TRAVEL.toPx() }
     val overdragPx = with(density) { SWIPE_OVERDRAG.toPx() }
 
-    var dragging by remember(item.stableKey()) { mutableStateOf(false) }
-    var dragOffset by remember(item.stableKey()) { mutableFloatStateOf(0f) }
-    val anim = remember(item.stableKey()) { Animatable(0f) }
-    // 仅在滑动方向跨 0 变化时触发组合，静止滚动与滑动帧内均不触发卡片重组
-    val swipeSide by remember(item.stableKey()) {
-        androidx.compose.runtime.derivedStateOf {
-            val v = if (dragging) dragOffset else anim.value
-            when {
-                v < -0.5f -> -1
-                v > 0.5f -> 1
-                else -> 0
-            }
-        }
-    }
+    val swipeState = remember(itemKey) { CardSwipeState() }
+    val swipeSide = swipeState.swipeSide
 
     val markRead = {
-        AuditInbox.markRead(context, item.stableKey())
+        AuditInbox.markRead(context, itemKey)
     }
     /**
      * 手势分发：与原版 `ContributionAdapter.dispatch` 完全一致——
@@ -2232,20 +2432,16 @@ private fun ContributionCard(
     val commitSwipe: (Int, Float) -> Unit = { direction, from ->
         val gesture = if (direction < 0) ContributionGesture.SWIPE_LEFT else ContributionGesture.SWIPE_RIGHT
         haptic(io.github.suqi8.coui.kmp.utils.CouiHapticEffect.Switch)
-        scope.launch {
-            anim.snapTo(from)
-            dragging = false
-            anim.animateTo(0f, tween(durationMillis = SWIPE_SETTLE_MS))
+        coroutineScope.launch {
+            swipeState.animateBack(from)
             dispatch(gesture)
         }
     }
 
     /** 未达阈值：从当前位置平滑回弹复位，不执行动作。 */
     val settleBack: (Float) -> Unit = { from ->
-        scope.launch {
-            anim.snapTo(from)
-            dragging = false
-            anim.animateTo(0f, tween(durationMillis = SWIPE_SETTLE_MS))
+        coroutineScope.launch {
+            swipeState.animateBack(from)
         }
     }
 
@@ -2256,7 +2452,7 @@ private fun ContributionCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
-            .pointerInput(item.stableKey(), activity, leftAction, rightAction) {
+            .pointerInput(itemKey, activity, leftAction, rightAction) {
                 if (activity == null) return@pointerInput
                 val touchSlop = viewConfiguration.touchSlop
                 val longPressMs = viewConfiguration.longPressTimeoutMillis
@@ -2302,10 +2498,11 @@ private fun ContributionCard(
                     var longFired = false
                     var direction = 0 // 0 未定 / 1 横向 / 2 纵向
                     var swipeDir = 0 // -1 左滑 / +1 右滑（锁定单侧，反向拖动平滑回退至 0）
+                    var draggingNow = false
                     var crossedThreshold = false
                     var cancelled = false
                     var maxTravel = 0f
-                    val longPressJob = scope.launch {
+                    val longPressJob = coroutineScope.launch {
                         // 多等一帧，确保越过系统长按阈值
                         delay(longPressMs + 16L)
                         if (direction == 0 && !longFired && !cancelled && !isListScrolling()) {
@@ -2321,14 +2518,14 @@ private fun ContributionCard(
                         if (event.changes.size > 1) {
                             cancelled = true
                             longPressJob.cancel()
-                            if (dragging) settleBack(dragOffset)
+                            if (draggingNow) settleBack(swipeState.offsetPx)
                             break
                         }
                         val change = event.changes.firstOrNull { it.id == down.id }
                         if (change == null) {
                             cancelled = true
                             longPressJob.cancel()
-                            if (dragging) settleBack(dragOffset)
+                            if (draggingNow) settleBack(swipeState.offsetPx)
                             break
                         }
                         val dx = change.position.x - startX
@@ -2338,8 +2535,8 @@ private fun ContributionCard(
 
                         if (!change.pressed) {
                             longPressJob.cancel()
-                            if (dragging) {
-                                val value = dragOffset
+                            if (draggingNow) {
+                                val value = swipeState.offsetPx
                                 if (abs(value) >= travelPx * SWIPE_TRIGGER_PROGRESS) {
                                     commitSwipe(swipeDir, value)
                                 } else {
@@ -2359,7 +2556,7 @@ private fun ContributionCard(
                                 } else {
                                     pendingTap = true
                                     lastUpAt = change.uptimeMillis
-                                    pendingJob = scope.launch {
+                                    pendingJob = coroutineScope.launch {
                                         delay(doubleTapMs + 16L)
                                         if (pendingTap) {
                                             pendingTap = false
@@ -2396,8 +2593,8 @@ private fun ContributionCard(
                                         } while (e.changes.any { it.pressed })
                                         return@awaitEachGesture
                                     }
-                                    dragging = true
-                                    dragOffset = 0f
+                                    draggingNow = true
+                                    swipeState.updateOffset(0f)
                                 } else {
                                     // 纵向或斜向：立即交还列表，本卡片不再响应这次手势
                                     direction = 2
@@ -2407,10 +2604,10 @@ private fun ContributionCard(
                                 }
                             }
                         }
-                        if (dragging) {
+                        if (draggingNow) {
                             change.consume()
                             val mapped = resistSwipe(dx, swipeDir, travelPx, overdragPx)
-                            dragOffset = mapped
+                            swipeState.updateOffset(mapped)
                             val reached = abs(mapped) >= travelPx * SWIPE_TRIGGER_PROGRESS
                             if (reached && !crossedThreshold) {
                                 crossedThreshold = true
@@ -2425,10 +2622,10 @@ private fun ContributionCard(
     ) {
         // 背景动作区：仅在发生横向位移时组合对应单侧色块（静止滚动零开销）
         if (swipeSide < 0) {
-            val leftApplicable = remember(item.stableKey(), leftAction) {
+            val leftApplicable = remember(itemKey, leftAction) {
                 ContributionActions.isApplicable(context, item, leftAction)
             }
-            val currentOffset = if (dragging) dragOffset else anim.value
+            val currentOffset = swipeState.offsetPx
             Box(Modifier.matchParentSize()) {
                 Row(
                     modifier = Modifier.matchParentSize(),
@@ -2440,18 +2637,18 @@ private fun ContributionCard(
                         applicable = leftApplicable,
                         progress = (absOffset / travelPx).coerceIn(0f, 1f),
                         overDragPx = maxOf(0f, absOffset - travelPx) / 2f,
-                        accent = COUITheme.colorScheme.primary,
-                        background = leftPanelBg,
-                        disabledBackground = disabledPanelBg,
+                        accent = styles.colors.primary,
+                        background = styles.leftPanelBg,
+                        disabledBackground = styles.disabledPanelBg,
                         alignToEnd = true,
                     )
                 }
             }
         } else if (swipeSide > 0) {
-            val rightApplicable = remember(item.stableKey(), rightAction) {
+            val rightApplicable = remember(itemKey, rightAction) {
                 ContributionActions.isApplicable(context, item, rightAction)
             }
-            val currentOffset = if (dragging) dragOffset else anim.value
+            val currentOffset = swipeState.offsetPx
             Box(Modifier.matchParentSize()) {
                 Row(
                     modifier = Modifier.matchParentSize(),
@@ -2463,9 +2660,9 @@ private fun ContributionCard(
                         applicable = rightApplicable,
                         progress = (posOffset / travelPx).coerceIn(0f, 1f),
                         overDragPx = maxOf(0f, posOffset - travelPx) / 2f,
-                        accent = COUITheme.colorScheme.green,
-                        background = rightPanelBg,
-                        disabledBackground = disabledPanelBg,
+                        accent = styles.colors.green,
+                        background = styles.rightPanelBg,
+                        disabledBackground = styles.disabledPanelBg,
                         alignToEnd = false,
                     )
                 }
@@ -2473,13 +2670,6 @@ private fun ContributionCard(
         }
 
         // 极致 120Hz 硬件零开销渲染 + 三级同心边缘显示逻辑：
-        // 实机 gfxinfo 验证：
-        // - `Card` 内置 `squircleSurface` 每卡分配离屏 GraphicsLayer；
-        // - `squircleBorder` 触发每卡 350KB Skia CPU `SW Path Mask`；
-        // - `squircleBackground` 每卡滚动组合时新建 `RuntimeShader` 拖慢 UI 线程。
-        // 改用全局单例 `ContributionCardShape = RoundedCornerShape(24.dp)` 同心绘制背景与三级描边
-        // （定位脉冲 2dp 主色 > 未读 1.5dp 琥珀金 > 轮廓光 0.75dp / 无描边），背景与描边曲率 100% 严格贴合，
-        // Skia Vulkan 直接走原生硬件 RRect/DRRect 管线，零离屏层、零软件位图、零 Shader 编译开销！
         val pulsingNow = pulseAlpha > 0.01f
         val borderWidth = when {
             pulsingNow -> 2.dp
@@ -2487,14 +2677,10 @@ private fun ContributionCard(
             rimLightEnabled -> 0.75.dp
             else -> 0.dp
         }
-        // 未读高亮纳入当前 COUI 调色体系（跟随主题色 primary，随动态取色 / 调色板与深浅色同步变化）
-        val unreadStrokeColor = COUITheme.colorScheme.primary.copy(
-            alpha = if (COUITheme.colorScheme.isDark) 0.85f else 0.72f,
-        )
         val borderColor = when {
-            pulsingNow -> COUITheme.colorScheme.primary.copy(alpha = pulseAlpha.coerceIn(0f, 1f))
-            unread -> unreadStrokeColor
-            else -> cardRimColor
+            pulsingNow -> styles.colors.primary.copy(alpha = pulseAlpha.coerceIn(0f, 1f))
+            unread -> styles.unreadStrokeColor
+            else -> styles.cardRimColor
         }
         Box(
             modifier = Modifier
@@ -2502,7 +2688,7 @@ private fun ContributionCard(
                 .then(
                     if (swipeSide != 0 || pulsingNow) {
                         Modifier.graphicsLayer {
-                            translationX = if (dragging) dragOffset else anim.value
+                            translationX = swipeState.offsetPx
                             scaleX = pulseScale
                             scaleY = pulseScale
                         }
@@ -2510,7 +2696,7 @@ private fun ContributionCard(
                         Modifier
                     },
                 )
-                .background(opaqueCardColor, ContributionCardShape)
+                .background(styles.opaqueCardColor, ContributionCardShape)
                 .then(
                     if (borderWidth > 0.dp) {
                         Modifier.border(width = borderWidth, color = borderColor, shape = ContributionCardShape)
@@ -2536,14 +2722,13 @@ private fun ContributionCard(
                         Box(
                             modifier = Modifier
                                 .size(56.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(COUITheme.colorScheme.container4),
+                                .background(styles.colors.container4, ContributionCoverPlaceholderShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Album,
                                 contentDescription = null,
-                                tint = COUITheme.colorScheme.labelTertiary,
+                                tint = styles.colors.labelTertiary,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
@@ -2552,65 +2737,50 @@ private fun ContributionCard(
                     Spacer(Modifier.width(16.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = item.displayName(),
-                        style = COUITheme.textStyles.bodyL,
-                        fontFamily = ClassicDisplayFontFamily,
-                        color = COUITheme.colorScheme.labelPrimary,
+                    BasicText(
+                        text = wrapped.displayName,
+                        style = styles.titleStyle,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!item.artistName.isNullOrEmpty()) {
+                    if (wrapped.artistName.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = item.artistName,
-                            style = COUITheme.textStyles.bodyS,
-                            fontFamily = ClassicDisplayFontFamily,
-                            color = COUITheme.colorScheme.labelSecondary,
+                        BasicText(
+                            text = wrapped.artistName,
+                            style = styles.artistStyle,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    val colors = COUITheme.colorScheme
-                    val (statusBg, statusFg) = statusBadgeColors(item.status, colors)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ContributionBadge(
-                            text = Contribution.statusName(item.status),
-                            background = statusBg,
-                            foreground = statusFg,
+                            text = wrapped.statusName,
+                            background = styles.statusBg(item.status),
+                            textStyle = styles.statusTextStyle(item.status),
                         )
-                        // 类型标签只看条目自身真实类型，与当前筛选条件完全独立
-                        val typeRes = NetEaseWikiClient.typeLabelRes(item.routeType())
-                        if (typeRes != 0) {
+                        if (wrapped.typeLabel.isNotEmpty()) {
                             ContributionBadge(
-                                text = stringResource(typeRes),
-                                background = colors.container4,
-                                foreground = colors.labelSecondary,
+                                text = wrapped.typeLabel,
+                                background = styles.colors.container4,
+                                textStyle = styles.typeBadgeStyle,
                             )
                         }
-                        // 未读「新」徽标纳入当前 COUI 主题主色体系，与卡片边框同色系协调
                         if (unread) {
                             ContributionBadge(
-                                text = stringResource(R.string.msg_new_badge),
-                                background = colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f),
-                                foreground = colors.primary,
+                                text = styles.newBadgeText,
+                                background = styles.newBadgeBg,
+                                textStyle = styles.newBadgeStyle,
                             )
                         }
-                        val formattedTime = remember(item.createTime) {
-                            if (item.createTime > 0) formatTime(item.createTime) else null
-                        }
-                        Text(
-                            // 原版 formatTime：时间戳缺失时显示「未知时间」
-                            text = formattedTime ?: stringResource(R.string.unknown_time),
-                            style = COUITheme.textStyles.bodyXS,
-                            color = COUITheme.colorScheme.labelSecondary,
+                        BasicText(
+                            text = wrapped.formattedTime ?: styles.unknownTimeText,
+                            style = styles.timeStyle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            // 原版时间与上一枚胶囊间距 12dp（8dp 排布 + 4dp 内边距）
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(start = 4.dp),
@@ -2620,6 +2790,25 @@ private fun ContributionCard(
             }
         }
     }
+}
+
+private fun swipeActionIcon(action: ContributionAction): ImageVector = when (action) {
+    ContributionAction.COPY_LINK -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Copy
+    ContributionAction.OPEN_EXTERNAL -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Link
+    ContributionAction.OPEN_IN_APP -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.OpenExternal
+    ContributionAction.FORM_PREVIEW -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.File
+    ContributionAction.ADD_TO_PLAYLIST -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Playlist
+    ContributionAction.COLLECT_ALBUM -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Favorites
+    ContributionAction.AUDIO_PREVIEW -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Play
+    ContributionAction.SMART_COMMENTS,
+    ContributionAction.ALBUM_COMMENTS,
+    ContributionAction.SONG_COMMENTS,
+    -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Comment
+    ContributionAction.SMART_FIXED_COMMENT,
+    ContributionAction.ALBUM_FIXED_COMMENT,
+    ContributionAction.SONG_FIXED_COMMENT,
+    -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Send
+    ContributionAction.NONE -> com.auramusic.wiki.classic.coui.CouiSemanticIcons.Close
 }
 
 /** 滑动显露区：色块本身实心常驻随卡片滑开物理显露；仅图标 + 文案按进度淡入、缩放并随越界居中外移（对齐原版 setPanelContent）。 */
@@ -2635,8 +2824,8 @@ private fun SwipeActionPanel(
     alignToEnd: Boolean,
 ) {
     val context = LocalContext.current
-    val iconRes = ContributionSettingsActivity.actionIconRes(action)
-    // 原版显露区用「短标签」（四字以内），不是动作全名
+    val iconVector = swipeActionIcon(action)
+    // 显露区使用四字以内短标签，配合 56dp 可见条带在常规/大字号下稳定单行居中
     val shortRes = ContributionSettingsActivity.actionShortLabelRes(action)
     val label = if (shortRes != 0) context.getString(shortRes) else ""
     val tint = if (applicable) accent else COUITheme.colorScheme.labelSecondary
@@ -2660,11 +2849,11 @@ private fun SwipeActionPanel(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
-                // 可见条带 = 色块外缘的 32dp（内侧 32dp 永远被卡片盖住）
+                // 可见条带 = 色块外缘的 56dp（内侧 28dp 永远被卡片圆角盖住）
                 .align(if (alignToEnd) Alignment.CenterEnd else Alignment.CenterStart)
                 .width(SWIPE_TRAVEL)
                 .fillMaxHeight()
-                .padding(vertical = 12.dp)
+                .padding(horizontal = 2.dp, vertical = 10.dp)
                 .graphicsLayer {
                     // 原版 setPanelContent：内容随进度向外侧漂移（iconDrift = 10dp），越界时跟随中心外移
                     val baseDrift = (1f - eased) * SWIPE_ICON_DRIFT.toPx() * (if (alignToEnd) 1f else -1f)
@@ -2673,28 +2862,30 @@ private fun SwipeActionPanel(
                     alpha = eased
                 },
         ) {
-            if (iconRes != 0) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .graphicsLayer {
-                            // 原版：图标 0.45 → 1.0
-                            val scale = 0.45f + 0.55f * eased
-                            scaleX = scale
-                            scaleY = scale
-                        },
-                )
-            }
+            Icon(
+                imageVector = iconVector,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer {
+                        // 原版：图标 0.45 → 1.0
+                        val scale = 0.45f + 0.55f * eased
+                        scaleX = scale
+                        scaleY = scale
+                    },
+            )
             if (label.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = label,
-                    style = COUITheme.textStyles.bodyXS,
+                    style = COUITheme.textStyles.bodyXS.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                    ),
                     color = tint,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.graphicsLayer {
                         // 原版：文字 0.8 → 1.0
@@ -2709,16 +2900,15 @@ private fun SwipeActionPanel(
 }
 
 @Composable
-private fun ContributionBadge(text: String, background: Color, foreground: Color) {
-    Text(
+private fun ContributionBadge(text: String, background: Color, textStyle: TextStyle) {
+    BasicText(
         text = text,
-        style = COUITheme.textStyles.bodyXS,
-        color = foreground,
+        style = textStyle,
         maxLines = 1,
+        softWrap = false,
         modifier = Modifier
-            // 原版 bg_status_pill 的圆角是 shape_full（全圆胶囊）
-            .clip(CircleShape)
-            .background(background)
+            // 原版 bg_status_pill 的圆角是 shape_full（全圆胶囊），background 直接画圆角省去一次 clip 节点
+            .background(background, CircleShape)
             // 原版 paddingStart/End = spacing_md（12dp）、paddingTop/Bottom = spacing_xs（4dp）
             .padding(horizontal = 12.dp, vertical = 4.dp),
     )
@@ -2739,10 +2929,12 @@ private fun ContributionBadge(text: String, background: Color, foreground: Color
 @Composable
 fun CouiContributionPager(
     holder: ContributionUiStateHolder,
+    present: Boolean = true,
     visible: Boolean = true,
     onOpenPagePicker: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (!present) return
     val context = LocalContext.current
     val pages = holder.totalPages
     val canPrev = holder.page > 1
@@ -2758,14 +2950,39 @@ fun CouiContributionPager(
         }
     }
 
+    // 滚动收起/展开使用单浮点动画 + 隐藏态跳过 place：既保留 FloatingToolbar 组合树零销毁重建（省去 40ms/次重组），
+    // 又在收起后彻底停止 DrawBackdropNode 每帧模糊采样且绝不拦截触摸。
+    val pagerProgress = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "contribPagerProgress",
+    )
+
     // 居中紧凑官方 FloatingToolbar 悬浮液态玻璃胶囊（内置完整 5 控）：
     // 1) 移除外层 Row 空 clickable 截流，避免轻点按钮边缘间隙被静默吞掉；
     // 2) 扩充 5 颗控件有效触控热区至 40-44dp 并保持 couiCapsuleTouchMotion 节点常驻不重建。
     io.github.suqi8.coui.kmp.basic.FloatingToolbar(
         modifier = modifier
+            .layout { measurable, constraints ->
+                val p = pagerProgress.value
+                if (p <= 0.01f) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelativeWithLayer(0, 0) {
+                            alpha = p
+                            translationY = (1f - p) * 20.dp.toPx()
+                            val s = 0.94f + 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
+                }
+            }
             .padding(horizontal = 16.dp)
             .couiCapsuleTouchMotion(enabled = visible),
-        visible = visible,
+        visible = true,
         materialEffect = true,
         outSidePadding = PaddingValues(0.dp),
     ) {
@@ -2810,8 +3027,8 @@ fun CouiContributionPager(
             Spacer(Modifier.width(4.dp))
             Box(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .height(40.dp)
-                    .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 420f))
                     .clip(CircleShape)
                     .background(colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
                     .clickable(enabled = pages > 1) {
@@ -2836,36 +3053,46 @@ fun CouiContributionPager(
                     }
                     pageInfoSeen = pageInfo
                 }
+                // 将间距纳入 AnimatedVisibility 内部随加载指示器连续收缩至 0dp，
+                // 避免 spacedBy(6.dp) 在节点卸载瞬间归零导致页码文字向左瞬移 6dp。
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     AnimatedVisibility(
                         visible = holder.loading && !holder.refreshing,
-                        enter = fadeIn(tween(140)) + expandHorizontally(tween(160)),
-                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(140)),
+                        enter = fadeIn(tween(150)) + expandHorizontally(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            expandFrom = Alignment.Start,
+                        ),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            shrinkTowards = Alignment.Start,
+                        ),
                     ) {
-                        CouiCornerDotsIndicator(
-                            active = true,
-                            state = com.auramusic.wiki.classic.coui.CouiDotsState.Reading,
-                            color = colors.primary,
-                            size = 14.dp,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CouiCornerDotsIndicator(
+                                active = true,
+                                state = com.auramusic.wiki.classic.coui.CouiDotsState.Reading,
+                                color = colors.primary,
+                                size = 14.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                     }
                     Text(
                         text = pageInfo,
                         style = COUITheme.textStyles.bodyS,
                         color = colors.primary,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.graphicsLayer {
-                            val progress = pageAppear.value
-                            alpha = 0.45f + 0.55f * progress
-                            translationY = (1f - progress) * 4.dp.toPx()
-                            val scale = 0.92f + 0.08f * progress
-                            scaleX = scale
-                            scaleY = scale
-                        },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .graphicsLayer {
+                                val progress = pageAppear.value
+                                alpha = 0.55f + 0.45f * progress
+                                translationY = (1f - progress) * 2.dp.toPx()
+                            },
                     )
                 }
             }

@@ -18,7 +18,7 @@ import java.util.List;
  *   <li>{@code createTime}  提交时间（毫秒）</li>
  *   <li>{@code status}      审核状态，取值 0 / 1 / 4 / 5 / -5</li>
  *   <li>{@code artists}     或 {@code artistSimpleVos}，原版用 {@code " / "} 连接为 {@code artistName}</li>
- *   <li>{@code approveNames} / {@code rejectNames} 参与审核通过 / 驳回的用户昵称</li>
+ *   <li>{@code approveNames} / {@code rejectNames} 审核通过 / 未采纳的字段或项目名称列表</li>
  * </ul>
  */
 public class Contribution {

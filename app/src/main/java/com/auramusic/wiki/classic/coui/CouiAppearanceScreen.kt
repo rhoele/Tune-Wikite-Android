@@ -71,6 +71,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
     }
     var showHapticScenesSheet by remember { mutableStateOf(false) }
     var followMaterial by remember { mutableStateOf(AppearanceManager.couiFollowMaterial(context)) }
+    var rimLight by remember { mutableStateOf(AppearanceManager.couiRimLightEnabled(context)) }
     val pageBlurSupported = remember { AppearanceManager.blurSupported() }
     val materialBlurAvailable = remember { couiBlurSupported() }
     val blurStrengths = remember {
@@ -273,7 +274,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                                     else -> R.string.appearance_option_palette_desc
                                 },
                             ),
-                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Theme, colors.primary) },
+                            startAction = { CouiRowDrawableIcon(CouiSemanticIcons.PaletteRes, colors.primary) },
                             items = paletteItems,
                             selectedIndex = palettes.indexOf(AppearanceManager.paletteSeed(palette)).coerceAtLeast(0),
                             showValue = followMaterial,
@@ -295,7 +296,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                         item {
                             OverlayDropdownPreference(
                                 title = stringResource(R.string.appearance_section_variant),
-                                summary = if (isDynamic) stringResource(R.string.appearance_dynamic_variant_note) else null,
+                                summary = if (isDynamic) stringResource(R.string.appearance_coui_dynamic_variant_note) else null,
                                 startAction = { AppearanceRowIcon(CouiSemanticIcons.ContrastRes, colors.violet) },
                                 items = variantItems,
                                 selectedIndex = if (isDynamic) {
@@ -363,7 +364,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                     item {
                         OverlayDropdownPreference(
                             title = stringResource(R.string.appearance_motion),
-                            summary = stringResource(R.string.appearance_motion_desc),
+                            summary = stringResource(R.string.appearance_coui_motion_desc),
                             startAction = { AppearanceRowIcon(CouiSemanticIcons.MotionRes, colors.primary) },
                             items = motionItems,
                             selectedIndex = motionScales.indices.minByOrNull {
@@ -408,7 +409,7 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                         ArrowPreference(
                             title = stringResource(R.string.appearance_haptic_scenes),
                             summary = stringResource(R.string.appearance_haptic_scenes_summary, enabledSceneCount),
-                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Tasks, colors.primary) },
+                            startAction = { CouiRowDrawableIcon(CouiSemanticIcons.ScenesRes, colors.primary) },
                             enabled = hapticsEnabled,
                             onClick = { showHapticScenesSheet = true },
                         )
@@ -469,6 +470,19 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                                 },
                             )
                         }
+                    }
+                    item {
+                        SwitchPreference(
+                            title = stringResource(R.string.appearance_coui_rim_light),
+                            summary = stringResource(R.string.appearance_coui_rim_light_desc),
+                            startAction = { AppearanceRowIcon(R.drawable.ic_rim_light, colors.violet) },
+                            checked = rimLight,
+                            onCheckedChange = {
+                                rimLight = it
+                                AppearanceManager.setCouiRimLightEnabled(context, it)
+                                refreshTheme()
+                            },
+                        )
                     }
                 }
             }

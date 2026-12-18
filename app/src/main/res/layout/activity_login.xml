@@ -34,16 +34,23 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- 通道一：二维码扫码 -->
-        <com.auramusic.wiki.classic.MaxWidthLinearLayout
+        <!-- 通道一：二维码扫码（横屏可滚动防裁切，竖屏 fillViewport 居中） -->
+        <ScrollView
             android:id="@+id/page_qr"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_gravity="center_horizontal"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:paddingStart="@dimen/screen_horizontal_margin"
-            android:paddingEnd="@dimen/screen_horizontal_margin">
+            android:fillViewport="true">
+
+            <com.auramusic.wiki.classic.MaxWidthLinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/screen_horizontal_margin"
+                android:paddingTop="@dimen/spacing_lg"
+                android:paddingEnd="@dimen/screen_horizontal_margin"
+                android:paddingBottom="@dimen/spacing_lg">
 
             <TextView
                 android:id="@+id/tv_qr_tip"
@@ -98,7 +105,9 @@
                 android:enabled="false"
                 android:text="@string/login_qr_refresh" />
 
-        </com.auramusic.wiki.classic.MaxWidthLinearLayout>
+            </com.auramusic.wiki.classic.MaxWidthLinearLayout>
+
+        </ScrollView>
 
         <!-- 通道二：Cookie 粘贴 -->
         <ScrollView

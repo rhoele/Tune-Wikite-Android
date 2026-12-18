@@ -35,6 +35,7 @@ public class SettingsActivity extends BaseActivity {
     private Md3ListItemView rowRejectReasons;
     private Md3ListItemView rowDownload;
     private Md3ListItemView rowUpdate;
+    private Md3ListItemView rowAbout;
     private ActivityResultLauncher<String> exportBackupLauncher;
     private ActivityResultLauncher<String[]> importBackupLauncher;
     /** 本次创建时采用的「设置项样式」，用于从外观页返回后判断是否需要重建 */
@@ -67,6 +68,10 @@ public class SettingsActivity extends BaseActivity {
         rowRejectReasons = findViewById(R.id.entry_reject_reasons);
         rowDownload = findViewById(R.id.entry_download);
         rowUpdate = findViewById(R.id.entry_update);
+        rowAbout = findViewById(R.id.entry_about);
+        if (rowAbout != null) {
+            rowAbout.setTrailingValue("v" + BuildConfig.VERSION_NAME);
+        }
 
         openOnClick(R.id.entry_appearance, AppearanceSettingsActivity.class);
         openOnClick(R.id.entry_display, DisplaySettingsActivity.class);
@@ -331,8 +336,18 @@ public class SettingsActivity extends BaseActivity {
                 String msg = res.skippedCount > 0
                         ? getString(R.string.settings_backup_import_partial, res.importedCount, res.skippedCount)
                         : getString(R.string.settings_backup_import_ok, res.importedCount);
+                AppearanceManager.applyDefaultNightMode(this);
+                if (AppearanceManager.isCoui(this)) {
+                    Intent toCoui = new Intent(this,
+                            com.auramusic.wiki.classic.coui.CouiMainActivity.class);
+                    toCoui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(toCoui);
+                    finish();
+                    return;
+                }
                 Feedback.show(this, msg);
                 updateSummaries();
+                recreate();
             });
         }, "settings-backup-import").start();
     }

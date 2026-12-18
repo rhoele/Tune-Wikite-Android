@@ -454,7 +454,7 @@ private fun RejectSummaryCard(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Report,
+                painter = painterResource(com.auramusic.wiki.classic.coui.CouiSemanticIcons.RejectRuleRes),
                 contentDescription = null,
                 tint = if (coloredTiles) colors.error else colors.labelSecondary,
                 modifier = Modifier.size(22.dp),

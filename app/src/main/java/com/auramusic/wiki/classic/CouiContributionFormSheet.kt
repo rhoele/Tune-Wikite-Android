@@ -25,8 +25,11 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,14 +135,19 @@ internal fun CouiContributionFormSheet(
                                     accent = colors.azure,
                                 )
                             }
-                            Text(
-                                text = item.displayArtist().ifEmpty {
-                                    stringResource(R.string.form_unknown_artist)
-                                },
-                                style = COUITheme.textStyles.bodyS,
-                                color = colors.labelSecondary,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
+                            val artistLabel = item.displayArtist()
+                            val showArtistText = artistLabel.isNotEmpty() ||
+                                item.routeType() != NetEaseWikiClient.TYPE_ARTIST
+                            if (showArtistText) {
+                                Text(
+                                    text = artistLabel.ifEmpty {
+                                        stringResource(R.string.form_unknown_artist)
+                                    },
+                                    style = COUITheme.textStyles.bodyS,
+                                    color = colors.labelSecondary,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
                         }
                         if (item.rejectReason.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
@@ -342,6 +350,34 @@ internal fun CouiContributionFormSheet(
                 val album = ContributionActions.isAlbumTarget(item)
                 val playable = (id > 0L || AlbumTargetResolver.cachedAlbumId(item) > 0L) &&
                     ContributionActions.isPlayable(item)
+                val resolvedAlbumId = if (album) {
+                    if (item.routeType() == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT) {
+                        AlbumTargetResolver.cachedAlbumId(item)
+                    } else {
+                        id
+                    }
+                } else {
+                    0L
+                }
+                var albumSubscribed by remember(item.stableKey(), resolvedAlbumId) {
+                    mutableStateOf<Boolean?>(MusicApiClient.peekAlbumSubscribed(resolvedAlbumId))
+                }
+                androidx.compose.runtime.LaunchedEffect(show, resolvedAlbumId) {
+                    if (show && album && resolvedAlbumId > 0L && WikiPrefs.hasCookie(context)) {
+                        val fetched = withContext(Dispatchers.IO) {
+                            runCatching {
+                                MusicApiClient.fetchAlbumSubscribed(
+                                    context.applicationContext,
+                                    resolvedAlbumId,
+                                    Http.CancelToken(),
+                                )
+                            }.getOrNull()
+                        }
+                        if (fetched != null) {
+                            albumSubscribed = fetched
+                        }
+                    }
+                }
                 if (playable && activity != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PageActionButton(
@@ -367,6 +403,45 @@ internal fun CouiContributionFormSheet(
                             onClick = {
                                 onDismiss()
                                 onAudioPreview(item)
+                            },
+                        )
+                    }
+                    if (album) {
+                        Spacer(Modifier.height(8.dp))
+                        val isSub = albumSubscribed == true
+                        PageActionButton(
+                            text = stringResource(
+                                if (isSub) R.string.form_action_album_collected
+                                else R.string.form_action_collect_album,
+                            ),
+                            iconVector = if (isSub) {
+                                com.auramusic.wiki.classic.coui.CouiSemanticIcons.FavoritesFill
+                            } else {
+                                com.auramusic.wiki.classic.coui.CouiSemanticIcons.Favorites
+                            },
+                            kind = PageActionKind.Tonal,
+                            accent = if (isSub) colors.green else colors.violet,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (resolvedAlbumId > 0L && albumSubscribed != null) {
+                                    ContributionActions.toggleAlbumCollect(
+                                        activity,
+                                        resolvedAlbumId,
+                                        item.displayName(),
+                                        activity.window.decorView,
+                                        !isSub,
+                                    ) { nextSub ->
+                                        albumSubscribed = nextSub
+                                    }
+                                } else {
+                                    ContributionActions.collectAlbum(
+                                        activity,
+                                        item,
+                                        activity.window.decorView,
+                                    ) { nextSub ->
+                                        albumSubscribed = nextSub
+                                    }
+                                }
                             },
                         )
                     }
@@ -565,7 +640,11 @@ private fun ContentGroup(fieldName: String, labelRes: Int, contents: List<String
         R.string.form_state_rejected -> colors.error
         else -> colors.primary
     }
-    val displayed = remember(contents) { contents.map { displayContent(context, it) }.filter { it.isNotEmpty() } }
+    val displayed = remember(fieldName, contents) {
+        contents
+            .map { ContributionFormSheet.formatDisplayContent(context, fieldName, it) }
+            .filter { it.isNotEmpty() }
+    }
     if (displayed.isEmpty()) return
     val shortTags = displayed.filter { !ContributionFormSheet.shouldShowExplicitCopyButton(fieldName, it) }
     val longBlocks = displayed.filter { ContributionFormSheet.shouldShowExplicitCopyButton(fieldName, it) }
@@ -794,27 +873,6 @@ private fun joinObjects(array: JSONArray?, key: String): String {
         builder.append(name)
     }
     return builder.toString()
-}
-
-private fun displayContent(context: Context, content: String): String {
-    val value = content.trim()
-    if (value.startsWith("[")) {
-        try {
-            val array = JSONArray(value)
-            for (key in arrayOf("name", "artistName", "songName", "albumName")) {
-                val names = joinObjects(array, key)
-                if (names.isNotEmpty()) return names
-            }
-        } catch (ignored: Exception) {
-        }
-    }
-    if (value.startsWith("{") && value.contains("nosKey")) {
-        try {
-            return context.getString(R.string.form_image_files, JSONObject(value).length())
-        } catch (ignored: Exception) {
-        }
-    }
-    return pretty(value)
 }
 
 private fun pretty(content: String): String {

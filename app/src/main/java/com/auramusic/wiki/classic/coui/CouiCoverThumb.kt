@@ -1,6 +1,8 @@
 package com.auramusic.wiki.classic.coui
 
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +39,8 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
  * `container4` 底色 + [R.drawable.ic_album_muted] 兜底图标。
  */
 private val ImageBitmapCache = LruCache<Int, ImageBitmap>(96)
+private val CoverCorner12Shape = RoundedCornerShape(12.dp)
+private val CoverCorner16Shape = RoundedCornerShape(16.dp)
 
 private fun cachedImageBitmap(bitmap: Bitmap): ImageBitmap {
     val key = System.identityHashCode(bitmap)
@@ -55,7 +59,11 @@ fun CouiCoverThumb(
     placeholderRes: Int = R.drawable.ic_album_muted,
     preloadedBitmap: ImageBitmap? = null,
 ) {
-    val shape = remember(corner) { RoundedCornerShape(corner) }
+    val shape = when (corner) {
+        12.dp -> CoverCorner12Shape
+        16.dp -> CoverCorner16Shape
+        else -> remember(corner) { RoundedCornerShape(corner) }
+    }
     if (preloadedBitmap != null) {
         Image(
             bitmap = preloadedBitmap,
@@ -70,16 +78,35 @@ fun CouiCoverThumb(
         mutableStateOf<Bitmap?>(CoverLoader.get().cachedBitmap(url, targetPx))
     }
 
-    DisposableEffect(url, targetPx) {
-        var active = true
-        if (bitmap == null && !url.isNullOrEmpty() && CoverLoader.canLoad(url)) {
-            CoverLoader.get().loadBitmapAsync(url, targetPx) { loaded ->
-                if (active && loaded != null && !loaded.isRecycled) {
-                    bitmap = loaded
+    // 内存缓存已命中（预热后占绝大多数滚入场景）时直接跳过 DisposableEffect 注册，省去列表滚入时的 RememberObserver 开销
+    if (bitmap == null && !url.isNullOrEmpty() && CoverLoader.canLoad(url)) {
+        DisposableEffect(url, targetPx) {
+            var active = true
+            var retryRunnable: Runnable? = null
+            val retryDelaysMs = longArrayOf(1200L, 2600L)
+            val mainHandler = Handler(Looper.getMainLooper())
+
+            fun requestLoad(attempt: Int) {
+                if (!active) return
+                CoverLoader.get().loadBitmapAsync(url, targetPx) { loaded ->
+                    if (!active) return@loadBitmapAsync
+                    if (loaded != null && !loaded.isRecycled) {
+                        bitmap = loaded
+                    } else if (attempt < retryDelaysMs.size) {
+                        val next = Runnable { requestLoad(attempt + 1) }
+                        retryRunnable = next
+                        mainHandler.postDelayed(next, retryDelaysMs[attempt])
+                    }
                 }
             }
+            requestLoad(0)
+
+            onDispose {
+                active = false
+                retryRunnable?.let { mainHandler.removeCallbacks(it) }
+                retryRunnable = null
+            }
         }
-        onDispose { active = false }
     }
 
     val current = bitmap

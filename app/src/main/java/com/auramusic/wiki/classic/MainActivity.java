@@ -528,8 +528,8 @@ public class MainActivity extends BaseActivity {
             return true;
         });
 
-        // 默认外观改过：对已经存过外观偏好的老用户提示一次，避免以为设置被重置
-        bottomOverlay.post(this::maybeShowAppearanceNotice);
+        // 首次进入 v1.3.0 时展示一次性更新亮点抽屉（含一键体验 COUI 17，并收编旧版默认外观提示）
+        bottomOverlay.post(this::maybeShowWhatsNew);
 
         requestNotificationPermission();
         AuditPollingService.startIfEnabled(this);
@@ -1774,20 +1774,12 @@ public class MainActivity extends BaseActivity {
         }
     }
 
-    /** 默认外观调整后的一次性说明，只对存过外观偏好的老用户展示。 */
-    private void maybeShowAppearanceNotice() {
-        if (bottomOverlay == null || isFinishing()
-                || !AppearanceManager.needsAppearanceNotice(this)) {
+    /** 首次进入 v1.3.0 时弹出一次性更新亮点抽屉，关闭或切换后不再打扰。 */
+    private void maybeShowWhatsNew() {
+        if (isFinishing() || isDestroyed()) {
             return;
         }
-        AppearanceManager.markAppearanceNoticeShown(this);
-        Snackbar bar = Snackbar.make(bottomOverlay,
-                R.string.appearance_notice_default_changed, Snackbar.LENGTH_LONG);
-        // 提示压在覆盖层之上，避免被底栏挡住
-        bar.setAnchorView(bottomOverlay);
-        bar.setAction(R.string.appearance_notice_action, v ->
-                startActivity(new Intent(this, AppearanceSettingsActivity.class)));
-        bar.show();
+        WhatsNewSheet.showIfNeeded(this);
     }
 
     /**
@@ -4618,6 +4610,16 @@ public class MainActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
         if (redirectingToCoui) {
+            return;
+        }
+        // 界面风格可能在子设置页或备份导入中切为 COUI：立即转入真正的 COUI 主界面，不残留原版壳
+        if (AppearanceManager.isCoui(this)) {
+            redirectingToCoui = true;
+            Intent forward = new Intent(this,
+                    com.auramusic.wiki.classic.coui.CouiMainActivity.class);
+            forward.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(forward);
+            finish();
             return;
         }
         // 卡片显隐先于其它刷新应用：从「设置-显示」返回时立刻看到结果

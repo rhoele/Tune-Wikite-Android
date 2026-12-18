@@ -15,14 +15,15 @@
         app:navigationIcon="@drawable/ic_back"
         app:title="@string/download_audio_title" />
 
-    <!-- 排序栏：时间 / 名称 / 大小 + 正倒序切换 -->
-    <LinearLayout
+    <!-- 排序栏：时间 / 名称 / 大小 + 正倒序切换（平板居中限宽） -->
+    <com.auramusic.wiki.classic.MaxWidthLinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="@dimen/screen_horizontal_margin"
-        android:layout_marginEnd="@dimen/screen_horizontal_margin"
+        android:layout_gravity="center_horizontal"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/screen_horizontal_margin"
+        android:paddingEnd="@dimen/screen_horizontal_margin">
 
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/toggle_audio_sort"
@@ -70,7 +71,7 @@
             android:contentDescription="@string/download_audio_sort_asc"
             app:icon="@drawable/ic_arrow_downward" />
 
-    </LinearLayout>
+    </com.auramusic.wiki.classic.MaxWidthLinearLayout>
 
     <FrameLayout
         android:id="@+id/audio_root"

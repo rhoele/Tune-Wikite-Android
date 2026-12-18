@@ -2,6 +2,7 @@ package com.auramusic.wiki.classic
 
 import android.app.Activity
 import android.content.Intent
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -461,7 +462,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
     // 固定评论编辑抽屉状态（常驻组合树以保留 COUI 退出动效）
     var editingCommentAlbum by remember { mutableStateOf<Boolean?>(null) }
     var lastEditingAlbum by remember { mutableStateOf(true) }
-    var commentDraft by remember { mutableStateOf("") }
+    var commentDraft by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
     var showClearCommentConfirm by remember { mutableStateOf(false) }
 
     val fixedMode = remember(tick, refresh) { WikiPrefs.playlistFixedMode(context) }
@@ -541,6 +542,11 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
             )
 
             val commentSheetFocus = androidx.compose.ui.platform.LocalFocusManager.current
+            val commentKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+            val commentFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+            val commentEmojiCatalog = rememberCommentEmojiCatalog(active = editingCommentAlbum != null)
+            var showCommentEmojiPicker by remember(editingCommentAlbum) { mutableStateOf(false) }
+            val commentFieldInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
             CouiBottomSheet(
                 show = editingCommentAlbum != null,
                 title = stringResource(
@@ -550,7 +556,10 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                 showDragHandle = true,
                 enablePullUp = false,
                 backgroundColor = BottomSheetDefaults.backgroundColor(),
-                onDismissRequest = { editingCommentAlbum = null },
+                onDismissRequest = {
+                    showCommentEmojiPicker = false
+                    editingCommentAlbum = null
+                },
             ) {
                 val commentScrollState = rememberScrollState()
                 Column(
@@ -574,24 +583,87 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             color = colors.labelSecondary,
                         )
                         Spacer(Modifier.height(12.dp))
-                        com.auramusic.wiki.classic.coui.CouiRectTextField(
+                        CouiEmojiRectTextField(
                             value = commentDraft,
                             onValueChange = { commentDraft = it },
+                            cloudCatalog = commentEmojiCatalog.cloudCatalog,
                             cornerRadius = 16.dp,
-                            useLabelAsPlaceholder = false,
                             modifier = Modifier.fillMaxWidth(),
                             label = stringResource(R.string.contrib_settings_comment_hint),
-                            singleLine = false,
-                            minLines = 4,
-                            maxLines = 8,
+                            minLines = if (showCommentEmojiPicker) 3 else 4,
+                            maxLines = if (showCommentEmojiPicker) 5 else 8,
+                            suppressSoftKeyboard = showCommentEmojiPicker,
+                            onRequestKeyboard = {
+                                showCommentEmojiPicker = false
+                            },
+                            focusRequester = commentFocusRequester,
+                            interactionSource = commentFieldInteraction,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.contrib_settings_comment_counter, commentDraft.length),
-                            style = COUITheme.textStyles.bodyXS,
-                            color = colors.labelTertiary,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.contrib_settings_comment_counter, commentDraft.text.length),
+                                style = COUITheme.textStyles.bodyXS,
+                                color = colors.labelTertiary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            CouiEmojiToggleChip(
+                                expanded = showCommentEmojiPicker,
+                                onClick = {
+                                    val next = !showCommentEmojiPicker
+                                    if (next) {
+                                        commentKeyboard?.hide()
+                                    }
+                                    showCommentEmojiPicker = next
+                                },
+                            )
+                        }
                     }
+                    CouiCommentEmojiPicker(
+                        visible = showCommentEmojiPicker,
+                        groups = commentEmojiCatalog.groups,
+                        loadingCloud = commentEmojiCatalog.loadingCloud,
+                        canBackspace = commentDraft.text.isNotEmpty(),
+                        onPick = { entry ->
+                            val res = CommentEmojiRegistry.insertEmojiToken(
+                                commentDraft.text,
+                                commentDraft.selection.min,
+                                commentDraft.selection.max,
+                                entry.name,
+                            )
+                            commentDraft = androidx.compose.ui.text.input.TextFieldValue(
+                                res.text,
+                                androidx.compose.ui.text.TextRange(res.cursor),
+                            )
+                            commentFocusRequester.requestFocus()
+                        },
+                        onBackspace = {
+                            if (!commentDraft.selection.collapsed) {
+                                val start = commentDraft.selection.min
+                                val end = commentDraft.selection.max
+                                val nextText = commentDraft.text.substring(0, start) + commentDraft.text.substring(end)
+                                commentDraft = androidx.compose.ui.text.input.TextFieldValue(
+                                    nextText,
+                                    androidx.compose.ui.text.TextRange(start),
+                                )
+                            } else {
+                                val res = CommentEmojiRegistry.deleteLastTokenOrChar(
+                                    commentDraft.text,
+                                    commentDraft.selection.start,
+                                    commentEmojiCatalog.cloudCatalog,
+                                )
+                                commentDraft = androidx.compose.ui.text.input.TextFieldValue(
+                                    res.text,
+                                    androidx.compose.ui.text.TextRange(res.cursor),
+                                )
+                            }
+                            commentFocusRequester.requestFocus()
+                        },
+                    )
                     Spacer(Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -617,7 +689,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             small = true,
                             onClick = {
                                 val targetAlbum = lastEditingAlbum
-                                WikiPrefs.setFixedComment(context, targetAlbum, commentDraft.trim())
+                                WikiPrefs.setFixedComment(context, targetAlbum, commentDraft.text.trim())
                                 editingCommentAlbum = null
                                 refresh++
                                 coroutineScope.launch {
@@ -648,7 +720,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 onClick = {
                                     showClearCommentConfirm = false
                                     WikiPrefs.setFixedComment(context, lastEditingAlbum, "")
-                                    commentDraft = ""
+                                    commentDraft = androidx.compose.ui.text.input.TextFieldValue("")
                                     editingCommentAlbum = null
                                     refresh++
                                     coroutineScope.launch {
@@ -782,7 +854,11 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             },
                             onClick = {
                                 lastEditingAlbum = true
-                                commentDraft = WikiPrefs.fixedComment(context, true).orEmpty()
+                                val initial = WikiPrefs.fixedComment(context, true).orEmpty()
+                                commentDraft = androidx.compose.ui.text.input.TextFieldValue(
+                                    initial,
+                                    androidx.compose.ui.text.TextRange(initial.length),
+                                )
                                 editingCommentAlbum = true
                             },
                         )
@@ -803,7 +879,11 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             },
                             onClick = {
                                 lastEditingAlbum = false
-                                commentDraft = WikiPrefs.fixedComment(context, false).orEmpty()
+                                val initial = WikiPrefs.fixedComment(context, false).orEmpty()
+                                commentDraft = androidx.compose.ui.text.input.TextFieldValue(
+                                    initial,
+                                    androidx.compose.ui.text.TextRange(initial.length),
+                                )
                                 editingCommentAlbum = false
                             },
                         )
@@ -839,7 +919,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                         ArrowPreference(
                             title = stringResource(R.string.contrib_settings_whitelist),
                             summary = stringResource(R.string.contrib_settings_whitelist_desc),
-                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.Tasks, colors.green) },
+                            startAction = { ExtSettingsIcon(com.auramusic.wiki.classic.coui.CouiSemanticIcons.FactCheckRes, colors.green) },
                             onClick = {
                                 context.startActivity(Intent(context, CouiWhitelistActivity::class.java))
                             },

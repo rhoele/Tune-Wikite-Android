@@ -33,8 +33,8 @@
         android:gravity="center"
         android:orientation="vertical"
         android:paddingTop="@dimen/spacing_md"
-        android:paddingStart="@dimen/swipe_action_width"
-        android:paddingEnd="0dp"
+        android:paddingStart="@dimen/swipe_action_hidden_width"
+        android:paddingEnd="2dp"
         android:paddingBottom="@dimen/spacing_md">
 
         <ImageView
@@ -48,9 +48,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/spacing_xs"
+            android:ellipsize="end"
             android:gravity="center"
             android:maxLines="2"
-            android:text="@string/action_audio_preview"
+            android:text="@string/action_short_audio_preview"
             android:textAppearance="@style/TextAppearance.ClassicWiki.FieldLabel" />
     </LinearLayout>
 
@@ -65,8 +66,8 @@
         android:gravity="center"
         android:orientation="vertical"
         android:paddingTop="@dimen/spacing_md"
-        android:paddingStart="0dp"
-        android:paddingEnd="@dimen/swipe_action_width"
+        android:paddingStart="2dp"
+        android:paddingEnd="@dimen/swipe_action_hidden_width"
         android:paddingBottom="@dimen/spacing_md">
 
         <ImageView
@@ -80,9 +81,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/spacing_xs"
+            android:ellipsize="end"
             android:gravity="center"
             android:maxLines="2"
-            android:text="@string/action_add_playlist"
+            android:text="@string/action_short_add_playlist"
             android:textAppearance="@style/TextAppearance.ClassicWiki.FieldLabel" />
     </LinearLayout>
 
@@ -151,6 +153,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_status_pill"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:paddingStart="@dimen/spacing_md"
                         android:paddingTop="@dimen/spacing_xs"
                         android:paddingEnd="@dimen/spacing_md"
@@ -164,6 +168,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="@dimen/spacing_sm"
                         android:background="@drawable/bg_status_pill"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:paddingStart="@dimen/spacing_md"
                         android:paddingTop="@dimen/spacing_xs"
                         android:paddingEnd="@dimen/spacing_md"
@@ -178,6 +184,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="@dimen/spacing_sm"
                         android:background="@drawable/bg_status_pill"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:paddingStart="@dimen/spacing_md"
                         android:paddingTop="@dimen/spacing_xs"
                         android:paddingEnd="@dimen/spacing_md"

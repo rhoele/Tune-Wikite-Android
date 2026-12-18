@@ -137,6 +137,11 @@ fun CouiSettingsScreen(
                     else -> context.getString(R.string.settings_backup_import_ok, res.importedCount)
                 }
                 if (res.importedCount > 0) {
+                    AppearanceManager.applyDefaultNightMode(context)
+                    if (!AppearanceManager.isCoui(context)) {
+                        onSwitchToClassic()
+                        return@onSuccess
+                    }
                     resumeTick++
                     refreshTheme()
                 }
@@ -308,7 +313,7 @@ fun CouiSettingsScreen(
                                 stringResource(appearanceSummary.paletteRes),
                                 stringResource(appearanceSummary.fontRes),
                             ),
-                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Theme, colors.primary) },
+                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Appearance, colors.primary) },
                             onClick = { context.startActivity(Intent(context, CouiAppearanceActivity::class.java)) },
                         )
                     }
@@ -365,7 +370,7 @@ fun CouiSettingsScreen(
                                 if (notifEnabled) R.string.settings_summary_notification_on
                                 else R.string.settings_summary_notification_off,
                             ),
-                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Notification, colors.orange) },
+                            startAction = { CouiRowDrawableIcon(CouiSemanticIcons.NotificationRes, colors.orange) },
                             onClick = { context.startActivity(Intent(context, CouiNotificationSettingsActivity::class.java)) },
                         )
                     }
@@ -385,7 +390,7 @@ fun CouiSettingsScreen(
                         ArrowPreference(
                             title = stringResource(R.string.settings_group_reject_reasons),
                             summary = rejectSummary,
-                            startAction = { CouiRowVectorIcon(CouiSemanticIcons.Report, colors.error) },
+                            startAction = { CouiRowDrawableIcon(CouiSemanticIcons.RejectRuleRes, colors.error) },
                             onClick = { context.startActivity(Intent(context, CouiRejectReasonsActivity::class.java)) },
                         )
                     }

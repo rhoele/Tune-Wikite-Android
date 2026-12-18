@@ -24,25 +24,18 @@ public class ContributionActionTest {
     }
 
     @Test
-    public void publishingActionsOnlyOnTapOrLongPress() {
-        assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.TAP));
-        assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.LONG_PRESS));
-        assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.DOUBLE_TAP));
-        assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.SWIPE_LEFT));
-        assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(ContributionGesture.SWIPE_RIGHT));
-
-        assertTrue(ContributionAction.ALBUM_FIXED_COMMENT.supports(ContributionGesture.TAP));
-        assertTrue(ContributionAction.ALBUM_FIXED_COMMENT.supports(ContributionGesture.LONG_PRESS));
-        assertFalse(ContributionAction.ALBUM_FIXED_COMMENT.supports(ContributionGesture.DOUBLE_TAP));
-        assertFalse(ContributionAction.SONG_FIXED_COMMENT.supports(ContributionGesture.SWIPE_LEFT));
-        assertFalse(ContributionAction.SONG_FIXED_COMMENT.supports(ContributionGesture.SWIPE_RIGHT));
+    public void publishingActionsSupportedOnAllGestures() {
+        for (ContributionGesture gesture : ContributionGesture.values()) {
+            assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(gesture));
+            assertTrue(ContributionAction.ALBUM_FIXED_COMMENT.supports(gesture));
+            assertTrue(ContributionAction.SONG_FIXED_COMMENT.supports(gesture));
+        }
     }
 
     /**
-     * 权限边界重构：
-     * - 基础手势（单击 / 双击 / 长按）排除滑动专属项（加入歌单 / 音频预览）；
-     * - 左右滑动开放全部非公开发布类动作（音频预览、加入歌单、智能评论、查看表单、复制链接、打开页面等），
-     *   但严禁公开发布类固定评论防误发。
+     * 权限边界契约：
+     * - 基础手势（单击 / 双击 / 长按）排除滑动专属项（加入歌单 / 音频预览），保留全部基础与发评动作；
+     * - 左右滑动开放全部动作（音频预览、加入歌单、智能评论、固定评论、查看表单、复制链接、打开页面等）。
      */
     @Test
     public void basicAndSwipeActionsRespectPermissionBoundaries() {
@@ -52,6 +45,7 @@ public class ContributionActionTest {
             assertTrue(ContributionAction.COPY_LINK.supports(gesture));
             assertTrue(ContributionAction.FORM_PREVIEW.supports(gesture));
             assertTrue(ContributionAction.SMART_COMMENTS.supports(gesture));
+            assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(gesture));
         }
         for (ContributionGesture gesture : ContributionGesture.swipeGestures()) {
             assertTrue(ContributionAction.ADD_TO_PLAYLIST.supports(gesture));
@@ -62,9 +56,9 @@ public class ContributionActionTest {
             assertTrue(ContributionAction.FORM_PREVIEW.supports(gesture));
             assertTrue(ContributionAction.ALBUM_COMMENTS.supports(gesture));
             assertTrue(ContributionAction.SONG_COMMENTS.supports(gesture));
-            assertFalse(ContributionAction.SMART_FIXED_COMMENT.supports(gesture));
-            assertFalse(ContributionAction.ALBUM_FIXED_COMMENT.supports(gesture));
-            assertFalse(ContributionAction.SONG_FIXED_COMMENT.supports(gesture));
+            assertTrue(ContributionAction.SMART_FIXED_COMMENT.supports(gesture));
+            assertTrue(ContributionAction.ALBUM_FIXED_COMMENT.supports(gesture));
+            assertTrue(ContributionAction.SONG_FIXED_COMMENT.supports(gesture));
         }
     }
 
@@ -78,13 +72,10 @@ public class ContributionActionTest {
     }
 
     @Test
-    public void optionsForSwipeGesturesExcludePublishingActions() {
+    public void optionsForSwipeGesturesIncludeAllActions() {
         for (ContributionGesture gesture : ContributionGesture.swipeGestures()) {
             ContributionAction[] options = ContributionAction.optionsFor(gesture);
-            assertTrue(options.length >= 8);
-            for (ContributionAction action : options) {
-                assertFalse(action.isPublishing());
-            }
+            assertEquals(ContributionAction.values().length, options.length);
         }
     }
 
@@ -112,6 +103,12 @@ public class ContributionActionTest {
         assertFalse(ContributionAction.SONG_COMMENTS.requiresAlbum());
         assertTrue(ContributionAction.ALBUM_COMMENTS.requiresAlbum());
         assertFalse(ContributionAction.ALBUM_COMMENTS.requiresPlayable());
+        assertTrue(ContributionAction.COLLECT_ALBUM.requiresAlbum());
+        assertFalse(ContributionAction.COLLECT_ALBUM.requiresPlayable());
+        assertEquals(ContributionAction.COLLECT_ALBUM, ContributionAction.fromId("collect_album"));
+        for (ContributionGesture gesture : ContributionGesture.values()) {
+            assertTrue(ContributionAction.COLLECT_ALBUM.supports(gesture));
+        }
         assertFalse(ContributionAction.COPY_LINK.requiresAlbum());
         assertFalse(ContributionAction.COPY_LINK.requiresSong());
         assertFalse(ContributionAction.COPY_LINK.requiresPlayable());

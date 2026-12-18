@@ -154,6 +154,8 @@ public final class WikiPrefs {
     public static final String KEY_MINI_PLAYER_Y = "audio_mini_player_y_fraction";
     /** 默认外观变更的一次性提示是否已展示（老用户升级后解释为什么外观变了） */
     public static final String KEY_APPEARANCE_NOTICE = "ui_appearance_notice_shown";
+    /** 已阅的「版本更新亮点」版本号（整数，与 WhatsNewCatalog.RELEASE_ID_* 对齐，单版本仅弹出一次） */
+    public static final String KEY_WHATS_NEW_SEEN = "whats_new_seen_release";
 
     // ------------------------------------------------------------------
     // 推送（FCM）
@@ -318,9 +320,67 @@ public final class WikiPrefs {
         get(context).edit().putBoolean(KEY_SHOW_COVERS, show).apply();
     }
 
-    /** 「我的贡献」页是否展示接口通道卡片，默认展示 */
+    /**
+     * 首次启动时执行一次性默认设置迁移（幂等，在 {@link WikiApp#onCreate} 最早阶段调用）。
+     *
+     * <p>v1.3.0 起「我的贡献」页顶部接口通道卡片对<b>全新安装</b>默认隐藏以保持首屏清爽；
+     * 对于从旧版本升级、本地已存在历史偏好的用户，则显式保留为展示（{@code true}），
+     * 避免升级后既有习惯被静默改变。
+     */
+    public static void migrateDefaultsIfNeeded(Context context) {
+        if (context == null) {
+            return;
+        }
+        migrateDefaultsIfNeeded(get(context));
+    }
+
+    /** 供单元测试直接验证迁移逻辑的包级重载。 */
+    static void migrateDefaultsIfNeeded(SharedPreferences prefs) {
+        if (prefs == null) {
+            return;
+        }
+        if (!prefs.contains(KEY_SHOW_TRANSPORT_CARD)) {
+            boolean legacyUser = hasLegacyUserState(prefs);
+            prefs.edit().putBoolean(KEY_SHOW_TRANSPORT_CARD, legacyUser).apply();
+        }
+    }
+
+    /** 是否已存在旧版本留下的任意用户偏好键（用于区分老用户升级与全新安装）。 */
+    static boolean hasLegacyUserState(SharedPreferences prefs) {
+        if (prefs == null) {
+            return false;
+        }
+        return prefs.contains(KEY_COOKIE)
+                || prefs.contains(KEY_BG_AUDIT)
+                || prefs.contains(KEY_INTERVAL)
+                || prefs.contains(KEY_TRANSPORT)
+                || prefs.contains(KEY_SHOW_COVERS)
+                || prefs.contains(KEY_SHOW_ACCOUNT_CARD)
+                || prefs.contains(KEY_SHOW_SEARCH)
+                || prefs.contains(KEY_CARD_ACTIONS)
+                || prefs.contains(KEY_NAV_STYLE)
+                || prefs.contains(KEY_NAV_GLASS)
+                || prefs.contains(KEY_BLUR)
+                || prefs.contains(KEY_UI_STYLE)
+                || prefs.contains(AppearanceManager.KEY_THEME_MODE)
+                || prefs.contains(AppearanceManager.KEY_PALETTE)
+                || prefs.contains(AppearanceManager.KEY_REVISION)
+                || prefs.contains(KEY_UPDATE_CHECK_AT)
+                || prefs.contains(KEY_DONE_IDS);
+    }
+
+    /** 已阅的「版本更新亮点」发布号；0 表示尚未看过任何版本亮点。 */
+    public static int whatsNewSeenRelease(Context context) {
+        return get(context).getInt(KEY_WHATS_NEW_SEEN, 0);
+    }
+
+    public static void setWhatsNewSeenRelease(Context context, int releaseId) {
+        get(context).edit().putInt(KEY_WHATS_NEW_SEEN, releaseId).apply();
+    }
+
+    /** 「我的贡献」页是否展示接口通道卡片：全新安装默认隐藏，老用户升级经迁移保留为展示 */
     public static boolean showTransportCard(Context context) {
-        return get(context).getBoolean(KEY_SHOW_TRANSPORT_CARD, true);
+        return get(context).getBoolean(KEY_SHOW_TRANSPORT_CARD, false);
     }
 
     public static void setShowTransportCard(Context context, boolean show) {

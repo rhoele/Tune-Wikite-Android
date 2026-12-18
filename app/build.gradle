@@ -5,14 +5,28 @@ plugins {
 }
 
 /*
- * Firebase 条件化接入。
+ * Firebase 条件化接入（v1.3.0 方案 A：默认关闭公开远程 FCM）。
  *
- * google-services.json 必须由 Firebase 控制台导出，属于项目级配置（含项目 ID / API Key），
- * 不能凭空生成。因此这里只在文件存在时才应用插件：
- *   - 未提供时：工程照常构建，FcmManager 会判定为「未配置」并跳过所有 FCM 调用；
- *   - 放入 app/google-services.json 后：插件自动注入资源，FCM 立即生效，无需改代码。
+ * 仅当构建时显式传入 ENABLE_FCM=true（Gradle -P 或环境变量）、提供合法的 FCM_SERVER_BASE_URL，
+ * 且存在本机 app/google-services.json 时，才应用 google-services 插件并注入 Firebase 资源。
+ * 默认构建完全跳过 google-services 插件，杜绝冷启动触发 FirebaseInitProvider 与 FIS_AUTH_ERROR。
  */
-if (file('google-services.json').exists()) {
+def resolveBuildProp = { String key ->
+    def prop = project.findProperty(key)
+    if (prop != null && !prop.toString().trim().isEmpty()) {
+        return prop.toString().trim()
+    }
+    def env = System.getenv(key)
+    return env == null ? '' : env.trim()
+}
+def fcmRequested = 'true'.equalsIgnoreCase(resolveBuildProp('ENABLE_FCM'))
+def configuredFcmUrl = resolveBuildProp('FCM_SERVER_BASE_URL')
+def fcmGoogleServicesPresent = file('google-services.json').exists()
+def fcmReleaseReady = fcmRequested && configuredFcmUrl.startsWith('https://') && fcmGoogleServicesPresent
+def fcmDebugUrl = fcmRequested ? (configuredFcmUrl.isEmpty() ? 'http://127.0.0.1:8787' : configuredFcmUrl) : ''
+def fcmDebugReady = fcmRequested && !fcmDebugUrl.isEmpty() && fcmGoogleServicesPresent
+
+if (fcmReleaseReady || fcmDebugReady) {
     apply plugin: 'com.google.gms.google-services'
 }
 
@@ -38,14 +52,15 @@ android {
         applicationId "com.auramusic.wiki.classic"
         minSdk 26
         targetSdk 34
-        versionCode 10202
-        versionName "1.2.2"
+        versionCode 10300
+        versionName "1.3.0"
 
         // 仅保留应用实际使用的中文与英文资源，剔除第三方依赖附带的 70+ 未使用语言包
         resourceConfigurations += ["zh", "zh-rCN", "en"]
 
-        // 自有推送服务的基地址。正式包只接受构建时显式注入的 HTTPS 地址，
-        // 缺省为空表示不上报令牌（见下方 buildTypes）。
+        // 自有推送服务的总开关与基地址（v1.3.0 方案 A 默认关闭）。
+        // 正式包只接受显式开启 ENABLE_FCM=true 且注入 HTTPS 地址与 google-services.json 的构建。
+        buildConfigField "boolean", "FCM_ENABLED", "false"
         buildConfigField "String", "FCM_SERVER_BASE_URL", "\"\""
     }
 
@@ -73,21 +88,19 @@ android {
 
     buildTypes {
         debug {
-            // 本地联调默认指向 adb reverse 的本机地址，可用 -PFCM_SERVER_BASE_URL 覆盖
-            def debugFcm = project.findProperty('FCM_SERVER_BASE_URL') ?: 'http://127.0.0.1:8787'
-            buildConfigField "String", "FCM_SERVER_BASE_URL", "\"${debugFcm}\""
+            // 默认关闭 FCM 避免无后端时产生无效联网与 FIS_AUTH_ERROR；
+            // 本地联调可传 -PENABLE_FCM=true（可选 -PFCM_SERVER_BASE_URL=http://127.0.0.1:8787）启用。
+            buildConfigField "boolean", "FCM_ENABLED", "${fcmDebugReady}"
+            buildConfigField "String", "FCM_SERVER_BASE_URL", "\"${fcmDebugReady ? fcmDebugUrl : ''}\""
         }
         release {
             if (signingReady) {
                 signingConfig signingConfigs.release
             }
             // 正式包内置明文地址会被 Android 的明文策略拦截（targetSdk 28+ 默认禁止），
-            // 表现为令牌永远上报不上去，因此这里只接受显式的 HTTPS 地址。
-            def releaseFcm = project.findProperty('FCM_SERVER_BASE_URL') ?: ''
-            if (!releaseFcm.startsWith('https://')) {
-                releaseFcm = ''
-            }
-            buildConfigField "String", "FCM_SERVER_BASE_URL", "\"${releaseFcm}\""
+            // 仅当显式开启 ENABLE_FCM=true、提供 HTTPS 地址且存在 google-services.json 时才启用。
+            buildConfigField "boolean", "FCM_ENABLED", "${fcmReleaseReady}"
+            buildConfigField "String", "FCM_SERVER_BASE_URL", "\"${fcmReleaseReady ? configuredFcmUrl : ''}\""
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

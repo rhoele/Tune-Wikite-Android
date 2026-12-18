@@ -39,6 +39,13 @@ final class ContributionActions {
         thread.setDaemon(true);
         return thread;
     });
+    private static final java.util.Set<Long> BUSY_ALBUM_COLLECT =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<Long>());
+
+    /** 专辑收藏状态变更回调（主线程执行，供双 UI 按钮实时同步）。 */
+    interface AlbumCollectCallback {
+        void onResult(boolean subscribed);
+    }
 
     private ContributionActions() {
     }
@@ -195,6 +202,9 @@ final class ContributionActions {
                 } else {
                     PlaylistManager.addSong(activity, id, item.displayName(), anchor);
                 }
+                break;
+            case COLLECT_ALBUM:
+                collectAlbum(activity, item, anchor, null);
                 break;
             case AUDIO_PREVIEW:
                 if (id <= 0L && AlbumTargetResolver.cachedAlbumId(item) <= 0L) {
@@ -526,6 +536,113 @@ final class ContributionActions {
             return;
         }
         doOpenInApp(activity, anchor, item);
+    }
+
+    /**
+     * 对贡献条目执行真正的「收藏 / 取消收藏专辑」（写入网易云「我的专辑」，不向歌单加曲）。
+     * 已通过的补充专辑会自动先定位真实入库专辑 ID。
+     */
+    static void collectAlbum(Activity activity, Contribution item, View anchor,
+                             @androidx.annotation.Nullable AlbumCollectCallback callback) {
+        if (activity == null || item == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        if (!WikiPrefs.hasCookie(activity)) {
+            Feedback.show(anchor, R.string.album_collect_need_login);
+            return;
+        }
+        if (!isAlbumTarget(item)) {
+            Feedback.show(anchor, R.string.action_needs_album);
+            return;
+        }
+        String albumName = item.displayName();
+        long knownId = item.routeType() == NetEaseWikiClient.TYPE_ALBUM_SUPPLEMENT
+                ? AlbumTargetResolver.cachedAlbumId(item)
+                : WikiIdParser.parse(item.targetId);
+        if (knownId > 0L) {
+            toggleAlbumCollect(activity, knownId, albumName, anchor, null, callback);
+            return;
+        }
+        if (AlbumTargetResolver.needsAsyncAlbumLookup(item)) {
+            Feedback.show(anchor, R.string.album_resolving_target);
+            AlbumTargetResolver.prefetchAlbumIdAsync(activity, item, resolvedId -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                if (resolvedId > 0L) {
+                    toggleAlbumCollect(activity, resolvedId, albumName, anchor, null, callback);
+                } else {
+                    Feedback.show(anchor, R.string.action_needs_album);
+                }
+            });
+            return;
+        }
+        Feedback.show(anchor, R.string.action_needs_album);
+    }
+
+    /**
+     * 收藏或取消收藏指定专辑 ID（{@code desiredSubscribe == null} 时先查最新收藏态再翻转）。
+     */
+    static void toggleAlbumCollect(Activity activity, long albumId, String albumName,
+                                   @androidx.annotation.Nullable View anchor,
+                                   @androidx.annotation.Nullable Boolean desiredSubscribe,
+                                   @androidx.annotation.Nullable AlbumCollectCallback callback) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        final View targetAnchor = anchor != null ? anchor : activity.getWindow().getDecorView();
+        if (!WikiPrefs.hasCookie(activity)) {
+            Feedback.show(targetAnchor, R.string.album_collect_need_login);
+            return;
+        }
+        if (albumId <= 0L) {
+            Feedback.show(targetAnchor, R.string.action_needs_album);
+            return;
+        }
+        if (!BUSY_ALBUM_COLLECT.add(albumId)) {
+            Feedback.show(targetAnchor, R.string.album_collect_busy);
+            return;
+        }
+        final Context app = activity.getApplicationContext();
+        final String safeName = (albumName == null || albumName.trim().isEmpty())
+                ? String.valueOf(albumId) : albumName.trim();
+        IO.execute(() -> {
+            boolean targetSub = desiredSubscribe != null && desiredSubscribe;
+            try {
+                if (desiredSubscribe == null) {
+                    boolean currentSub = MusicApiClient.fetchAlbumSubscribed(
+                            app, albumId, new Http.CancelToken());
+                    targetSub = !currentSub;
+                }
+                MusicApiClient.setAlbumSubscribed(app, albumId, targetSub, new Http.CancelToken());
+                final boolean finalSub = targetSub;
+                activity.runOnUiThread(() -> {
+                    BUSY_ALBUM_COLLECT.remove(albumId);
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
+                    HapticsManager.confirm(targetAnchor);
+                    Feedback.show(targetAnchor, activity.getString(
+                            finalSub ? R.string.album_collect_sub_ok : R.string.album_collect_unsub_ok,
+                            safeName));
+                    if (callback != null) {
+                        callback.onResult(finalSub);
+                    }
+                });
+            } catch (Exception e) {
+                final boolean triedSub = targetSub;
+                final String detail = e.getMessage() == null ? "" : e.getMessage().trim();
+                activity.runOnUiThread(() -> {
+                    BUSY_ALBUM_COLLECT.remove(albumId);
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
+                    Feedback.showLong(targetAnchor, activity.getString(
+                            triedSub ? R.string.album_collect_failed : R.string.album_uncollect_failed,
+                            detail.isEmpty() ? activity.getString(R.string.audio_error_unknown) : detail));
+                });
+            }
+        });
     }
 
     private static void doOpenInApp(Activity activity, View anchor, Contribution item) {

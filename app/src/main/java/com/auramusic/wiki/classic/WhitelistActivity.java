@@ -53,6 +53,7 @@ public class WhitelistActivity extends BaseActivity {
     private ProgressBlock translationBlock;
     private TextView tvUpdated;
     private Http.CancelToken inflight;
+    private Http.CancelToken monthlyInflight;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -85,6 +86,9 @@ public class WhitelistActivity extends BaseActivity {
         super.onDestroy();
         if (inflight != null) {
             inflight.cancel();
+        }
+        if (monthlyInflight != null) {
+            monthlyInflight.cancel();
         }
     }
 
@@ -182,7 +186,11 @@ public class WhitelistActivity extends BaseActivity {
      * 扫描有页数上限，达到上限会明确标注「未覆盖全部历史」，不把部分结果当成完整结论。
      */
     private void startMonthlyScans() {
+        if (monthlyInflight != null) {
+            monthlyInflight.cancel();
+        }
         final Http.CancelToken token = new Http.CancelToken();
+        monthlyInflight = token;
         IO.execute(() -> {
             MonthlyScan lyric = scanMonthly(NetEaseWikiClient.TYPE_LYRIC, token);
             runOnUiThread(() -> {

@@ -43,7 +43,7 @@
                 android:layout_marginStart="@dimen/spacing_xs"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/settings_section_display"
-                android:textAppearance="@style/TextAppearance.ClassicWiki.FieldLabel" />
+                android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
 
             <com.google.android.material.card.MaterialCardView
                 style="@style/Widget.ClassicWiki.Card.Filled"
@@ -80,7 +80,7 @@
                 android:layout_marginStart="@dimen/spacing_xs"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/settings_section_display_cards"
-                android:textAppearance="@style/TextAppearance.ClassicWiki.FieldLabel" />
+                android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
 
             <com.google.android.material.card.MaterialCardView
                 style="@style/Widget.ClassicWiki.Card.Filled"
@@ -158,7 +158,7 @@
                 android:layout_marginTop="@dimen/spacing_lg"
                 android:layout_marginBottom="@dimen/spacing_sm"
                 android:text="@string/settings_section_search_card"
-                android:textAppearance="@style/TextAppearance.ClassicWiki.FieldLabel" />
+                android:textAppearance="@style/TextAppearance.ClassicWiki.GroupLabel" />
 
             <com.google.android.material.card.MaterialCardView
                 style="@style/Widget.ClassicWiki.Card.Filled"
@@ -170,7 +170,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:padding="@dimen/spacing_lg" />
+                    android:paddingStart="@dimen/spacing_lg"
+                    android:paddingEnd="@dimen/spacing_lg" />
 
             </com.google.android.material.card.MaterialCardView>
 

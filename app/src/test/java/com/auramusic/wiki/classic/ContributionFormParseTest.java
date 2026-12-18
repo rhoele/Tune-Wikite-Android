@@ -54,4 +54,18 @@ public class ContributionFormParseTest {
         assertEquals(1, c.detailRows.get(0).approved.size());
         assertEquals("X", c.detailRows.get(0).approved.get(0));
     }
+
+    @Test
+    public void mapsArtistTypeAndAreaEnumCodes() {
+        assertEquals("男歌手", ContributionFormSheet.mapFieldEnumIfNeeded("类型", "1"));
+        assertEquals("女歌手", ContributionFormSheet.mapFieldEnumIfNeeded("艺人类型", "2"));
+        assertEquals("乐队/组合", ContributionFormSheet.mapFieldEnumIfNeeded("类型", "3"));
+        assertEquals("华语", ContributionFormSheet.mapFieldEnumIfNeeded("地区", "7"));
+        assertEquals("欧美", ContributionFormSheet.mapFieldEnumIfNeeded("艺人地区", "96"));
+        assertEquals("日本", ContributionFormSheet.mapFieldEnumIfNeeded("地区", "8"));
+        assertEquals("韩国", ContributionFormSheet.mapFieldEnumIfNeeded("地区", "16"));
+        assertEquals("其他", ContributionFormSheet.mapFieldEnumIfNeeded("地区", "0"));
+        // 专辑类型不应被艺人数字码误映射
+        assertEquals("1", ContributionFormSheet.mapFieldEnumIfNeeded("专辑类型", "1"));
+    }
 }

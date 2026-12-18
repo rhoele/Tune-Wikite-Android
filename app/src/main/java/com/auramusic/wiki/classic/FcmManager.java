@@ -20,9 +20,24 @@ public final class FcmManager {
     private FcmManager() {
     }
 
-    /** Firebase 是否已完成初始化（等价于「是否提供了 google-services.json」） */
+    /**
+     * 当前构建是否启用了远程 FCM 推送能力（纯逻辑判定，便于单测）。
+     *
+     * <p>v1.3.0 方案 A 默认关闭公开远程推送：仅当构建显式开启 {@code BuildConfig.FCM_ENABLED}
+     * 且注入了非空服务端地址时才允许初始化或拉取令牌。
+     */
+    public static boolean isFeatureEnabled(boolean buildEnabled, String serverBaseUrl) {
+        return buildEnabled && serverBaseUrl != null && !serverBaseUrl.trim().isEmpty();
+    }
+
+    /** 当前构建的远程 FCM 能力总开关。 */
+    public static boolean isFeatureEnabled() {
+        return isFeatureEnabled(BuildConfig.FCM_ENABLED, BuildConfig.FCM_SERVER_BASE_URL);
+    }
+
+    /** Firebase 是否已启用且完成初始化（须同时满足构建开关与 FirebaseApp 已就绪） */
     public static boolean isConfigured(Context context) {
-        if (context == null) {
+        if (context == null || !isFeatureEnabled()) {
             return false;
         }
         try {
@@ -37,9 +52,12 @@ public final class FcmManager {
      * 获取并上报当前令牌。
      *
      * <p>调用时机：应用启动（{@link WikiApp#onCreate}）与登录态变化后。
-     * 令牌刷新由 {@link FcmMessagingService#onNewToken} 单独承接。
+     * 未启用远程推送时直接安静返回，不触发 Firebase 网络请求或 FIS_AUTH_ERROR。
      */
     public static void ensureToken(Context context) {
+        if (context == null || !isFeatureEnabled()) {
+            return;
+        }
         final Context app = context.getApplicationContext();
         if (!isConfigured(app)) {
             Log.i(TAG, "Firebase 未配置（缺少 google-services.json），跳过令牌获取");

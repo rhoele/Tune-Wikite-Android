@@ -223,7 +223,7 @@
     <string name="settings_section_audit">审核变动自动通知提醒</string>
     <string name="settings_bg_audit">开启后台自动监听</string>
     <string name="settings_bg_audit_need_login">未登录时后台监听不会启动，请先登录账号。</string>
-    <string name="settings_bg_audit_desc">审核通过或未采纳时推送提醒</string>
+    <string name="settings_bg_audit_desc">通过本机后台轮询提醒审核结果（远程推送暂未启用）</string>
 
     <!-- 设置：账号与凭据 -->
     <string name="settings_section_account">账号与凭据</string>
@@ -234,6 +234,7 @@
     <string name="settings_account_logged_out_title">未登录</string>
     <string name="settings_account_id">用户 ID · %1$d</string>
     <string name="settings_section_account_credentials">凭据</string>
+    <string name="settings_section_account_cloud_credentials">云小编与凭据</string>
     <string name="settings_account_credentials_desc">登录凭据只保存在本机，不会上传到第三方服务器。二维码、Cookie 与手机号（网易云官方网页）三种登录方式统一在登录页完成，避免多处输入框状态不一致。</string>
     <string name="settings_cookie_label">手动粘贴 Cookie（高级）</string>
     <string name="settings_cookie_hint">MUSIC_U=xxxx…</string>
@@ -305,12 +306,17 @@
     <string name="download_delete_audio_confirm">将删除应用内已下载的全部音频，操作不可撤销。</string>
     <string name="download_delete_action">删除</string>
     <string name="download_deleted">已删除</string>
+    <string name="download_section_auto_clean">自动清理</string>
     <string name="download_auto_threshold">存储用量阈值</string>
     <string name="download_auto_days">定时清理</string>
+    <string name="download_auto_threshold_slider_title">占用上限</string>
+    <string name="download_auto_days_slider_title">清理周期</string>
     <string name="download_auto_off">关闭</string>
     <string name="download_auto_days_value">%1$d 天</string>
     <string name="download_auto_threshold_desc">开启后点击本行设置上限，达到即清理</string>
     <string name="download_auto_days_desc">开启后点击本行设置周期，到期即清理</string>
+    <string name="download_auto_threshold_coui_desc">达到设定占用上限时自动清理应用内已下载文件</string>
+    <string name="download_auto_days_coui_desc">超过设定天数时自动清理应用内已下载文件</string>
     <string name="download_threshold_sheet_desc">拖动滑杆设置占用上限，达到后自动清理已下载的封面与音频</string>
     <string name="download_period_sheet_desc">拖动滑杆设置清理周期，到期后自动清理已下载的封面与音频</string>
     <string name="download_slider_done">完成</string>
@@ -408,6 +414,7 @@
     <string name="appearance_variant_neutral">中性</string>
     <string name="appearance_variant_from_wallpaper">系统壁纸只提供一套令牌，已按壁纸主色切换到「%1$s」</string>
     <string name="appearance_dynamic_variant_note">跟随壁纸只提供标准方案；选择其他方案时会按壁纸主色改用最近的预设种子色。</string>
+    <string name="appearance_coui_dynamic_variant_note">跟随壁纸时仅使用系统标准配色方案</string>
     <string name="appearance_section_font">字体大小</string>
     <string name="appearance_font_small">小</string>
     <string name="appearance_font_default">标准</string>
@@ -429,19 +436,19 @@
     <string name="appearance_preview_pill">已通过审核</string>
     <string name="appearance_display_size">显示大小</string>
     <string name="appearance_display_size_value">%1$s · %2$d%%</string>
-    <string name="appearance_display_size_desc">统一缩放全部文字，松手生效。</string>
+    <string name="appearance_display_size_desc">统一缩放全部文字，松手生效</string>
     <string name="appearance_icon_tiles">彩色图标底托</string>
-    <string name="appearance_icon_tiles_desc">为设置项图标添加柔和的分类色底托。</string>
+    <string name="appearance_icon_tiles_desc">为设置项图标添加柔和的分类色底托</string>
     <string name="appearance_row_cards">设置项样式</string>
-    <string name="appearance_row_cards_desc">整卡分组，或每项一张独立圆角卡片。</string>
+    <string name="appearance_row_cards_desc">整卡分组，或每项一张独立圆角卡片</string>
     <string name="appearance_ui_style">界面风格</string>
-    <string name="appearance_ui_style_desc">在 Tune Wikite 原版与 COUI 风格之间切换，与深浅色模式相互独立。</string>
+    <string name="appearance_ui_style_desc">在 Tune Wikite 原版与 COUI 风格之间切换，与深浅色模式相互独立</string>
     <string name="appearance_ui_style_classic">Tune Wikite 原版</string>
     <string name="appearance_ui_style_coui">COUI 风格</string>
     <string name="coui_settings_section_theme">颜色模式</string>
-    <string name="coui_settings_section_more">更多设置</string>
-    <string name="coui_settings_download_desc">下载目录、文件名规则与自动清理</string>
-    <string name="coui_settings_style_classic_desc">Java + Views/XML 原版界面，新安装时的默认选择</string>
+    <string name="coui_settings_section_more">功能与提醒</string>
+    <string name="coui_settings_download_desc">下载目录、缓存占用与自动清理</string>
+    <string name="coui_settings_style_classic_desc">Material Design 3 经典原版界面</string>
     <string name="coui_settings_style_coui_desc">COUI 17（ColorOS 17）组件、材质与动效</string>
     <string name="coui_retry">重试</string>
     <string name="coui_refresh">刷新</string>
@@ -452,15 +459,15 @@
     <string name="coui_unmigrated_desc">该板块目前仍使用原版界面，功能与原版完全一致；可切回原版继续使用，COUI 页面会在后续版本补齐。</string>
     <string name="coui_switch_to_classic">切换到原版界面</string>
     <string name="appearance_coui_follow_material">跟随 Material 配色</string>
-    <string name="appearance_coui_follow_material_desc">开启后 COUI 使用上方取色设置；关闭则使用 COUI 自带的蓝灰预设配色。</string>
+    <string name="appearance_coui_follow_material_desc">开启后 COUI 使用上方取色设置；关闭则使用 COUI 自带的蓝灰预设配色</string>
     <string name="appearance_coui_preset_label">COUI 预设 · 晴空蓝</string>
-    <string name="appearance_coui_palette_override_note">当前使用 COUI 预设配色，点击任意色卡或开启「跟随 Material 配色」后生效</string>
+    <string name="appearance_coui_palette_override_note">当前使用 COUI 预设配色，选择任意调色板或开启「跟随 Material 配色」后生效</string>
     <string name="appearance_coui_rim_light">轮廓光</string>
-    <string name="appearance_coui_rim_light_desc">关闭后不再绘制 COUI 组件表面的描边与内光晕，模糊与外投影不受影响。</string>
+    <string name="appearance_coui_rim_light_desc">开启后为 COUI 列表卡片与分组容器绘制细微轮廓描边，层次更清晰</string>
     <string name="appearance_row_cards_grouped">整卡分组</string>
     <string name="appearance_row_cards_separate">独立卡片</string>
     <string name="appearance_density">列表密度</string>
-    <string name="appearance_density_desc">调整设置行的行高与呼吸感。</string>
+    <string name="appearance_density_desc">调整设置行的行高与呼吸感</string>
     <string name="appearance_density_compact">紧凑</string>
     <string name="appearance_density_standard">标准</string>
     <string name="appearance_density_relaxed">宽松</string>
@@ -469,12 +476,13 @@
     <string name="appearance_section_experience">交互与动效</string>
     <string name="appearance_section_ui_style">界面风格</string>
     <string name="appearance_motion">动效强度</string>
-    <string name="appearance_motion_desc">控制页面切换与控件过渡的时长与位移幅度，曲线取自 Material 3 官方动效规格。</string>
+    <string name="appearance_motion_desc">控制页面切换与控件过渡的时长与位移幅度，曲线取自 Material 3 官方动效规格</string>
+    <string name="appearance_coui_motion_desc">控制页面切换与控件过渡的时长与位移幅度</string>
     <string name="appearance_motion_off">关闭动效</string>
     <string name="appearance_motion_standard">标准</string>
     <string name="appearance_motion_emphasized">强调</string>
     <string name="appearance_haptics">振动反馈</string>
-    <string name="appearance_haptics_desc">点击、长按、切换与滑动使用差异化的系统触感，关掉后不再有任何振动。</string>
+    <string name="appearance_haptics_desc">点击、长按、切换与滑动使用差异化的系统触感，关掉后不再有任何振动</string>
     <string name="appearance_haptic_level">振动强度</string>
     <string name="appearance_haptic_light">轻</string>
     <string name="appearance_haptic_standard">标准</string>
@@ -503,7 +511,7 @@
     <string name="display_title">显示</string>
     <string name="settings_section_display">列表内容</string>
     <string name="settings_show_covers">显示贡献卡片封面</string>
-    <string name="settings_show_covers_desc">开启后优先展示读取成功的资源封面；若全部卡片都读不到封面，将自动隐藏卡片图标。关闭后不再请求封面，所有卡片都不显示图标。</string>
+    <string name="settings_show_covers_desc">开启后加载并展示曲目与专辑封面；若整页无可用封面则自动隐藏占位图。关闭后不再请求封面</string>
     <string name="settings_summary_display_on">贡献卡片封面：显示</string>
     <string name="settings_summary_display_off">贡献卡片封面：隐藏</string>
     <string name="settings_summary_display_cards">页面卡片 · 通道 %1$s · 账号 %2$s · 搜索 %3$s</string>
@@ -674,7 +682,7 @@
     <string name="au_target_artist">目标艺人 *</string>
     <string name="au_target_artist_hint">输入艺人名、ID 或艺人链接</string>
     <string name="au_action_search_artist">搜索艺人</string>
-    <string name="au_cover_title">专辑图片</string>
+    <string name="au_cover_title">专辑封面</string>
     <string name="au_cover_source_title">选择封面来源</string>
     <string name="au_cover_source_gallery">从图库选择</string>
     <string name="au_cover_source_storage">从本地文件选择</string>
@@ -688,7 +696,7 @@
     <string name="au_album_subtitle">副标题</string>
     <string name="au_album_subtitle_hint">多个副标题用分号分隔</string>
     <string name="au_album_trans">翻译名</string>
-    <string name="au_album_type">类型 *</string>
+    <string name="au_album_type">专辑类型 *</string>
     <string name="au_album_artists">专辑艺人 *</string>
     <string name="au_action_add_artist">添加艺人</string>
     <string name="au_company">发行公司 *</string>
@@ -762,7 +770,7 @@
     <string name="au_err_company">发行公司必填</string>
     <string name="au_err_publish">发行时间必填</string>
     <string name="au_err_language">语种必填</string>
-    <string name="au_err_type">类型必填</string>
+    <string name="au_err_type">专辑类型必填</string>
     <string name="au_err_songs">歌曲列表必填</string>
     <string name="au_err_tags">最多选择 3 个曲风</string>
     <string name="au_err_source">资料来源必填</string>
@@ -901,13 +909,14 @@
 
     <string name="action_none">无操作</string>
     <string name="action_copy_link">复制贡献链接</string>
-    <string name="action_open_external">打开网易云页面</string>
+    <string name="action_open_external">在浏览器中打开</string>
     <string name="action_open_in_app">在网易云 App 打开</string>
     <string name="action_app_not_installed">未安装网易云音乐，已改用网页打开</string>
     <string name="comment_cooldown">发送太快会被限制，%1$d 秒后可再发</string>
     <string name="comment_hourly_limit">本小时已发 %1$d 条评论，%2$d 分钟后可继续</string>
     <string name="action_form_preview">查看表单</string>
     <string name="action_add_playlist">加入歌单</string>
+    <string name="action_collect_album">收藏专辑</string>
     <string name="action_audio_preview">音频预览</string>
     <string name="action_smart_comments">打开评论区（智能）</string>
     <string name="action_smart_fixed_comment">发布固定评论（智能）</string>
@@ -917,15 +926,16 @@
     <string name="action_song_fixed_comment">发布单曲固定评论</string>
 
     <!--
-      滑动显露区只有 32dp 宽，一行放两个汉字，四字以内的短标签才不会被裁掉；
+      滑动显露区 56dp 宽，四字以内的短标签可在常规与大字号下稳定居中不裁切；
       右侧选择面板仍用上面的完整文案。
     -->
     <string name="action_short_none">无操作</string>
     <string name="action_short_copy_link">复制链接</string>
-    <string name="action_short_open_external">打开页面</string>
-    <string name="action_short_open_in_app">App 打开</string>
+    <string name="action_short_open_external">打开网页</string>
+    <string name="action_short_open_in_app">App打开</string>
     <string name="action_short_form_preview">查看表单</string>
     <string name="action_short_add_playlist">加入歌单</string>
+    <string name="action_short_collect_album">收藏专辑</string>
     <string name="action_short_audio_preview">音频预览</string>
     <string name="action_short_smart_comments">评论区</string>
     <string name="action_short_smart_fixed_comment">快捷留言</string>
@@ -951,17 +961,23 @@
     <string name="comment_reply">回复</string>
     <string name="comment_replying_to">正在回复 @%1$s</string>
     <string name="comment_reply_cancel">取消</string>
+    <string name="comment_emoji_toggle">表情</string>
+    <string name="comment_emoji_hide">收起表情</string>
+    <string name="comment_emoji_backspace">退格</string>
+    <string name="comment_emoji_preview_label">已含表情</string>
+    <string name="comment_emoji_loading_cloud">正在同步网易云官方表情…</string>
+    <string name="comment_emoji_vip_hint">部分黑胶/特色表情需网易云黑胶 VIP 才可在官方端正常渲染</string>
 
     <string name="settings_group_contrib">贡献与互动</string>
     <string name="settings_contrib_desc">卡片手势、加入歌单、固定评论与白名单进度</string>
     <string name="contrib_settings_title">贡献与互动</string>
     <string name="contrib_settings_section_actions">基础操作</string>
-    <string name="contrib_settings_actions_desc">单击 / 双击 / 长按 · 支持智能评论、表单、外链与固定评论</string>
+    <string name="contrib_settings_actions_desc">单击 / 双击 / 长按 · 支持评论、固定评论、表单、复制链接与外部打开</string>
     <string name="contrib_settings_section_swipe">滑动操作</string>
-    <string name="contrib_settings_swipe_desc">左滑 / 右滑 · 支持音频预览、加入歌单、评论区、表单、外链等非发布类动作</string>
-    <string name="contrib_settings_reset_desc">把五个手势恢复为默认绑定。</string>
+    <string name="contrib_settings_swipe_desc">左滑 / 右滑 · 支持全部快捷动作，含音频预览与加入歌单</string>
+    <string name="contrib_settings_reset_desc">把五个手势恢复为默认绑定</string>
     <string name="contrib_settings_reset">恢复默认操作</string>
-    <string name="contrib_settings_reset_confirm">五种手势的绑定将恢复为：单击复制链接、双击打开页面、长按查看表单、左滑音频预览、右滑加入歌单。</string>
+    <string name="contrib_settings_reset_confirm">五种手势的绑定将恢复为：单击复制链接、双击在浏览器中打开、长按查看表单、左滑音频预览、右滑加入歌单。</string>
     <string name="contrib_settings_reset_done">已恢复默认操作</string>
     <string name="contrib_settings_section_reset">重置</string>
     <string name="contrib_settings_section_playlist">加入歌单</string>
@@ -971,7 +987,7 @@
     <string name="contrib_settings_playlist_choose">每次选择</string>
     <string name="contrib_settings_fixed_playlist">固定歌单</string>
     <string name="contrib_settings_section_comments">固定评论</string>
-    <string name="contrib_settings_comments_desc">留空表示不发布；评论区里只预填，可改后再发</string>
+    <string name="contrib_settings_comments_desc">未填写时手势发评不会发送；在评论区填入时仅预填输入框，可修改后再发</string>
     <string name="contrib_settings_comment_album">专辑固定评论</string>
     <string name="contrib_settings_comment_song">单曲固定评论</string>
     <string name="contrib_settings_comment_edit_album">编辑专辑固定评论</string>
@@ -987,12 +1003,12 @@
     <string name="contrib_settings_comment_preview">预览</string>
     <string name="contrib_settings_section_whitelist">白名单</string>
     <string name="contrib_settings_whitelist">白名单进度</string>
-    <string name="contrib_settings_whitelist_desc">官方申请与清退规则，以及可以从接口确认的累计贡献数据</string>
+    <string name="contrib_settings_whitelist_desc">查看官方申请与清退规则，统计已通过贡献与连续三月达标进度</string>
 
     <string name="playlist_pick_title">选择歌单</string>
     <string name="playlist_pick_multi_title">选择歌单（可多选）</string>
     <string name="playlist_select_all">全选</string>
-    <string name="playlist_add_selected">加入所选（%1$d）</string>
+    <string name="playlist_add_selected">加入所选歌单（%1$d）</string>
     <string name="playlist_added_count_multi">已加入 %1$d 首</string>
     <string name="playlist_all_exist_multi">所选歌单中已有这些歌曲（%1$d 首）</string>
     <string name="playlist_partial_multi">已加入 %1$d 首，%2$d 首失败：%3$s</string>
@@ -1072,8 +1088,8 @@
     <string name="form_field_supplement_artist_id">关联艺人 ID</string>
     <string name="form_field_record">记录编号</string>
     <string name="form_field_submitted">提交时间</string>
-    <string name="form_field_reviewers">通过审核人</string>
-    <string name="form_field_rejecters">驳回审核人</string>
+    <string name="form_field_reviewers">通过项目</string>
+    <string name="form_field_rejecters">未采纳项目</string>
     <string name="form_field_yunbei">云贝奖励</string>
     <string name="form_field_yunbei_value">+%1$d 云贝</string>
     <string name="form_field_reject_reason">未采纳原因</string>
@@ -1082,27 +1098,29 @@
     <string name="form_state_rejected">未采纳</string>
     <string name="form_state_auditing">审核中</string>
     <string name="form_submitted_lyric_note">以下是本次提交的正文，支持长按选中或一键复制</string>
-    <string name="form_no_original_note">以下为本次提交的各字段内容与审核结果（接口未下发修改前原文，长按文字可自由选中复制）。</string>
+    <string name="form_no_original_note">仅展示本次提交的字段与审核结果（不含修改前原文），长按文字可自由选中复制。</string>
     <string name="form_copy_content">复制内容</string>
     <string name="form_copy_all_tags">复制全部</string>
     <string name="form_copy_album_summary">复制专辑表单</string>
     <string name="form_album_name">专辑名</string>
-    <string name="form_album_trans_name">译名</string>
+    <string name="form_album_trans_name">翻译名</string>
     <string name="form_album_subtitle">副标题</string>
     <string name="form_album_artists">专辑艺人</string>
     <string name="form_album_company">发行公司</string>
     <string name="form_album_publish_time">发行时间</string>
-    <string name="form_album_language">语言</string>
+    <string name="form_album_language">语种</string>
     <string name="form_album_type">专辑类型</string>
     <string name="form_album_tags">曲风</string>
-    <string name="form_album_desc">专辑简介</string>
-    <string name="form_album_source">来源</string>
+    <string name="form_album_desc">专辑介绍</string>
+    <string name="form_album_source">资料来源</string>
     <string name="form_album_tracks">曲目列表（%1$d 首）</string>
     <string name="form_album_track_line">%1$s · %2$s — %3$s</string>
-    <string name="form_image_files">图片文件（%1$d 个）</string>
+    <string name="form_image_files">已提交图片（%1$d 张）</string>
+    <string name="form_image_single">已提交图片（1 张）</string>
+    <string name="form_image_raw_and_square">已提交图片（原图 + 1:1 裁剪）</string>
     <string name="form_album_parse_failed">提交内容无法解析为专辑表单，以下为原始内容</string>
     <string name="form_submitted_missing">贡献列表接口只返回摘要，没有返回本次提交的歌词 / 翻译正文，也没有纠错前的原文与提交差异。</string>
-    <string name="form_generic_missing">该类型暂未从服务端取得可展示的表单字段，以上仅为列表接口返回的信息。</string>
+    <string name="form_generic_missing">服务端未返回可展示的提交明细，以上为列表接口返回的基本信息。</string>
     <string name="form_song_lyric_note">以下为歌曲当前的公开歌词，不是本次提交的内容快照</string>
     <string name="form_lyric_failed">歌词读取失败：%1$s</string>
     <string name="form_lyric_unavailable">未取到歌词</string>
@@ -1115,9 +1133,19 @@
     <string name="form_copied">已复制</string>
     <string name="form_copy_failed">复制失败</string>
     <string name="form_action_playlist">加入歌单</string>
+    <string name="form_action_collect_album">收藏专辑</string>
+    <string name="form_action_album_collected">已收藏专辑</string>
     <string name="form_action_audio">音频预览</string>
     <string name="form_action_open">打开页面</string>
     <string name="form_action_copy_link">复制链接</string>
+    <string name="album_collect_need_login">未登录，无法收藏专辑</string>
+    <string name="album_collect_busy">正在处理专辑收藏，请稍候</string>
+    <string name="album_collect_sub_ok">已收藏专辑《%1$s》</string>
+    <string name="album_collect_unsub_ok">已取消收藏专辑《%1$s》</string>
+    <string name="album_collect_failed">收藏专辑失败：%1$s</string>
+    <string name="album_uncollect_failed">取消收藏专辑失败：%1$s</string>
+    <string name="album_collect_short">收藏专辑</string>
+    <string name="album_collected_short">已收藏</string>
 
     <string name="audio_title">音频预览</string>
     <string name="audio_loading">正在加载音频…</string>
@@ -1138,6 +1166,12 @@
     <string name="audio_queue_select">选择</string>
     <string name="audio_queue_done">完成</string>
     <string name="audio_queue_selected">已选 %1$d 首</string>
+    <string name="audio_add_selected_to_playlist">加入歌单（%1$d 首）</string>
+    <string name="audio_playlist_pick_title">加入歌单</string>
+    <string name="audio_playlist_song">当前曲目加入歌单 · %1$s</string>
+    <string name="audio_playlist_album">全部曲目加入歌单（共 %1$d 首）</string>
+    <string name="audio_playlist_song_desc">仅将正在播放的这首歌加入歌单</string>
+    <string name="audio_playlist_album_desc">将专辑内的全部曲目批量加入歌单（非收藏专辑）</string>
     <string name="audio_comment_pick_title">查看评论</string>
     <string name="audio_comment_song">单曲评论 · %1$s</string>
     <string name="audio_comment_album">专辑评论 · %1$s</string>
@@ -1276,4 +1310,19 @@
     <string name="comment_confirm_switch_album">改发专辑评论</string>
     <string name="comment_confirm_switch_song">改发单曲评论</string>
     <string name="comment_confirm_pick_track">选择单曲（%1$d 首）</string>
+
+    <!-- v1.3.0 一次性更新亮点抽屉（双 UI 共用） -->
+    <string name="whats_new_v130_title">欢迎使用 v1.3.0</string>
+    <string name="whats_new_v130_subtitle">全新 COUI 17 双界面风格与多项效率升级，可随时在「设置 → 外观」自由切换</string>
+    <string name="whats_new_v130_coui_title">全新 COUI 17 风格</string>
+    <string name="whats_new_v130_coui_desc">遵循 ColorOS 17 视觉与实时毛玻璃材质（Android 13+），与原版 Material 3 共享数据、随时互切。</string>
+    <string name="whats_new_v130_gestures_title">贡献卡片手势与音频预览</string>
+    <string name="whats_new_v130_gestures_desc">左滑试听音频并支持悬浮球跨页播放，右滑加入歌单，长按预览表单；5 种手势均可自定义。</string>
+    <string name="whats_new_v130_comment_title">官方评论表情与独立专辑收藏</string>
+    <string name="whats_new_v130_comment_desc">评论输入框直接渲染网易云云端与经典表情；专辑支持独立收藏到「我的专辑」。</string>
+    <string name="whats_new_v130_backup_title">本地配置备份与体验精进</string>
+    <string name="whats_new_v130_backup_desc">外观、手势与常用模板支持本地 JSON 备份恢复（不含登录凭据），并全面优化横屏与预测返回。</string>
+    <string name="whats_new_action_try_coui">体验 COUI 17</string>
+    <string name="whats_new_action_keep_classic">保持原版</string>
+    <string name="whats_new_action_done">开始使用</string>
 </resources>

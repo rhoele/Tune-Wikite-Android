@@ -25,6 +25,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,8 +40,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,14 +58,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.auramusic.wiki.classic.coui.CouiBottomSheet
@@ -199,7 +206,14 @@ internal fun CouiCommentSheet(
     val fixedComment = remember(activeIsAlbum, show) {
         WikiPrefs.fixedComment(context, activeIsAlbum).trim()
     }
-    var inputText by remember(threadId, show) { mutableStateOf(fixedComment) }
+    var inputValue by remember(threadId, show) {
+        mutableStateOf(TextFieldValue(fixedComment, TextRange(fixedComment.length)))
+    }
+    var showEmojiPicker by remember(threadId, show) { mutableStateOf(false) }
+    val emojiCatalog = rememberCommentEmojiCatalog(active = show)
+    val inputInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val inputFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     var replyingTo by remember(threadId, show) { mutableStateOf<MusicApiClient.Comment?>(null) }
     var cooldownTick by remember { mutableIntStateOf(0) }
     // 抽屉内联状态/错误提示横幅（OverlayBottomSheet 位于宿主 SnackbarHost 之上，必须内联展示才不被遮挡）
@@ -701,13 +715,26 @@ internal fun CouiCommentSheet(
                 }
 
                 else -> {
+                    val compactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
                     val commentListState = androidx.compose.foundation.lazy.rememberLazyListState()
                     LazyColumn(
                         state = commentListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 120.dp, max = 380.dp)
+                            .heightIn(
+                                min = when {
+                                    compactLand -> 56.dp
+                                    showEmojiPicker -> 88.dp
+                                    else -> 120.dp
+                                },
+                                max = when {
+                                    compactLand && showEmojiPicker -> 92.dp
+                                    compactLand -> 148.dp
+                                    showEmojiPicker -> 210.dp
+                                    else -> 380.dp
+                                },
+                            )
                             .couiSheetFadingEdges(commentListState),
                         contentPadding = PaddingValues(
                             start = 20.dp,
@@ -732,6 +759,7 @@ internal fun CouiCommentSheet(
                             val floorState = floorStates[cid]
                             CommentItemCard(
                                 comment = comment,
+                                cloudCatalog = emojiCatalog.cloudCatalog,
                                 isLiked = isLiked,
                                 likeCount = likeCount,
                                 isBusyLike = isBusyLike,
@@ -827,9 +855,20 @@ internal fun CouiCommentSheet(
                 }
             }
 
+            val composerCompactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
+            val composerScroll = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (composerCompactLand) {
+                            Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(composerScroll)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 20.dp),
             ) {
                 Spacer(Modifier.height(8.dp))
@@ -941,7 +980,7 @@ internal fun CouiCommentSheet(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
                                                 .clickable {
-                                                    if (copyCommentText(inputText)) {
+                                                    if (copyCommentText(inputValue.text)) {
                                                         showSheetBanner("已复制评论内容，可粘贴到网易云发布", isError = false)
                                                     }
                                                 }
@@ -955,7 +994,7 @@ internal fun CouiCommentSheet(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
                                                 .clickable {
-                                                    copyCommentText(inputText)
+                                                    copyCommentText(inputValue.text)
                                                     val url = if (activeIsAlbum) {
                                                         WikiLinks.albumUrl(activeTargetId)
                                                     } else {
@@ -972,21 +1011,26 @@ internal fun CouiCommentSheet(
                     }
                 }
 
-                val trimmedLen = inputText.trim().length
+                val trimmedLen = inputValue.text.trim().length
                 val overLimit = trimmedLen > MusicApiClient.MAX_COMMENT_LENGTH
-                com.auramusic.wiki.classic.coui.CouiRectTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
+                CouiEmojiRectTextField(
+                    value = inputValue,
+                    onValueChange = { inputValue = it },
+                    cloudCatalog = emojiCatalog.cloudCatalog,
                     cornerRadius = 16.dp,
-                    useLabelAsPlaceholder = false,
                     label = stringResource(R.string.comment_input_hint),
                     isError = overLimit,
-                    singleLine = false,
-                    maxLines = 4,
                     minLines = 1,
+                    maxLines = 4,
+                    suppressSoftKeyboard = showEmojiPicker,
+                    onRequestKeyboard = {
+                        showEmojiPicker = false
+                    },
+                    focusRequester = inputFocusRequester,
+                    interactionSource = inputInteraction,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1004,7 +1048,18 @@ internal fun CouiCommentSheet(
                         color = if (overLimit) colors.error else colors.labelSecondary,
                         modifier = Modifier.weight(1f),
                     )
-                    if (fixedComment.isNotEmpty() && inputText.trim() != fixedComment) {
+                    CouiEmojiToggleChip(
+                        expanded = showEmojiPicker,
+                        onClick = {
+                            fireHaptic(WikiPrefs.KEY_HAPTIC_SCENE_NAV)
+                            val next = !showEmojiPicker
+                            if (next) {
+                                keyboardController?.hide()
+                            }
+                            showEmojiPicker = next
+                        },
+                    )
+                    if (fixedComment.isNotEmpty() && inputValue.text.trim() != fixedComment) {
                         Text(
                             text = stringResource(R.string.comment_fill_fixed),
                             style = COUITheme.textStyles.bodyXS.copy(fontWeight = FontWeight.Medium),
@@ -1014,12 +1069,44 @@ internal fun CouiCommentSheet(
                                 .background(colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
                                 .clickable {
                                     fireHaptic(WikiPrefs.KEY_HAPTIC_SCENE_NAV)
-                                    inputText = fixedComment
+                                    inputValue = TextFieldValue(fixedComment, TextRange(fixedComment.length))
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
+                CouiCommentEmojiPicker(
+                    visible = showEmojiPicker,
+                    groups = emojiCatalog.groups,
+                    loadingCloud = emojiCatalog.loadingCloud,
+                    canBackspace = inputValue.text.isNotEmpty(),
+                    onPick = { entry ->
+                        val res = CommentEmojiRegistry.insertEmojiToken(
+                            inputValue.text,
+                            inputValue.selection.min,
+                            inputValue.selection.max,
+                            entry.name,
+                        )
+                        inputValue = TextFieldValue(res.text, TextRange(res.cursor))
+                        inputFocusRequester.requestFocus()
+                    },
+                    onBackspace = {
+                        if (!inputValue.selection.collapsed) {
+                            val start = inputValue.selection.min
+                            val end = inputValue.selection.max
+                            val nextText = inputValue.text.substring(0, start) + inputValue.text.substring(end)
+                            inputValue = TextFieldValue(nextText, TextRange(start))
+                        } else {
+                            val res = CommentEmojiRegistry.deleteLastTokenOrChar(
+                                inputValue.text,
+                                inputValue.selection.start,
+                                emojiCatalog.cloudCatalog,
+                            )
+                            inputValue = TextFieldValue(res.text, TextRange(res.cursor))
+                        }
+                        inputFocusRequester.requestFocus()
+                    },
+                )
                 Spacer(Modifier.height(10.dp))
                 PageActionButton(
                     text = stringResource(
@@ -1030,13 +1117,14 @@ internal fun CouiCommentSheet(
                     enabled = !sending && trimmedLen in 1..MusicApiClient.MAX_COMMENT_LENGTH && !rateStatus.blocked(),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        val content = inputText.trim()
+                        val content = inputValue.text.trim()
                         if (content.isEmpty()) return@PageActionButton
                         if (!WikiPrefs.hasCookie(context)) {
                             showSheetBanner(context.getString(R.string.comment_need_login), isError = true)
                             return@PageActionButton
                         }
                         focusManager.clearFocus()
+                        showEmojiPicker = false
                         bannerText = null
                         bannerShowFallback = false
                         sending = true
@@ -1064,7 +1152,7 @@ internal fun CouiCommentSheet(
                             res.onSuccess { posted ->
                                 CommentRateLimiter.onSent(context)
                                 fireHaptic(WikiPrefs.KEY_HAPTIC_SCENE_ACTION)
-                                inputText = ""
+                                inputValue = TextFieldValue("")
                                 replyingTo = null
                                 showSheetBanner(context.getString(R.string.comment_sent), isError = false)
                                 cooldownTick++
@@ -1157,6 +1245,7 @@ internal fun CouiCommentSheet(
 @Composable
 private fun CommentItemCard(
     comment: MusicApiClient.Comment,
+    cloudCatalog: Map<String, CommentEmojiRegistry.EmojiEntry>,
     isLiked: Boolean,
     likeCount: Long,
     isBusyLike: Boolean,
@@ -1279,8 +1368,11 @@ private fun CommentItemCard(
             } else {
                 ""
             }
-            Text(
-                text = replyPrefix + comment.replyToContent,
+            CouiEmojiText(
+                plainText = comment.replyToContent,
+                richContent = comment.replyToRichContent,
+                cloudCatalog = cloudCatalog,
+                prefix = replyPrefix,
                 style = COUITheme.textStyles.bodyXS,
                 color = colors.labelSecondary,
                 modifier = Modifier
@@ -1292,8 +1384,10 @@ private fun CommentItemCard(
         }
 
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = comment.content,
+        CouiEmojiText(
+            plainText = comment.content,
+            richContent = comment.richContent,
+            cloudCatalog = cloudCatalog,
             style = COUITheme.textStyles.bodyM,
             color = colors.labelPrimary,
         )
@@ -1417,8 +1511,11 @@ private fun CommentItemCard(
                                     } else {
                                         ""
                                     }
-                                    Text(
-                                        text = floorPrefix + floor.content,
+                                    CouiEmojiText(
+                                        plainText = floor.content,
+                                        richContent = floor.richContent,
+                                        cloudCatalog = cloudCatalog,
+                                        prefix = floorPrefix,
                                         style = COUITheme.textStyles.bodyS,
                                         color = colors.labelPrimary,
                                     )

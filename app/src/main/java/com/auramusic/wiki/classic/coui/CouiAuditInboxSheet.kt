@@ -22,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,7 +74,7 @@ internal fun CouiAuditInboxSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = CouiSemanticIcons.Notification,
+                    imageVector = CouiSemanticIcons.AuditInbox,
                     contentDescription = null,
                     tint = colors.labelTertiary,
                     modifier = Modifier.size(28.dp),
@@ -98,6 +97,7 @@ internal fun CouiAuditInboxSheet(
                     state = inboxListState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = listMaxHeight)
                         .couiSheetFadingEdges(inboxListState),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(

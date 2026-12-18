@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,10 +23,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -147,6 +153,7 @@ fun CouiPageScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     topBarBottomContent: @Composable () -> Unit = {},
     topOverlay: @Composable (topInsetPx: () -> Int) -> Unit = {},
+    topOverlayGlowHeightPx: (() -> Int)? = null,
     topBarContainer: @Composable (topBar: @Composable () -> Unit) -> Unit = { topBar -> topBar() },
     topBarSearchState: TopAppBarSearchState? = null,
     snackbarHostState: SnackbarHostState? = null,
@@ -257,6 +264,10 @@ fun CouiPageScaffold(
         snackbarHost = {},
     ) { innerPadding ->
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val safeHorizontal = WindowInsets.displayCutout
+            .union(WindowInsets.navigationBars)
+            .only(WindowInsetsSides.Horizontal)
+            .asPaddingValues()
         // 严禁在组合期读取 innerPadding.calculateTopPadding()，否则顶栏折叠每帧都会触发整页重组；
         // 改为仅在布局/光晕读取 lambda 内按需懒读。
         val topInsetProvider = remember(innerPadding, density) {
@@ -268,7 +279,9 @@ fun CouiPageScaffold(
                 }
             }
         }
-        val padding = remember(innerPadding, navBottom) { PageContentPadding(innerPadding, navBottom) }
+        val padding = remember(innerPadding, navBottom, safeHorizontal) {
+            PageContentPadding(innerPadding, navBottom, safeHorizontal)
+        }
         val scope = remember(padding, scrollBehavior, backdrop) {
             CouiPageContentScope(padding, scrollBehavior, backdrop)
         }
@@ -287,14 +300,14 @@ fun CouiPageScaffold(
                     content(scope)
                 }
             }
-            // 层级 2：唯一一体化 TopAppBarGlow（位于 layerBackdrop 之外，随 topBar + topOverlay 平滑延伸）
+            // 层级 2：唯一一体化 TopAppBarGlow（位于 layerBackdrop 之外，随 topBar + topOverlay 稳态延伸）
             if (backdrop != null) {
                 UnifiedTopAppBarGlow(
                     backdrop = backdrop,
                     scrollBehavior = scrollBehavior,
                     listState = listState,
                     activeTopPx = topInsetProvider,
-                    overlayHeightPx = { topOverlayHeightPx },
+                    overlayHeightPx = topOverlayGlowHeightPx ?: { topOverlayHeightPx },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
@@ -308,11 +321,17 @@ fun CouiPageScaffold(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onSizeChanged { size ->
-                            if (size.height != topOverlayHeightPx) {
-                                topOverlayHeightPx = size.height
-                            }
-                        },
+                        .then(
+                            if (topOverlayGlowHeightPx == null) {
+                                Modifier.onSizeChanged { size ->
+                                    if (size.height != topOverlayHeightPx) {
+                                        topOverlayHeightPx = size.height
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     topOverlay(topInsetProvider)
                 }
@@ -498,20 +517,41 @@ private fun UnifiedTopAppBarGlow(
     }
 }
 
-/** 页面内容 padding：Scaffold 内边距 + 12dp 顶部留白。 */
+/** 页面内容 padding：Scaffold 内边距 + 横屏刘海/侧边导航安全区 + 12dp 顶部留白。 */
 @Stable
 private class PageContentPadding(
     private val innerPadding: PaddingValues,
     private val navBottom: Dp,
+    private val safeHorizontal: PaddingValues,
 ) : PaddingValues {
-    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = innerPadding.calculateLeftPadding(layoutDirection)
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = max(
+        innerPadding.calculateLeftPadding(layoutDirection),
+        safeHorizontal.calculateLeftPadding(layoutDirection),
+    )
 
     override fun calculateTopPadding(): Dp = innerPadding.calculateTopPadding() + 12.dp
 
-    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = innerPadding.calculateRightPadding(layoutDirection)
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = max(
+        innerPadding.calculateRightPadding(layoutDirection),
+        safeHorizontal.calculateRightPadding(layoutDirection),
+    )
 
     override fun calculateBottomPadding(): Dp = max(innerPadding.calculateBottomPadding(), navBottom)
 }
+
+/** 当前窗口是否为紧凑高度横屏（如横持手机，高度 < 500dp 且宽度 >= 560dp）。 */
+@Composable
+fun isCompactLandscape(): Boolean {
+    val density = LocalDensity.current
+    val size = LocalWindowInfo.current.containerSize
+    val w = with(density) { size.width.toDp() }
+    val h = with(density) { size.height.toDp() }
+    return h < 500.dp && w >= 560.dp
+}
+
+/** 宽屏/平板下的内容居中限宽修饰符（与原版 MaxWidthLinearLayout 840dp 对齐）。 */
+fun Modifier.couiWideContentWidth(maxWidth: Dp = 840.dp): Modifier =
+    this.widthIn(max = maxWidth).fillMaxWidth()
 
 /**
  * 在不触发组合期读取 `calculateTopPadding()` 的前提下为底部追加额外留白（例如悬浮底栏/分页器避让）。
@@ -570,7 +610,10 @@ fun CouiPage(
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.couiPageScroll(scope),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
+                    .couiPageScroll(scope),
                 contentPadding = scope.contentPadding,
                 // COUI 列表用 SpringOverScroller 回弹，比 Compose 默认更「长」。
                 flingBehavior = rememberCOUIFlingBehavior(),
@@ -647,8 +690,15 @@ fun CouiPageTopBar(
             Spacer(Modifier.width(with(density) { actionsWidthPx.toDp() }))
         }
     }
-    Box(modifier = modifier.fillMaxWidth()) {
-        if (style == CouiTopBarStyle.Small || (wide && style == CouiTopBarStyle.Large)) {
+    val horizontalSafeInsets = WindowInsets.displayCutout
+        .union(WindowInsets.navigationBars)
+        .only(WindowInsetsSides.Horizontal)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(horizontalSafeInsets),
+    ) {
+        if (style == CouiTopBarStyle.Small || wide) {
             SmallTopAppBar(
                 title = title,
                 subtitle = subtitle,

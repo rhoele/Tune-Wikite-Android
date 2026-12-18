@@ -24,6 +24,9 @@ public class FcmMessagingService extends FirebaseMessagingService {
     @Override
     public void onNewToken(@NonNull String token) {
         super.onNewToken(token);
+        if (!FcmManager.isFeatureEnabled()) {
+            return;
+        }
         FcmTokenUploader.upload(this, token);
     }
 

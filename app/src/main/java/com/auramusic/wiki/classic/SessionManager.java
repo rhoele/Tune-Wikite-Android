@@ -133,6 +133,7 @@ public final class SessionManager {
         try {
             AuditInbox.clearAll(context);
             RejectArchive.clearAll(context);
+            MusicApiClient.clearAlbumSubscribedCache();
             prefs(context).edit().remove(WikiPrefs.KEY_DONE_IDS).apply();
         } catch (Exception ignored) {
             // 清理失败不影响退出登录本身

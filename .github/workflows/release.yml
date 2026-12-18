@@ -47,8 +47,9 @@ jobs:
             echo "::error::未找到 sdkmanager（ANDROID_HOME=$ANDROID_HOME）"
             exit 1
           fi
-          { yes || true; } | "$SDK_MANAGER" --licenses >/dev/null
-          "$SDK_MANAGER" "platforms;android-37" "build-tools;35.0.0"
+          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDK_MANAGER" "platforms;android-37.0" "build-tools;35.0.0"
+          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
           ls -d "$ANDROID_HOME"/platforms/android-37* >/dev/null 2>&1 || {
             echo "::error::未检测到已安装的 platforms/android-37* 目录"
             ls -la "$ANDROID_HOME/platforms" || true

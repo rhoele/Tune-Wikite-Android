@@ -167,6 +167,31 @@ public final class DateInputParser {
         return null;
     }
 
+    /** 解析 SoundCloud/ISO 日期字符串（如 {@code 2025-08-14T00:00:00Z} 或 {@code 2025-08-14}）为 UTC 零点毫秒时间戳。 */
+    @Nullable
+    public static Long parseReleaseDateMillis(@Nullable String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        int t = trimmed.indexOf('T');
+        if (t > 0) {
+            trimmed = trimmed.substring(0, t).trim();
+        }
+        int sp = trimmed.indexOf(' ');
+        if (sp > 0) {
+            trimmed = trimmed.substring(0, sp).trim();
+        }
+        ParsedDate parsed = parse(trimmed);
+        if (parsed == null) {
+            return null;
+        }
+        java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        cal.clear();
+        cal.set(parsed.year, parsed.month - 1, parsed.day, 0, 0, 0);
+        return cal.getTimeInMillis();
+    }
+
     @Nullable
     private static ParsedDate validate(int year, int month, int day) {
         if (year < MIN_YEAR || year > MAX_YEAR) {

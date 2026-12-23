@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -17,6 +18,7 @@ import androidx.core.app.NotificationCompat;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -32,9 +34,13 @@ public class AuditPollingService extends Service {
 
     private static final String TAG = "AuditPoller";
     private static final int FG_NOTIFICATION_ID = 999;
-    /** 前台回访时的即时检查节流，避免频繁切换页面触发大量请求 */
-    private static final long CHECK_THROTTLE_MS = 20_000L;
+    /** 前台回访 / 闹钟协同节流，避免短时间内重复触发网络请求 */
+    static final long CHECK_THROTTLE_MS = 20_000L;
+    /** 轮询线程单次切片休眠上限，避免深度休眠后长时间滞后 */
+    static final long SLEEP_SLICE_MS = 30_000L;
     private static volatile long lastCheckAt;
+    private static volatile long lastCompletedElapsed;
+    private static volatile AuditPollingService activeInstance;
 
     /**
      * 每轮轮询覆盖的类型。
@@ -59,6 +65,7 @@ public class AuditPollingService extends Service {
     private static final int POLL_PAGE_SIZE = 100;
 
     private volatile boolean isRunning = false;
+    private volatile boolean configReloadRequested = false;
     private Thread pollingThread;
     /**
      * 最近一轮是否因「服务端判定凭据失效」而中止。
@@ -132,9 +139,37 @@ public class AuditPollingService extends Service {
         }, "wiki-audit-now").start();
     }
 
+    static boolean ranRecently(long windowMs) {
+        long done = lastCompletedElapsed;
+        return done > 0L && (SystemClock.elapsedRealtime() - done) < windowMs;
+    }
+
+    /** 配置变更后原地重载，消除 stopService + startForegroundService 的异步竞态。 */
     public static void restart(Context context) {
-        stop(context);
+        if (context == null) {
+            return;
+        }
+        if (!WikiPrefs.backgroundAuditEnabled(context) || !WikiPrefs.hasCookie(context)) {
+            stop(context);
+            return;
+        }
+        AuditAlarmReceiver.schedule(context);
+        KeepAliveScheduler.schedule(context);
+        AuditPollingService running = activeInstance;
+        if (running != null && running.isRunning) {
+            running.requestConfigReload();
+            Log.i(TAG, "后台轮询服务原地重载配置并立即触发检查");
+            return;
+        }
         startIfEnabled(context);
+    }
+
+    private void requestConfigReload() {
+        configReloadRequested = true;
+        Thread t = pollingThread;
+        if (t != null) {
+            t.interrupt();
+        }
     }
 
     public static void stop(Context context) {
@@ -153,6 +188,7 @@ public class AuditPollingService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         createNotificationChannels();
         try {
             Notification notification = buildForegroundNotification();
@@ -196,6 +232,9 @@ public class AuditPollingService extends Service {
     @Override
     public void onDestroy() {
         isRunning = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         if (pollingThread != null) {
             pollingThread.interrupt();
             pollingThread = null;
@@ -216,41 +255,99 @@ public class AuditPollingService extends Service {
     private void startPolling() {
         pollingThread = new Thread(() -> {
             while (isRunning) {
+                configReloadRequested = false;
                 int intervalMinutes = WikiPrefs.pollingIntervalMinutes(this);
-                long startedAt = System.currentTimeMillis();
+                long intervalMs = intervalMinutes * 60_000L;
+                long startedElapsed = SystemClock.elapsedRealtime();
                 boolean ok = false;
                 try {
                     ok = runOnce(this);
                 } catch (Exception e) {
-                    // 单轮失败不影响下一轮，避免服务退出
                     Log.w(TAG, "本轮轮询失败", e);
                 }
                 if (credentialInvalid) {
-                    // 凭据失效：停止服务并取消闹钟 / Job，避免每 30 秒重复注定失败的请求
                     Log.w(TAG, "登录已失效，停止后台轮询，等待用户重新登录");
                     stop(this);
                     break;
                 }
-                // 扣除本轮耗时：否则「请求 10 秒 + 睡满一个周期」会让实际间隔
-                // 越来越长，表现为通知总是晚于设定周期到达。
-                long elapsed = System.currentTimeMillis() - startedAt;
-                long wait = ok
-                        ? Math.max(5_000L, intervalMinutes * 60_000L - elapsed)
-                        // 全部请求失败（断网 / Doze 冻结网络）时 30 秒后重试，
-                        // 不要傻等一个完整周期，否则一次抖动就会漏掉整轮提醒。
-                        : 30_000L;
+                long nowElapsed = SystemClock.elapsedRealtime();
+                long elapsed = Math.max(0L, nowElapsed - startedElapsed);
+                long wait = computeNextWaitMs(startedElapsed, nowElapsed, intervalMs, ok);
                 Log.i(TAG, "本轮检查" + (ok ? "成功" : "全部失败") + "，耗时 " + elapsed
                         + "ms，下一轮将在 " + (wait / 1000L) + "s 后执行（周期 "
                         + intervalMinutes + " 分钟）");
-                try {
-                    Thread.sleep(wait);
-                } catch (InterruptedException e) {
-                    break;
+                // 基于 elapsedRealtime 切片等待：休眠唤醒后按单调墙上时间立即补跑，并与闹钟/Job 协同对齐
+                long nextDueElapsed = nowElapsed + wait;
+                while (isRunning && !configReloadRequested) {
+                    long currentElapsed = SystemClock.elapsedRealtime();
+                    long completed = lastCompletedElapsed;
+                    if (ok && completed > nowElapsed) {
+                        long alignedDue = completed + intervalMs;
+                        if (alignedDue > nextDueElapsed) {
+                            nextDueElapsed = alignedDue;
+                        }
+                    }
+                    long remaining = nextDueElapsed - currentElapsed;
+                    if (remaining <= 0L) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(Math.min(remaining, SLEEP_SLICE_MS));
+                    } catch (InterruptedException e) {
+                        if (!isRunning) {
+                            return;
+                        }
+                        if (configReloadRequested) {
+                            break;
+                        }
+                    }
                 }
             }
         }, "wiki-audit-poller");
         pollingThread.setDaemon(true);
         pollingThread.start();
+    }
+
+    static long computeNextWaitMs(long startedElapsed, long nowElapsed, long intervalMs, boolean ok) {
+        if (!ok) {
+            return 30_000L;
+        }
+        long elapsed = Math.max(0L, nowElapsed - startedElapsed);
+        return Math.max(5_000L, intervalMs - elapsed);
+    }
+
+    static String doneStatusKey(String stableKey, int status) {
+        return stableKey + "|s=" + status;
+    }
+
+    static boolean shouldNotifyResult(Set<String> knownDoneIds,
+                                      Map<String, Integer> prevSnapshot,
+                                      String stableKey,
+                                      int status,
+                                      boolean firstRun,
+                                      Set<String> delivered,
+                                      String fingerprint,
+                                      Set<String> updatedDoneIds) {
+        if (stableKey == null || stableKey.isEmpty()) {
+            return false;
+        }
+        String statusKey = doneStatusKey(stableKey, status);
+        if (knownDoneIds.contains(statusKey) || updatedDoneIds.contains(statusKey)) {
+            return false;
+        }
+        boolean hadLegacyBareKey = knownDoneIds.contains(stableKey);
+        updatedDoneIds.add(statusKey);
+        if (hadLegacyBareKey) {
+            updatedDoneIds.remove(stableKey);
+            Integer prevStatus = prevSnapshot == null ? null : prevSnapshot.get(stableKey);
+            if (prevStatus == null || prevStatus == status) {
+                return false;
+            }
+        }
+        if (firstRun) {
+            return false;
+        }
+        return delivered == null || !delivered.contains(fingerprint);
     }
 
     /**
@@ -286,6 +383,7 @@ public class AuditPollingService extends Service {
         // 快照：推送通道已经提醒过的结果（名称 + 状态），本轮不再重复弹系统通知。
         // 必须在写收件箱之前取快照，否则本轮刚写入的未读会被当成「已提醒」而漏推。
         Set<String> delivered = AuditInbox.deliveredFingerprints(context);
+        Map<String, Integer> prevSnapshot = AuditInbox.snapshotStatuses(context);
 
         // 「全部」已经涵盖歌曲 / 专辑 / 艺人 / 补充专辑，只需再补歌词与翻译；
         // 请求数由 5 降到 3，单轮耗时更短，短周期轮询才不会被网络拖慢。
@@ -311,7 +409,7 @@ public class AuditPollingService extends Service {
 
         // 先落库应用内未读，再逐条推送系统通知，两者互不阻塞
         if (!all.isEmpty()) {
-            AuditInbox.observe(context, all);
+            AuditInbox.observeFromBackground(context, all);
             // 后台轮询同样补齐「未通过原因」归档，用户下次打开应用即可看到；
             // 歌词 / 翻译纠错不会出现在贡献列表，只能靠私信补，因此这里与列表内容无关
             RejectArchive.syncIfNeeded(context);
@@ -324,19 +422,16 @@ public class AuditPollingService extends Service {
             if (status == Contribution.Status.PENDING || status == Contribution.Status.UNKNOWN) {
                 continue;
             }
-            // 去重键用 stableKey：原实现直接用 bizId，同一首歌曲的「歌词」与「翻译」
-            // 共用同一 bizId，会被判为同一条而漏掉其中一侧的通知。
             String key = item.stableKey();
-            if (knownDoneIds.contains(key)) {
-                continue;
-            }
-            updatedDoneIds.add(key);
-            if (!firstRun
-                    && !delivered.contains(item.displayName() + "|" + item.status)) {
+            String fingerprint = item.displayName() + "|" + item.status;
+            if (shouldNotifyResult(knownDoneIds, prevSnapshot, key, item.status,
+                    firstRun, delivered, fingerprint, updatedDoneIds)) {
+                // 确保凡弹系统审核通知的条目必同步收录进应用内收件箱
+                AuditInbox.recordNotified(context, item);
                 // 带上稳定键与分类：审核结果可能对应很久以前提交的条目，
                 // 点击通知要能直接定位到那张卡片，而不是停在列表最新一页
                 NotificationHelper.postAuditResult(context, item.displayName(), status,
-                        item.stableKey(), AuditInbox.queryTypeOf(item), item.createTime);
+                        key, AuditInbox.queryTypeOf(item), item.createTime);
                 Log.i(TAG, "已推送审核结果通知：" + item.displayName()
                         + " / " + Contribution.statusName(item.status));
             }
@@ -348,7 +443,10 @@ public class AuditPollingService extends Service {
             return false;
         }
 
-        sp.edit().putStringSet(WikiPrefs.KEY_DONE_IDS, updatedDoneIds).apply();
+        if (anySuccess) {
+            lastCompletedElapsed = SystemClock.elapsedRealtime();
+        }
+        sp.edit().putStringSet(WikiPrefs.KEY_DONE_IDS, updatedDoneIds).commit();
         return anySuccess;
     }
 
@@ -357,7 +455,10 @@ public class AuditPollingService extends Service {
     }
 
     private android.app.Notification buildForegroundNotification() {
-        Intent intent = new Intent(this, MainActivity.class);
+        Intent intent = new Intent(this, NotificationHelper.mainActivityClass(this));
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(
                 this, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new NotificationCompat.Builder(this, CHANNEL_FOREGROUND)

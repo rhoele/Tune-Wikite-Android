@@ -77,21 +77,56 @@ final class SoundCloudCoverClient {
      * @param fallbackCoverUrl 网页被风控时的兜底封面（通常来自 lucida 元数据）
      * @param fallbackTitle    兜底标题（网页无法解析时用于命名）
      */
+    /** 提取 sndcdn 封面的规范基名（去主机、尺寸后缀与查询串），不是 sndcdn 地址则返回空串。 */
+    static String extractArtworkBaseKey(String artworkUrl) {
+        if (artworkUrl == null || artworkUrl.trim().isEmpty()) {
+            return "";
+        }
+        String trimmed = artworkUrl.trim();
+        if (!HOST_PREFIX.matcher(trimmed).find()) {
+            return "";
+        }
+        String base = HOST_PREFIX.matcher(trimmed).replaceFirst("");
+        int q = base.indexOf('?');
+        if (q >= 0) {
+            base = base.substring(0, q);
+        }
+        Matcher suffix = SIZE_SUFFIX.matcher(base);
+        if (suffix.find()) {
+            base = base.substring(0, suffix.start());
+        }
+        return base.trim();
+    }
+
     static Result fetch(String pageUrl, String fallbackCoverUrl, File dir, String fallbackTitle)
             throws IOException {
         String url = normalizeUrl(pageUrl);
-        if (url.isEmpty()) {
+        if (url.isEmpty() && (fallbackCoverUrl == null || fallbackCoverUrl.trim().isEmpty())) {
             throw new IOException("链接为空");
         }
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("无法创建封面目录");
         }
 
+        // 快速通道：已知有效的 sndcdn 封面 URL 时，直接按 -original -> -t1080x1080 -> -t500x500 拉取，
+        // 避免先下载高达 4MB 的 SoundCloud 页面 HTML。
+        String fastBase = extractArtworkBaseKey(fallbackCoverUrl);
+        if (!fastBase.isEmpty()) {
+            String fastTitle = unescapeHtml(fallbackTitle == null ? "" : fallbackTitle).trim();
+            try {
+                return downloadByBase(fastBase, fastTitle, dir);
+            } catch (IOException ignored) {
+                // 直拉失败时回落到抓取页面 og:image
+            }
+        }
+
         String html = null;
-        try {
-            html = fetchText(url, 4 * 1024 * 1024);
-        } catch (IOException ignored) {
-            // 风控 / 202 空响应时直接使用兜底封面
+        if (!url.isEmpty()) {
+            try {
+                html = fetchText(url, 4 * 1024 * 1024);
+            } catch (IOException ignored) {
+                // 风控 / 202 空响应时直接使用兜底封面
+            }
         }
 
         String artwork = null;
@@ -114,20 +149,26 @@ final class SoundCloudCoverClient {
         }
         title = unescapeHtml(title == null ? "" : title).trim();
 
-        String base = HOST_PREFIX.matcher(artwork).replaceFirst("");
-        int q = base.indexOf('?');
-        if (q >= 0) {
-            base = base.substring(0, q);
-        }
-        Matcher suffix = SIZE_SUFFIX.matcher(base);
-        if (suffix.find()) {
-            base = base.substring(0, suffix.start());
+        String base = extractArtworkBaseKey(artwork);
+        if (base.isEmpty()) {
+            base = HOST_PREFIX.matcher(artwork).replaceFirst("");
+            int q = base.indexOf('?');
+            if (q >= 0) {
+                base = base.substring(0, q);
+            }
+            Matcher suffix = SIZE_SUFFIX.matcher(base);
+            if (suffix.find()) {
+                base = base.substring(0, suffix.start());
+            }
         }
         if (base.isEmpty()) {
             throw new IOException("无法解析封面基名");
         }
-        String coverId = coverIdOf(base);
+        return downloadByBase(base, title, dir);
+    }
 
+    private static Result downloadByBase(String base, String title, File dir) throws IOException {
+        String coverId = coverIdOf(base);
         IOException last = null;
         for (String size : SIZES) {
             for (String host : HOSTS) {
@@ -146,8 +187,15 @@ final class SoundCloudCoverClient {
                     }
                     String ext = extOf(data);
                     File out = new File(dir, safeName(title) + " [" + coverId + "]." + ext);
-                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                    File part = new File(dir, "." + out.getName() + ".part");
+                    try (FileOutputStream fos = new FileOutputStream(part)) {
                         fos.write(data);
+                    }
+                    if (!part.renameTo(out)) {
+                        if (!out.delete() || !part.renameTo(out)) {
+                            part.delete();
+                            throw new IOException("写入封面失败");
+                        }
                     }
                     return new Result(out, title, size, bounds.outWidth, bounds.outHeight);
                 } catch (IOException e) {

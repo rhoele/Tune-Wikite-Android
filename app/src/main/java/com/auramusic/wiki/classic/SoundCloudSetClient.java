@@ -57,8 +57,15 @@ final class SoundCloudSetClient {
     static final class Track {
         final String title;
         final String artist;
+        /** SoundCloud publisher_metadata.artist（即页面的 Main Artist(s) 字段） */
+        final String mainArtist;
         final String url;
         final long durationMs;
+        final long id;
+        final String artworkUrl;
+        final String genre;
+        final String releaseDate;
+        final String description;
         /**
          * SoundCloud 只提供 30 秒试听片段（{@code policy=SNIP}）。
          *
@@ -68,10 +75,27 @@ final class SoundCloudSetClient {
         boolean previewOnly;
 
         Track(String title, String artist, String url, long durationMs) {
+            this(title, artist, url, durationMs, 0L, "", "", "", "", "");
+        }
+
+        Track(String title, String artist, String url, long durationMs, long id,
+              String artworkUrl, String genre, String releaseDate) {
+            this(title, artist, url, durationMs, id, artworkUrl, genre, releaseDate, "", "");
+        }
+
+        Track(String title, String artist, String url, long durationMs, long id,
+              String artworkUrl, String genre, String releaseDate,
+              String mainArtist, String description) {
             this.title = title;
             this.artist = artist;
+            this.mainArtist = mainArtist == null ? "" : mainArtist;
             this.url = url;
             this.durationMs = durationMs;
+            this.id = id;
+            this.artworkUrl = artworkUrl == null ? "" : artworkUrl;
+            this.genre = genre == null ? "" : genre;
+            this.releaseDate = releaseDate == null ? "" : releaseDate;
+            this.description = description == null ? "" : description;
         }
     }
 
@@ -87,9 +111,24 @@ final class SoundCloudSetClient {
         final int unavailableCount;
         /** 只能试听（policy=SNIP）的曲目数量 */
         final int previewCount;
+        final String releaseDate;
+        final String genre;
+        final String description;
 
         Set(String title, String artist, String artworkUrl, String url, List<Track> tracks,
             int totalCount, int unavailableCount) {
+            this(title, artist, artworkUrl, url, tracks, totalCount, unavailableCount, "", "", "");
+        }
+
+        Set(String title, String artist, String artworkUrl, String url, List<Track> tracks,
+            int totalCount, int unavailableCount, String releaseDate, String genre) {
+            this(title, artist, artworkUrl, url, tracks, totalCount, unavailableCount,
+                    releaseDate, genre, "");
+        }
+
+        Set(String title, String artist, String artworkUrl, String url, List<Track> tracks,
+            int totalCount, int unavailableCount, String releaseDate, String genre,
+            String description) {
             this.title = title;
             this.artist = artist;
             this.artworkUrl = artworkUrl;
@@ -97,6 +136,9 @@ final class SoundCloudSetClient {
             this.tracks = tracks;
             this.totalCount = totalCount;
             this.unavailableCount = unavailableCount;
+            this.releaseDate = releaseDate == null ? "" : releaseDate;
+            this.genre = genre == null ? "" : genre;
+            this.description = description == null ? "" : description;
             int preview = 0;
             for (Track track : tracks) {
                 if (track.previewOnly) {
@@ -190,13 +232,22 @@ final class SoundCloudSetClient {
                     }
                 }
             }
+            if (!clientId.isEmpty()) {
+                SoundCloudApiClient.cacheClientId(clientId);
+            }
             if (playlist == null) {
                 return null;
             }
             String title = clean(playlist.optString("title"));
             JSONObject user = playlist.optJSONObject("user");
             String artist = user == null ? "" : clean(user.optString("username"));
-            String artwork = clean(playlist.optString("artwork_url"));
+            String artwork = upgradeArtwork(clean(playlist.optString("artwork_url")));
+            String setReleaseDate = firstNonEmpty(
+                    clean(playlist.optString("release_date")),
+                    clean(playlist.optString("display_date")),
+                    clean(playlist.optString("created_at")));
+            String setGenre = clean(playlist.optString("genre"));
+            String setDescription = cleanMultiline(playlist.optString("description"));
 
             JSONArray array = playlist.optJSONArray("tracks");
             if (array == null) {
@@ -215,8 +266,6 @@ final class SoundCloudSetClient {
 
             // 一：页面内嵌的完整曲目
             List<Track> best = buildTracks(raw, new HashMap<Long, JSONObject>(), artist);
-            Map<String, Long> durationByUrl = durationsOf(best);
-            Map<String, Boolean> previewByUrl = previewsOf(best);
 
             // 二：批量补全只有 id 的占位曲目
             if (best.size() < declared && !missingIds.isEmpty() && !clientId.isEmpty()) {
@@ -224,8 +273,6 @@ final class SoundCloudSetClient {
                 List<Track> filled = buildTracks(raw, hydrated, artist);
                 if (filled.size() > best.size()) {
                     best = filled;
-                    durationByUrl = durationsOf(best);
-                    previewByUrl = previewsOf(best);
                 }
             }
 
@@ -233,7 +280,7 @@ final class SoundCloudSetClient {
             // 且被省略的条目在 api-v2 里可能已失效，但移动端 DOM 仍保留真实链接）
             if (best.size() < declared) {
                 String canonical = page.finalUrl == null ? normalizeHost(pageUrl) : page.finalUrl;
-                List<Track> mobile = fetchMobileTracks(canonical, artist, durationByUrl, previewByUrl);
+                List<Track> mobile = fetchMobileTracks(canonical, artist, byUrlOf(best));
                 if (mobile.size() > best.size()) {
                     best = mobile;
                 }
@@ -242,10 +289,18 @@ final class SoundCloudSetClient {
             if (best.isEmpty()) {
                 return null;
             }
+            if (artwork.isEmpty()) {
+                for (Track t : best) {
+                    if (!t.artworkUrl.isEmpty()) {
+                        artwork = t.artworkUrl;
+                        break;
+                    }
+                }
+            }
             int total = Math.max(declared, best.size());
             int unavailable = Math.max(0, total - best.size());
             return new Set(title.isEmpty() ? artist : title, artist, artwork, pageUrl,
-                    best, total, unavailable);
+                    best, total, unavailable, setReleaseDate, setGenre, setDescription);
         } catch (Exception e) {
             throw new IOException("播放列表解析失败", e);
         }
@@ -273,7 +328,18 @@ final class SoundCloudSetClient {
             }
             JSONObject user = full.optJSONObject("user");
             String trackArtist = user == null ? fallbackArtist : clean(user.optString("username"));
-            Track track = new Track(trackTitle, trackArtist, url, full.optLong("duration", 0));
+            String trackMainArtist = extractMainArtist(full);
+            long trackId = full.optLong("id", 0L);
+            String trackArtwork = upgradeArtwork(clean(full.optString("artwork_url")));
+            String trackGenre = clean(full.optString("genre"));
+            String trackReleaseDate = firstNonEmpty(
+                    clean(full.optString("release_date")),
+                    clean(full.optString("display_date")),
+                    clean(full.optString("created_at")));
+            String trackDescription = cleanMultiline(full.optString("description"));
+            Track track = new Track(trackTitle, trackArtist, url, full.optLong("duration", 0),
+                    trackId, trackArtwork, trackGenre, trackReleaseDate,
+                    trackMainArtist, trackDescription);
             track.previewOnly = isPreviewOnly(full);
             out.add(track);
         }
@@ -307,20 +373,28 @@ final class SoundCloudSetClient {
         return true;
     }
 
-    private static Map<String, Long> durationsOf(List<Track> tracks) {
-        Map<String, Long> out = new HashMap<>();
+    private static Map<String, Track> byUrlOf(List<Track> tracks) {
+        Map<String, Track> out = new HashMap<>();
         for (Track track : tracks) {
-            out.put(track.url, track.durationMs);
+            out.put(track.url, track);
         }
         return out;
     }
 
-    private static Map<String, Boolean> previewsOf(List<Track> tracks) {
-        Map<String, Boolean> out = new HashMap<>();
-        for (Track track : tracks) {
-            out.put(track.url, track.previewOnly);
+    private static String upgradeArtwork(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
         }
-        return out;
+        return raw.replace("-large.", "-t500x500.");
+    }
+
+    private static String firstNonEmpty(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isEmpty()) {
+                return v;
+            }
+        }
+        return "";
     }
 
     /**
@@ -330,8 +404,7 @@ final class SoundCloudSetClient {
      * 顺序与播放列表一致；桌面页的 hydration 只内联前 5 首，这里正好补齐。
      */
     private static List<Track> fetchMobileTracks(String canonicalUrl, String artist,
-                                                 Map<String, Long> durations,
-                                                 Map<String, Boolean> previews) {
+                                                 Map<String, Track> knownByUrl) {
         List<Track> out = new ArrayList<>();
         String mobileUrl = toMobileUrl(canonicalUrl);
         if (mobileUrl.isEmpty()) {
@@ -374,11 +447,19 @@ final class SoundCloudSetClient {
                 if (trackTitle.isEmpty()) {
                     trackTitle = path.substring(path.lastIndexOf('/') + 1);
                 }
-                Long duration = durations == null ? null : durations.get(url);
-                Boolean preview = previews == null ? null : previews.get(url);
-                Track track = new Track(trackTitle, artist, url,
-                        duration == null ? 0L : duration);
-                track.previewOnly = Boolean.TRUE.equals(preview);
+                Track known = knownByUrl == null ? null : knownByUrl.get(url);
+                Track track = new Track(
+                        trackTitle,
+                        known != null && !known.artist.isEmpty() ? known.artist : artist,
+                        url,
+                        known != null ? known.durationMs : 0L,
+                        known != null ? known.id : 0L,
+                        known != null ? known.artworkUrl : "",
+                        known != null ? known.genre : "",
+                        known != null ? known.releaseDate : "",
+                        known != null ? known.mainArtist : "",
+                        known != null ? known.description : "");
+                track.previewOnly = known != null && known.previewOnly;
                 out.add(track);
             }
         } catch (Exception ignored) {
@@ -639,6 +720,27 @@ final class SoundCloudSetClient {
         } catch (Exception e) {
             throw new IOException("参数编码失败", e);
         }
+    }
+
+    /** 提取 SoundCloud {@code publisher_metadata.artist}（即官方元数据页的 Main Artist(s) 字段）。 */
+    static String extractMainArtist(JSONObject json) {
+        if (json == null) {
+            return "";
+        }
+        JSONObject pub = json.optJSONObject("publisher_metadata");
+        if (pub == null) {
+            return "";
+        }
+        return clean(pub.optString("artist"));
+    }
+
+    /** 清洗多行简介文本：保留内部换行与段落，去掉首尾空白与 JSON 字面量 "null"。 */
+    static String cleanMultiline(String value) {
+        if (value == null) {
+            return "";
+        }
+        String normalized = value.replace("\r\n", "\n").replace('\r', '\n').trim();
+        return "null".equals(normalized) ? "" : normalized;
     }
 
     /** JSON 里缺失字段时 optString 会返回 "null"，这里统一清洗。 */

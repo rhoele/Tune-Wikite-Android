@@ -11,6 +11,7 @@ import org.chromium.net.UploadDataProviders;
 import org.chromium.net.UrlRequest;
 import org.chromium.net.UrlResponseInfo;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -73,9 +74,10 @@ final class CronetHttp {
             });
 
     private static volatile CronetEngine engine;
-    private static volatile boolean engineTried;
+    private static volatile long engineRetryAfterMs;
     private static volatile String userAgent;
     private static Context appContext;
+    private static final long ENGINE_RETRY_COOLDOWN_MS = 30_000L;
 
     private CronetHttp() {
     }
@@ -100,7 +102,8 @@ final class CronetHttp {
             if (engine != null) {
                 return engine;
             }
-            if (engineTried) {
+            long now = System.currentTimeMillis();
+            if (engineRetryAfterMs > now) {
                 return null;
             }
             Context context = appContext;
@@ -108,23 +111,30 @@ final class CronetHttp {
                 // 还没 init：不能把「没准备好」记成「试过了」，否则本进程再也拿不到引擎
                 return null;
             }
-            engineTried = true;
             try {
                 CountDownLatch installed = new CountDownLatch(1);
                 com.google.android.gms.net.CronetProviderInstaller.installProvider(context)
                         .addOnCompleteListener(task -> installed.countDown());
                 if (!installed.await(20, TimeUnit.SECONDS)) {
-                    Log.w(TAG, "Play 服务未在 20s 内就绪");
+                    Log.w(TAG, "Play 服务未在 20s 内就绪，稍后重试");
+                    engineRetryAfterMs = System.currentTimeMillis() + ENGINE_RETRY_COOLDOWN_MS;
                     return null;
                 }
                 engine = new CronetEngine.Builder(context)
                         .enableHttp2(true)
                         .enableBrotli(true)
                         .build();
+                engineRetryAfterMs = 0L;
                 Log.w(TAG, "Cronet 就绪：" + engine.getVersionString());
+            } catch (LinkageError | SecurityException e) {
+                // 没有 Play 服务或缺少依赖：本次进程不再重试
+                Log.w(TAG, "Cronet 永久不可用：" + e);
+                engineRetryAfterMs = Long.MAX_VALUE;
+                engine = null;
             } catch (Throwable e) {
-                // 没有 Play 服务或版本不匹配：保持原生栈，别再重试
-                Log.w(TAG, "Cronet 不可用：" + e);
+                // 临时异常：冷却 30s 后允许再试一次
+                Log.w(TAG, "Cronet 暂不可用：" + e);
+                engineRetryAfterMs = System.currentTimeMillis() + ENGINE_RETRY_COOLDOWN_MS;
                 engine = null;
             }
             return engine;
@@ -132,6 +142,10 @@ final class CronetHttp {
     }
 
     /** 与 WebView 完全一致的 UA：通行证是按 UA 签发的，换一个就会重新挑战。 */
+    static String defaultUserAgent() {
+        return userAgent();
+    }
+
     private static String userAgent() {
         String ua = userAgent;
         if (ua != null) {
@@ -151,20 +165,48 @@ final class CronetHttp {
     }
 
     static String request(String method, String url, String body) throws IOException {
+        return request(method, url, body, false, null);
+    }
+
+    static String request(String method, String url, String body, boolean isNavigation,
+                          AtomicBoolean cancelled) throws IOException {
+        if (cancelled != null && cancelled.get()) {
+            throw new IOException("已取消下载");
+        }
         CronetEngine cronet = engine();
         if (cronet == null) {
             throw new IOException("cronet 不可用");
         }
-        Call call = new Call(null, null);
-        UrlRequest request = build(cronet, url, call, method, body).build();
-        request.start();
-        await(call, request, 90_000L);
+        Call call = new Call(url, null, null);
+        UrlRequest request = build(cronet, url, call, method, body, isNavigation).build();
+        ScheduledFuture<?> cancelGuard = cancelled == null ? null
+                : WATCHDOG.scheduleWithFixedDelay(() -> {
+            if (cancelled.get()) {
+                if (call.error == null) {
+                    call.error = "已取消下载";
+                }
+                try {
+                    request.cancel();
+                } catch (Throwable ignored) {
+                    // 已结束
+                }
+            }
+        }, 250L, 250L, TimeUnit.MILLISECONDS);
+        try {
+            request.start();
+            await(call, request, 90_000L);
+        } finally {
+            if (cancelGuard != null) {
+                cancelGuard.cancel(false);
+            }
+        }
         if (call.error != null) {
             throw new IOException(call.error);
         }
         String text = call.memory.toString(StandardCharsets.UTF_8.name());
         if (call.status < 200 || call.status >= 300) {
-            throw new IOException("HTTP " + call.status + "：" + LucidaClient.brief(text));
+            throw new IOException(formatHttpError("HTTP", call.status, call.cfMitigated,
+                    call.retryAfter, text));
         }
         return text;
     }
@@ -193,8 +235,8 @@ final class CronetHttp {
         }
         purgeStaleParts(dir, ".cronet-");
         File part = new File(dir, ".cronet-" + System.nanoTime() + ".part");
-        Call call = new Call(part, progress);
-        UrlRequest request = build(cronet, url, call, "GET", null).build();
+        Call call = new Call(url, part, progress);
+        UrlRequest request = build(cronet, url, call, "GET", null, false).build();
         ScheduledFuture<?> watchdog = WATCHDOG.scheduleWithFixedDelay(() -> {
             boolean stop = cancelled != null && cancelled.get();
             if (!stop && !call.guard.checkExpired()) {
@@ -226,8 +268,8 @@ final class CronetHttp {
                 throw new IOException(call.error);
             }
             if (call.status < 200 || call.status >= 300) {
-                throw new IOException("下载失败 HTTP " + call.status + "："
-                        + LucidaClient.brief(call.memory.toString()));
+                throw new IOException(formatHttpError("下载失败 HTTP", call.status,
+                        call.cfMitigated, call.retryAfter, call.memory.toString()));
             }
             throw new IOException("服务返回了网页而不是文件");
         }
@@ -291,17 +333,76 @@ final class CronetHttp {
         }
     }
 
+    static String baseOriginOf(String url) {
+        String host = hostOf(url);
+        if (host != null) {
+            String lower = host.toLowerCase(Locale.ROOT);
+            if ("lucida.su".equals(lower) || lower.endsWith(".lucida.su")) {
+                return "https://lucida.su";
+            }
+            if ("lucida.to".equals(lower) || lower.endsWith(".lucida.to")) {
+                return "https://lucida.to";
+            }
+            if (!lower.isEmpty() && !"-".equals(lower)) {
+                return "https://" + lower;
+            }
+        }
+        return BASE;
+    }
+
+    static String secFetchSiteOf(String url, String baseOrigin) {
+        String host = hostOf(url);
+        String originHost = hostOf(baseOrigin);
+        if (host == null || originHost == null) {
+            return "same-origin";
+        }
+        String h = host.toLowerCase(Locale.ROOT);
+        String o = originHost.toLowerCase(Locale.ROOT);
+        if (h.equals(o)) {
+            return "same-origin";
+        }
+        if (h.endsWith("." + o)) {
+            return "same-site";
+        }
+        return "cross-site";
+    }
+
+    static String formatHttpError(String prefix, int status, String cfMitigated,
+                                  String retryAfter, String body) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(prefix).append(' ').append(status);
+        if (cfMitigated != null && !cfMitigated.trim().isEmpty()) {
+            sb.append(" [cf-mitigated=").append(cfMitigated.trim()).append(']');
+        }
+        if (retryAfter != null && !retryAfter.trim().isEmpty()) {
+            sb.append(" [retry-after=").append(retryAfter.trim()).append(']');
+        }
+        sb.append("：").append(LucidaClient.brief(body));
+        return sb.toString();
+    }
+
     private static UrlRequest.Builder build(CronetEngine cronet, String url, Call call,
-                                            String method, String body) {
+                                            String method, String body, boolean isNavigation) {
         UrlRequest.Builder builder = cronet.newUrlRequestBuilder(url, call, EXECUTOR).disableCache();
         String ua = userAgent();
-        builder.addHeader("Accept", "*/*");
+        String baseOrigin = baseOriginOf(url);
         builder.addHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-        builder.addHeader("Referer", BASE + "/");
-        builder.addHeader("Origin", BASE);
-        builder.addHeader("Sec-Fetch-Site", isLucidaOrigin(url) ? "same-origin" : "same-site");
-        builder.addHeader("Sec-Fetch-Mode", "cors");
-        builder.addHeader("Sec-Fetch-Dest", "empty");
+        if (isNavigation) {
+            builder.addHeader("Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+            builder.addHeader("Sec-Fetch-Site", "none");
+            builder.addHeader("Sec-Fetch-Mode", "navigate");
+            builder.addHeader("Sec-Fetch-User", "?1");
+            builder.addHeader("Sec-Fetch-Dest", "document");
+            builder.addHeader("Upgrade-Insecure-Requests", "1");
+        } else {
+            builder.addHeader("Accept", "*/*");
+            builder.addHeader("Referer", baseOrigin + "/");
+            builder.addHeader("Origin", baseOrigin);
+            builder.addHeader("Sec-Fetch-Site", secFetchSiteOf(url, baseOrigin));
+            builder.addHeader("Sec-Fetch-Mode", "cors");
+            builder.addHeader("Sec-Fetch-Dest", "empty");
+        }
         if (ua != null) {
             builder.addHeader("User-Agent", ua);
             addClientHints(builder, ua);
@@ -332,8 +433,28 @@ final class CronetHttp {
         builder.addHeader("sec-ch-ua-platform", "\"Android\"");
     }
 
-    private static boolean isLucidaOrigin(String url) {
-        return url != null && (url.startsWith("https://lucida.to/"));
+    static void saveResponseCookies(String url, List<Map.Entry<String, String>> headers) {
+        if (url == null || headers == null || headers.isEmpty()) {
+            return;
+        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            boolean changed = false;
+            for (Map.Entry<String, String> entry : headers) {
+                if ("set-cookie".equalsIgnoreCase(entry.getKey())) {
+                    String val = entry.getValue();
+                    if (val != null && !val.isEmpty()) {
+                        cm.setCookie(url, val);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                cm.flush();
+            }
+        } catch (Throwable ignored) {
+            // 单元测试或无 WebView 环境忽略
+        }
     }
 
     private static String cookieFor(String url) {
@@ -373,41 +494,55 @@ final class CronetHttp {
         final ByteArrayOutputStream memory = new ByteArrayOutputStream();
         /** 连续无数据看门狗：每次收到响应头 / 数据块都会续期 */
         final DownloadIdleGuard guard = DownloadIdleGuard.ofSystemClock(IDLE_TIMEOUT_MS);
+        private final String requestUrl;
         private final File target;
         private final LucidaClient.Progress progress;
+        private final byte[] scratch = new byte[BUFFER_BYTES];
 
         volatile int status;
         volatile long written;
         volatile String contentType = "";
+        volatile String cfMitigated = "";
+        volatile String retryAfter = "";
         volatile String error;
         volatile boolean toFile;
         private OutputStream out;
         private long total = -1;
         private int lastPercent = -1;
+        private long startedAtMs;
+        private long lastTransferReportMs;
         private boolean finished;
 
-        Call(File target, LucidaClient.Progress progress) {
+        Call(String requestUrl, File target, LucidaClient.Progress progress) {
+            this.requestUrl = requestUrl;
             this.target = target;
             this.progress = progress;
         }
 
         @Override
         public void onRedirectReceived(UrlRequest request, UrlResponseInfo info, String url) {
+            saveResponseCookies(info != null && info.getUrl() != null ? info.getUrl() : requestUrl,
+                    info == null ? null : info.getAllHeadersAsList());
             request.followRedirect();
         }
 
         @Override
         public void onResponseStarted(UrlRequest request, UrlResponseInfo info) {
             status = info.getHttpStatusCode();
+            saveResponseCookies(info.getUrl() != null ? info.getUrl() : requestUrl,
+                    info.getAllHeadersAsList());
             contentType = header(info, "content-type");
+            cfMitigated = header(info, "cf-mitigated");
+            retryAfter = header(info, "retry-after");
             total = parseLong(header(info, "content-length"));
+            startedAtMs = System.currentTimeMillis();
             guard.touch();
             boolean ok = status >= 200 && status < 300
                     && isDownloadableType(contentType);
             toFile = target != null && ok;
             if (toFile) {
                 try {
-                    out = new FileOutputStream(target);
+                    out = new BufferedOutputStream(new FileOutputStream(target), BUFFER_BYTES);
                 } catch (IOException e) {
                     error = "写入文件失败：" + e.getMessage();
                     request.cancel();
@@ -423,19 +558,17 @@ final class CronetHttp {
             try {
                 int length = chunk.remaining();
                 if (toFile) {
-                    byte[] data = new byte[length];
-                    chunk.get(data);
-                    out.write(data);
+                    chunk.get(scratch, 0, length);
+                    out.write(scratch, 0, length);
                     written += length;
                     guard.touch();
-                    reportProgress();
+                    reportProgress(false);
                 } else {
                     if (memory.size() + length > MAX_MEMORY_BYTES) {
                         throw new IOException("响应体过大");
                     }
-                    byte[] data = new byte[length];
-                    chunk.get(data);
-                    memory.write(data);
+                    chunk.get(scratch, 0, length);
+                    memory.write(scratch, 0, length);
                 }
             } catch (IOException e) {
                 error = e.getMessage() == null ? "读取失败" : e.getMessage();
@@ -452,6 +585,8 @@ final class CronetHttp {
             // 服务端声明了长度但提前收尾：当作不完整，避免把半首歌当成功写进最终文件名
             if (toFile && total > 0 && written < total && error == null) {
                 error = "下载不完整（" + written + "/" + total + " 字节）";
+            } else if (toFile && error == null) {
+                reportProgress(true);
             }
             finish();
         }
@@ -470,14 +605,23 @@ final class CronetHttp {
             finish();
         }
 
-        private void reportProgress() {
-            if (progress == null || total <= 0) {
+        private void reportProgress(boolean force) {
+            if (progress == null) {
                 return;
             }
-            int percent = (int) Math.min(100L, written * 100 / total);
-            if (percent != lastPercent) {
-                lastPercent = percent;
-                progress.onPercent(percent);
+            if (total > 0) {
+                int percent = (int) Math.min(100L, written * 100 / total);
+                if (percent != lastPercent) {
+                    lastPercent = percent;
+                    progress.onPercent(percent);
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (force || now - lastTransferReportMs >= 250L) {
+                lastTransferReportMs = now;
+                long elapsedMs = Math.max(1L, now - startedAtMs);
+                long speed = written * 1000L / elapsedMs;
+                progress.onTransfer(written, total, speed);
             }
         }
 

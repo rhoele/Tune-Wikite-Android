@@ -179,8 +179,21 @@ class CouiMainActivity : CouiActivity() {
 
     /** 待消费的外部/通知/推送跳转 Intent（由 onCreate 与 onNewIntent 写入，CouiMainShell 幂等消费）。 */
     private var pendingRouteIntent by mutableStateOf<Intent?>(null)
+    /** 前台回访刷新计数：驱动顶栏审核未读角标与收件箱与磁盘状态强同步。 */
+    private var resumeInboxTick by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 防止「收到 COUI 通知后切回原版，再点击旧通知」残留 COUI 外壳：透传全部 extras 直达原版主界面
+        if (!AppearanceManager.isCoui(this)) {
+            super.onCreate(savedInstanceState)
+            val forward = Intent(this, MainActivity::class.java).apply {
+                intent?.extras?.let { putExtras(it) }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(forward)
+            finish()
+            return
+        }
         appliedRevision = AppearanceManager.revision(this)
         appliedThemeMode = AppearanceManager.themeMode(this)
         super.onCreate(savedInstanceState)
@@ -208,6 +221,22 @@ class CouiMainActivity : CouiActivity() {
         }
     }
 
+    @Deprecated("Overrides ComponentActivity permission callback to align with MainActivity")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1001 &&
+            grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        ) {
+            AuditPollingService.startIfEnabled(this)
+            CouiSettingsBridge.checkAuditNow(this)
+        }
+    }
+
     @Composable
     override fun Content() {
         CouiMainShell(
@@ -216,6 +245,7 @@ class CouiMainActivity : CouiActivity() {
             downloadState = downloadState,
             uploadState = uploadState,
             pendingIntent = pendingRouteIntent,
+            resumeInboxTick = resumeInboxTick,
             onConsumeIntent = { pendingRouteIntent = null },
             onPickCoverGallery = {
                 pickCoverGallery.launch(
@@ -237,10 +267,11 @@ class CouiMainActivity : CouiActivity() {
         super.onResume()
         // 界面风格可能在设置页被切回原版：COUI 外壳不能继续存活，否则返回栈里会残留旧界面。
         if (!AppearanceManager.isCoui(this)) {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            )
+            val forward = Intent(this, MainActivity::class.java).apply {
+                pendingRouteIntent?.extras?.let { putExtras(it) }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            }
+            startActivity(forward)
             finish()
             return
         }
@@ -248,6 +279,8 @@ class CouiMainActivity : CouiActivity() {
         AuditPollingService.startIfEnabled(this)
         CouiSettingsBridge.checkAuditNow(this)
         FcmManager.ensureToken(this)
+        resumeInboxTick++
+        contributionHolder.onResumeRefreshIfNeeded(this)
         // 设置页里改深浅色 / 配色 / 字体后返回时需要重建。COUI 侧不在 BaseActivity 体系内，
         // AppCompatDelegate 不会替它重建，必须自己比对。
         val revision = AppearanceManager.revision(this)
@@ -285,6 +318,7 @@ internal fun CouiMainShell(
     downloadState: SoundCloudDownloadState,
     uploadState: AlbumUploadState,
     pendingIntent: Intent?,
+    resumeInboxTick: Int,
     onConsumeIntent: () -> Unit,
     onPickCoverGallery: () -> Unit,
     onPickCoverStorage: () -> Unit,
@@ -325,7 +359,7 @@ internal fun CouiMainShell(
         val unregister = CouiSettingsBridge.addInboxListener { inboxVersion++ }
         onDispose { unregister() }
     }
-    val inboxEntries = remember(inboxVersion) { CouiSettingsBridge.inboxEntries(context) }
+    val inboxEntries = remember(inboxVersion, resumeInboxTick) { CouiSettingsBridge.inboxEntries(context) }
     val unreadCount = inboxEntries.size
     // 注：Feedback.attachHost 已下沉至 CouiPageScaffold 统一管理（主壳层 + 全部子页共享同一宿主栈）
     // 已访问过的 Tab 保持组合树存活，避免每次切页冷重建整页导致 250–450ms 停顿
@@ -355,6 +389,7 @@ internal fun CouiMainShell(
             incoming.removeExtra(MainActivity.EXTRA_FOCUS_KEY)
             incoming.removeExtra(MainActivity.EXTRA_FOCUS_TYPE)
             incoming.removeExtra(MainActivity.EXTRA_FOCUS_SUBMIT)
+            CouiSettingsBridge.markInboxRead(context, focusKey)
             if (CouiTab.Contribute !in visitedTabs) visitedTabs.add(CouiTab.Contribute)
             tabId = CouiTab.Contribute.id
             holder.focusByKey(context, focusKey, focusAlbum, focusType, focusSubmit, showShellMessage)
@@ -451,7 +486,10 @@ internal fun CouiMainShell(
             }
             // 2）全局「审核消息」未读收件箱圆钮 + COUI 原生数字红点角标（对应原版 R.id.action_messages，order=4）
             IconButton(
-                onClick = { showAuditInbox = true },
+                onClick = {
+                    showAuditInbox = true
+                    CouiSettingsBridge.checkAuditNow(context)
+                },
                 material = true,
                 redDot = if (unreadCount > 0) unreadCount else null,
             ) {

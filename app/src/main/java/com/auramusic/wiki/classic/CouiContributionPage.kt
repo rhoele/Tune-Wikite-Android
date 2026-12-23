@@ -241,6 +241,8 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
         private set
 
     private var loadedOnce = false
+    private var lastLoadedAt = 0L
+    private var loadedCookieSnapshot = ""
     private var dataContext: Context? = null
     private var scanCache: List<Contribution>? = null
     private var searchMatches: List<Contribution> = emptyList()
@@ -287,6 +289,32 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
         dataContext = context.applicationContext
         if (items.isNotEmpty()) {
             items = sortForDisplay(items)
+        }
+    }
+
+    /** 后台轮询或推送写入新审核结果时：在第 1 页非搜索态静默拉取最新状态，避免置顶卡片仍显示「待审核」。 */
+    fun onExternalAuditResult(context: Context) {
+        dataContext = context.applicationContext
+        resortForUnread(context)
+        if (!loadedOnce || loading || refreshing || searching || page != 1) return
+        if (!SessionManager.isLoggedIn(context)) return
+        reload(context, keepItems = true, resetScroll = false)
+    }
+
+    /** 前台回访时刷新账号并在登录态变更或第 1 页数据超过 30 秒时静默刷新（对齐原版 MainActivity.onResume）。 */
+    fun onResumeRefreshIfNeeded(context: Context) {
+        dataContext = context.applicationContext
+        refreshAccount(context)
+        if (!loadedOnce) return
+        val currentCookie = SessionManager.cookie(context)
+        if (currentCookie != loadedCookieSnapshot) {
+            loadedCookieSnapshot = currentCookie
+            reload(context, keepItems = false, resetScroll = true)
+            return
+        }
+        if (loading || refreshing || searching || page != 1) return
+        if (System.currentTimeMillis() - lastLoadedAt >= 30_000L) {
+            reload(context, keepItems = true, resetScroll = false)
         }
     }
 
@@ -771,6 +799,8 @@ class ContributionUiStateHolder(private val repository: ContributionRepository) 
             when (outcome) {
                 is ContributionRepository.Outcome.Ok -> {
                     val result = outcome.page
+                    lastLoadedAt = System.currentTimeMillis()
+                    loadedCookieSnapshot = SessionManager.cookie(context)
                     // 审核结果聚合与私信归档（对齐原版 MainActivity.renderFetchedPage）：
                     // 状态变化的已出结果条目实时写入未读收件箱并驱动顶栏角标与卡片「新」描边
                     AuditInbox.observe(context, result.items)
@@ -1057,10 +1087,17 @@ internal fun CouiContributionPage(
 
     // 未读集合与轮廓光开关均实时监听，确保点开卡片/全部已读/后台推送到达后立即更新描边与「新」胶囊
     var inboxTick by remember { mutableIntStateOf(0) }
+    val handledExternalSeq = remember { longArrayOf(AuditInbox.externalNewResultSeq()) }
     DisposableEffect(Unit) {
         val listener = AuditInbox.Listener {
             inboxTick++
-            holder.resortForUnread(context)
+            val seq = AuditInbox.externalNewResultSeq()
+            if (seq > handledExternalSeq[0]) {
+                handledExternalSeq[0] = seq
+                holder.onExternalAuditResult(context)
+            } else {
+                holder.resortForUnread(context)
+            }
         }
         AuditInbox.addListener(listener)
         onDispose { AuditInbox.removeListener(listener) }

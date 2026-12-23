@@ -11,10 +11,14 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 应用内「审核消息」收件箱。
@@ -51,8 +55,14 @@ final class AuditInbox {
 
     private static final List<Listener> LISTENERS = new CopyOnWriteArrayList<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /** 仅在「后台轮询 / 推送」写入新审核结果时递增，驱动前台列表静默刷新第 1 页内容。 */
+    private static final AtomicLong EXTERNAL_NEW_RESULT_SEQ = new AtomicLong(0L);
 
     private AuditInbox() {
+    }
+
+    static long externalNewResultSeq() {
+        return EXTERNAL_NEW_RESULT_SEQ.get();
     }
 
     static void addListener(Listener listener) {
@@ -156,6 +166,15 @@ final class AuditInbox {
      * 生成未读，重复调用不会重复计数。
      */
     static synchronized void observe(Context context, List<Contribution> items) {
+        observeInternal(context, items, false);
+    }
+
+    /** 后台轮询发现一批贡献条目时调用：有新结果时递增外部代次通知前台刷新内容。 */
+    static synchronized void observeFromBackground(Context context, List<Contribution> items) {
+        observeInternal(context, items, true);
+    }
+
+    private static void observeInternal(Context context, List<Contribution> items, boolean fromBackground) {
         if (context == null || items == null || items.isEmpty()) {
             return;
         }
@@ -240,8 +259,60 @@ final class AuditInbox {
                     .commit();
         }
         if (unreadAdded) {
+            if (fromBackground) {
+                EXTERNAL_NEW_RESULT_SEQ.incrementAndGet();
+            }
             notifyChanged();
         }
+    }
+
+    /** 读取当前已记录的状态快照（key -> status），供后台轮询判定二次状态变化。 */
+    static synchronized Map<String, Integer> snapshotStatuses(Context context) {
+        Map<String, Integer> out = new HashMap<>();
+        if (context == null) {
+            return out;
+        }
+        JSONObject snapshot = readObject(WikiPrefs.get(context).getString(KEY_SNAPSHOT, ""));
+        Iterator<String> keys = snapshot.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            int value = snapshot.optInt(key, Integer.MIN_VALUE);
+            if (value != Integer.MIN_VALUE) {
+                out.put(key, value);
+            }
+        }
+        return out;
+    }
+
+    /** 后台轮询确定某条目需弹系统审核通知时同步落库收件箱，杜绝通知与收件箱割裂。 */
+    static synchronized void recordNotified(Context context, Contribution item) {
+        if (context == null || item == null) {
+            return;
+        }
+        String key = item.stableKey();
+        if (TextUtils.isEmpty(key)) {
+            return;
+        }
+        SharedPreferences sp = WikiPrefs.get(context);
+        List<Entry> entries = readEntries(sp.getString(KEY_ITEMS, ""));
+        for (Entry existing : entries) {
+            if (key.equals(existing.key) && existing.status == item.status) {
+                return;
+            }
+        }
+        removePushDuplicates(entries, item.displayName(), item.status);
+        upsert(entries, new Entry(key, item.displayName(), item.displayArtist(),
+                item.status, item.createTime, queryTypeOf(item)));
+        JSONObject snapshot = readObject(sp.getString(KEY_SNAPSHOT, ""));
+        try {
+            snapshot.put(key, item.status);
+        } catch (Exception ignored) {
+        }
+        sp.edit().putString(KEY_SNAPSHOT, snapshot.toString())
+                .putString(KEY_ITEMS, toJson(entries).toString())
+                .commit();
+        EXTERNAL_NEW_RESULT_SEQ.incrementAndGet();
+        notifyChanged();
     }
 
     /** 只有这三种状态才算「出了审核结果」，待审核 / 审核中不生成消息。 */
@@ -293,6 +364,7 @@ final class AuditInbox {
                 artist == null ? "" : artist, status,
                 time > 0 ? time : System.currentTimeMillis()));
         sp.edit().putString(KEY_ITEMS, toJson(entries).toString()).commit();
+        EXTERNAL_NEW_RESULT_SEQ.incrementAndGet();
         notifyChanged();
     }
 

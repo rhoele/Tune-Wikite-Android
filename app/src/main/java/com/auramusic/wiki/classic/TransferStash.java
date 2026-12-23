@@ -19,35 +19,68 @@ final class TransferStash {
         final File file;
         final String title;
         final String artist;
+        final String album;
+        final String genre;
+        final String releaseDate;
+        final int trackNo;
+        final String trackUrl;
+        final long trackId;
 
         Track(File file, String title, String artist) {
+            this(file, title, artist, "", "", "", 0, "", 0L);
+        }
+
+        Track(File file, String title, String artist, String album, String genre,
+              String releaseDate, int trackNo, String trackUrl, long trackId) {
             this.file = file;
             this.title = title == null ? "" : title;
             this.artist = artist == null ? "" : artist;
+            this.album = album == null ? "" : album;
+            this.genre = genre == null ? "" : genre;
+            this.releaseDate = releaseDate == null ? "" : releaseDate;
+            this.trackNo = trackNo;
+            this.trackUrl = trackUrl == null ? "" : trackUrl;
+            this.trackId = trackId;
         }
     }
 
     private static final List<Track> tracks = new ArrayList<>();
     private static File cover;
     private static String sourceUrl = "";
+    private static String albumTitle = "";
+    private static String albumArtist = "";
+    private static String releaseDate = "";
+    private static String genre = "";
+    private static String description = "";
 
     private TransferStash() {
     }
 
-    /**
-     * 放入一次交接内容。
-     *
-     * @param newTracks 已下载音频（按曲序，可为空）
-     * @param coverFile 专辑封面（可为空）
-     * @param url       声云链接，写入上传页的「资料来源」（可为空）
-     */
     static void put(List<Track> newTracks, File coverFile, String url) {
+        put(newTracks, coverFile, url, "", "", "", "", "");
+    }
+
+    static void put(List<Track> newTracks, File coverFile, String url,
+                    String newAlbumTitle, String newAlbumArtist,
+                    String newReleaseDate, String newGenre) {
+        put(newTracks, coverFile, url, newAlbumTitle, newAlbumArtist,
+                newReleaseDate, newGenre, "");
+    }
+
+    static void put(List<Track> newTracks, File coverFile, String url,
+                    String newAlbumTitle, String newAlbumArtist,
+                    String newReleaseDate, String newGenre, String newDescription) {
         tracks.clear();
         if (newTracks != null) {
             tracks.addAll(newTracks);
         }
         cover = coverFile;
         sourceUrl = url == null ? "" : url.trim();
+        albumTitle = newAlbumTitle == null ? "" : newAlbumTitle.trim();
+        albumArtist = newAlbumArtist == null ? "" : newAlbumArtist.trim();
+        releaseDate = newReleaseDate == null ? "" : newReleaseDate.trim();
+        genre = newGenre == null ? "" : newGenre.trim();
+        description = newDescription == null ? "" : newDescription.trim();
     }
 
     static List<Track> tracks() {
@@ -68,9 +101,31 @@ final class TransferStash {
         return sourceUrl == null ? "" : sourceUrl;
     }
 
-    /** 是否至少有一项可交接内容（音频 / 封面 / 资料来源可独立传入）。 */
+    static String albumTitle() {
+        return albumTitle == null ? "" : albumTitle;
+    }
+
+    static String albumArtist() {
+        return albumArtist == null ? "" : albumArtist;
+    }
+
+    static String releaseDate() {
+        return releaseDate == null ? "" : releaseDate;
+    }
+
+    static String genre() {
+        return genre == null ? "" : genre;
+    }
+
+    static String description() {
+        return description == null ? "" : description;
+    }
+
+    /** 是否至少有一项可交接内容（音频 / 封面 / 资料来源 / 可选元数据均可独立传入）。 */
     static boolean hasContent() {
-        return !tracks().isEmpty() || cover() != null || !sourceUrl().isEmpty();
+        return !tracks().isEmpty() || cover() != null || !sourceUrl().isEmpty()
+                || !albumTitle().isEmpty() || !releaseDate().isEmpty()
+                || !description().isEmpty();
     }
 
     /** 消费一次，避免每次切回上传页都重复添加同一批歌曲。 */
@@ -78,5 +133,10 @@ final class TransferStash {
         tracks.clear();
         cover = null;
         sourceUrl = "";
+        albumTitle = "";
+        albumArtist = "";
+        releaseDate = "";
+        genre = "";
+        description = "";
     }
 }

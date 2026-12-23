@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 /**
@@ -47,14 +48,34 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
             return;
         }
         long intervalMs = WikiPrefs.pollingIntervalMinutes(context) * 60 * 1000L;
-        long triggerAt = System.currentTimeMillis() + intervalMs;
+        long triggerAtElapsed = SystemClock.elapsedRealtime() + intervalMs;
+        PendingIntent pi = pendingIntent(context);
         try {
-            // 用 inexact 的 allowWhileIdle：无需 SCHEDULE_EXACT_ALARM 权限，
-            // 且能在 Doze 下被唤醒，对本场景（分钟级提醒）足够。
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent(context));
+            if (canUseExactAlarm(am)) {
+                try {
+                    am.setExactAndAllowWhileIdle(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
+                    Log.d(TAG, "已排定精确离线检查，间隔=" + (intervalMs / 60000) + " 分钟");
+                    return;
+                } catch (SecurityException se) {
+                    Log.w(TAG, "精确闹钟被系统拒绝，回退 allowWhileIdle", se);
+                }
+            }
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
             Log.d(TAG, "已排定下一次离线检查，间隔=" + (intervalMs / 60000) + " 分钟");
         } catch (Exception e) {
             Log.w(TAG, "排定离线检查失败", e);
+        }
+    }
+
+    private static boolean canUseExactAlarm(AlarmManager am) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return true;
+        }
+        try {
+            return am.canScheduleExactAlarms();
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -104,6 +125,11 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
 
         // 闹钟触发：先把下一次排上，再执行本轮检查，避免检查耗时导致漏排。
         schedule(app);
+
+        if (AuditPollingService.ranRecently(AuditPollingService.CHECK_THROTTLE_MS)) {
+            Log.d(TAG, "刚完成一轮审核检查，本次闹钟跳过重复请求");
+            return;
+        }
 
         final PendingResult pending = goAsync();
         new Thread(() -> {

@@ -12,7 +12,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +43,8 @@ import com.auramusic.wiki.classic.coui.couiOfficialTouchMotion
 import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -93,7 +99,6 @@ import io.github.suqi8.coui.kmp.layout.ListDialogItem
 import io.github.suqi8.coui.kmp.overlay.OverlayListDialog
 import io.github.suqi8.coui.kmp.preference.CheckboxPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
-import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -152,11 +157,60 @@ internal fun CouiDownloadPage(
     // 每次状态变更生成一份只读快照；输入框本身不参与重建，避免打字时丢焦点
     val ui = remember(revision) { DownloadUi(state) }
     var showFormatPicker by remember { mutableStateOf(false) }
+    var detailTrack by remember { mutableStateOf<Pair<Int, SoundCloudSetClient.Track>?>(null) }
 
     val showMessage: (String) -> Unit = { text ->
         coroutineScope.launch { snackbarHostState.showSnackbar(text) }
     }
     val colors = COUITheme.colorScheme
+    val statusDotsState = when (ui.taskPhase) {
+        SoundCloudDownloadState.TaskPhase.IDLE -> CouiDotsState.Idle
+        SoundCloudDownloadState.TaskPhase.CONNECTING -> CouiDotsState.Connecting
+        SoundCloudDownloadState.TaskPhase.PARSING -> CouiDotsState.Parsing
+        SoundCloudDownloadState.TaskPhase.RESOLVING -> CouiDotsState.Resolving
+        SoundCloudDownloadState.TaskPhase.READY -> CouiDotsState.Ready
+        SoundCloudDownloadState.TaskPhase.DOWNLOADING_COVER -> CouiDotsState.FetchingCover
+        SoundCloudDownloadState.TaskPhase.VERIFYING_CF -> CouiDotsState.Verifying
+        SoundCloudDownloadState.TaskPhase.DOWNLOADING_AUDIO -> CouiDotsState.Downloading
+        SoundCloudDownloadState.TaskPhase.DECODING -> CouiDotsState.Decoding
+        SoundCloudDownloadState.TaskPhase.TRANSCODING -> CouiDotsState.Transcoding
+        SoundCloudDownloadState.TaskPhase.TAGGING_SAVING -> CouiDotsState.Saving
+        SoundCloudDownloadState.TaskPhase.COMPLETED -> CouiDotsState.Success
+        SoundCloudDownloadState.TaskPhase.PARTIAL -> CouiDotsState.Partial
+        SoundCloudDownloadState.TaskPhase.FAILED -> CouiDotsState.Error
+        SoundCloudDownloadState.TaskPhase.CANCELLED -> CouiDotsState.Cancelled
+    }
+    val sharedPlaylist = ui.playlist
+    val sharedAudioLabel = if (sharedPlaylist != null) {
+        val downloadable = maxOf(0, sharedPlaylist.tracks.size - sharedPlaylist.previewCount)
+        val selectedList = sharedPlaylist.tracks.filter { !it.previewOnly && it.url in ui.selectedTrackUrls }
+        val selectedCount = selectedList.size
+        val selectedCached = selectedList.count { it.url in ui.cachedTrackUrls }
+        val isFull = selectedCount == downloadable
+        when {
+            downloadable == 0 -> stringResource(R.string.sc_action_preview_only)
+            selectedCount == 0 -> stringResource(R.string.sc_action_select_none)
+            isFull && selectedCached == 0 -> stringResource(R.string.sc_action_download_all, downloadable)
+            isFull && selectedCached < downloadable ->
+                stringResource(R.string.sc_action_resume_set, downloadable - selectedCached)
+            isFull -> stringResource(R.string.sc_action_redownload_all, downloadable)
+            selectedCached == 0 -> stringResource(R.string.sc_action_download_selected, selectedCount)
+            selectedCached < selectedCount ->
+                stringResource(R.string.sc_action_resume_selected, selectedCount - selectedCached)
+            else -> stringResource(R.string.sc_action_redownload_selected, selectedCount)
+        }
+    } else if (ui.localAudioCount > 0) {
+        stringResource(R.string.sc_action_redownload_audio)
+    } else {
+        stringResource(R.string.sc_action_download_audio)
+    }
+    val sharedCanDownloadAudio = if (sharedPlaylist != null) {
+        val downloadable = maxOf(0, sharedPlaylist.tracks.size - sharedPlaylist.previewCount)
+        val selectedCount = sharedPlaylist.tracks.count { !it.previewOnly && it.url in ui.selectedTrackUrls }
+        !ui.audioDownloading && !ui.coverDownloading && downloadable > 0 && selectedCount > 0
+    } else {
+        !ui.audioDownloading && !ui.coverDownloading
+    }
 
     val wide = com.auramusic.wiki.classic.coui.isWideWindow()
     Box(Modifier.fillMaxSize()) {
@@ -471,7 +525,7 @@ internal fun CouiDownloadPage(
                             Text(
                                 text = track?.title?.ifBlank { track.url }
                                     ?: playlist?.title.orEmpty(),
-                                style = COUITheme.textStyles.headlineXS,
+                                style = COUITheme.textStyles.headlineXS.copy(fontFamily = ClassicDisplayFontFamily),
                                 color = colors.labelPrimary,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
@@ -479,13 +533,16 @@ internal fun CouiDownloadPage(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = if (track != null) {
-                                    track.artist
+                                    SoundCloudDownloadStatus.formatSingleArtistLine(
+                                        track.artist,
+                                        track.mainArtist,
+                                    )
                                 } else {
                                     playlistMeta(context, playlist!!)
                                 },
-                                style = COUITheme.textStyles.bodyM,
+                                style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
                                 color = colors.labelSecondary,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -532,6 +589,39 @@ internal fun CouiDownloadPage(
                                 accent = colors.orange,
                             )
                         }
+                        if (playlist != null && ui.localAudioCount > 0) {
+                            val downloadable = maxOf(0, playlist.tracks.size - playlist.previewCount)
+                            val cacheText = if (ui.localAudioCount >= downloadable && downloadable > 0) {
+                                stringResource(R.string.sc_local_set_full, downloadable)
+                            } else {
+                                stringResource(R.string.sc_local_set_partial, ui.localAudioCount, downloadable)
+                            }
+                            PagePill(
+                                text = cacheText,
+                                accent = colors.green,
+                                iconVector = CouiSemanticIcons.FileDownloads,
+                            )
+                        } else if (track != null && ui.localAudioCount > 0) {
+                            PagePill(
+                                text = stringResource(R.string.sc_local_audio_ready),
+                                accent = colors.green,
+                                iconVector = CouiSemanticIcons.FileDownloads,
+                            )
+                            if (ui.directTrackUrls.isNotEmpty()) {
+                                PagePill(
+                                    text = stringResource(R.string.sc_badge_direct_fallback),
+                                    accent = colors.orange,
+                                    iconVector = CouiSemanticIcons.Report,
+                                )
+                            }
+                        }
+                        if (ui.localCoverCached) {
+                            PagePill(
+                                text = stringResource(R.string.sc_local_cover_ready),
+                                accent = colors.green,
+                                iconVector = CouiSemanticIcons.CoverPhotos,
+                            )
+                        }
                     }
                     // 封面落盘文件名单独占行，与分辨率完全解耦
                     val fileCaption = when {
@@ -539,6 +629,8 @@ internal fun CouiDownloadPage(
                             stringResource(R.string.sc_status_cover_ok, ui.coverFileName)
                         ui.coverDownloading -> stringResource(R.string.sc_progress_cover)
                         ui.coverFailed -> "封面下载失败，可点击「下载封面」重试"
+                        rawCoverUrl.isNotEmpty() || ui.previewWidth > 0 ->
+                            "已加载封面预览，点击「下载封面」保存母带原图"
                         else -> stringResource(R.string.sc_no_cover)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -557,6 +649,40 @@ internal fun CouiDownloadPage(
             }
         }
 
+        val currentSetForPicker = ui.playlist
+        if (currentSetForPicker != null && currentSetForPicker.tracks.isNotEmpty()) {
+            couiSoundCloudTrackPicker(
+                playlist = currentSetForPicker,
+                isMultiTrack = ui.isMultiTrackSet,
+                expanded = ui.trackListExpanded,
+                busy = ui.busy,
+                audioDownloading = ui.audioDownloading,
+                statusDotsState = statusDotsState,
+                selectedTrackUrls = ui.selectedTrackUrls,
+                cachedTrackUrls = ui.cachedTrackUrls,
+                directTrackUrls = ui.directTrackUrls,
+                localAudioCount = ui.localAudioCount,
+                directCount = ui.directFallbackItems.size,
+                handoffAudioCount = ui.handoffAudioCount,
+                hasAudio = ui.hasAudio,
+                audioLabel = sharedAudioLabel,
+                canDownloadAudio = sharedCanDownloadAudio,
+                onToggleExpanded = { state.toggleTrackListExpanded() },
+                onSelectAll = { state.selectAllTracks() },
+                onSelectDirect = { state.selectDirectFallbackTracks() },
+                onInvert = { state.invertTrackSelection() },
+                onClear = { state.clearTrackSelection() },
+                onToggleTrack = { state.toggleTrackSelected(it) },
+                onDownloadSingle = { state.retryFailedTrack(it) },
+                onDownloadSelected = { state.downloadAudio() },
+                onTransferSelected = {
+                    if (state.transferSelectedToAlbum()) {
+                        onTransferToAlbum()
+                    }
+                },
+                onShowDetail = { trackNo, trackItem -> detailTrack = trackNo to trackItem },
+            )
+        }
         item(key = "dl_settings") {
             DownloadSectionCard(
                 title = stringResource(R.string.sc_format_title),
@@ -678,30 +804,73 @@ internal fun CouiDownloadPage(
 
         item(key = "dl_actions") {
             val playlist = ui.playlist
+            val statusDotsState = when (ui.taskPhase) {
+                SoundCloudDownloadState.TaskPhase.IDLE -> CouiDotsState.Idle
+                SoundCloudDownloadState.TaskPhase.CONNECTING -> CouiDotsState.Connecting
+                SoundCloudDownloadState.TaskPhase.PARSING -> CouiDotsState.Parsing
+                SoundCloudDownloadState.TaskPhase.RESOLVING -> CouiDotsState.Resolving
+                SoundCloudDownloadState.TaskPhase.READY -> CouiDotsState.Ready
+                SoundCloudDownloadState.TaskPhase.DOWNLOADING_COVER -> CouiDotsState.FetchingCover
+                SoundCloudDownloadState.TaskPhase.VERIFYING_CF -> CouiDotsState.Verifying
+                SoundCloudDownloadState.TaskPhase.DOWNLOADING_AUDIO -> CouiDotsState.Downloading
+                SoundCloudDownloadState.TaskPhase.DECODING -> CouiDotsState.Decoding
+                SoundCloudDownloadState.TaskPhase.TRANSCODING -> CouiDotsState.Transcoding
+                SoundCloudDownloadState.TaskPhase.TAGGING_SAVING -> CouiDotsState.Saving
+                SoundCloudDownloadState.TaskPhase.COMPLETED -> CouiDotsState.Success
+                SoundCloudDownloadState.TaskPhase.PARTIAL -> CouiDotsState.Partial
+                SoundCloudDownloadState.TaskPhase.FAILED -> CouiDotsState.Error
+                SoundCloudDownloadState.TaskPhase.CANCELLED -> CouiDotsState.Cancelled
+            }
             val audioLabel = if (playlist != null) {
                 val downloadable = maxOf(0, playlist.tracks.size - playlist.previewCount)
-                if (downloadable == 0) {
-                    stringResource(R.string.sc_action_preview_only)
-                } else {
-                    stringResource(R.string.sc_action_download_all, downloadable)
+                val selectedList = playlist.tracks.filter { !it.previewOnly && it.url in ui.selectedTrackUrls }
+                val selectedCount = selectedList.size
+                val selectedCached = selectedList.count { it.url in ui.cachedTrackUrls }
+                val isFull = selectedCount == downloadable
+                when {
+                    downloadable == 0 -> stringResource(R.string.sc_action_preview_only)
+                    selectedCount == 0 -> stringResource(R.string.sc_action_select_none)
+                    isFull && selectedCached == 0 -> stringResource(R.string.sc_action_download_all, downloadable)
+                    isFull && selectedCached < downloadable ->
+                        stringResource(R.string.sc_action_resume_set, downloadable - selectedCached)
+                    isFull -> stringResource(R.string.sc_action_redownload_all, downloadable)
+                    selectedCached == 0 -> stringResource(R.string.sc_action_download_selected, selectedCount)
+                    selectedCached < selectedCount ->
+                        stringResource(R.string.sc_action_resume_selected, selectedCount - selectedCached)
+                    else -> stringResource(R.string.sc_action_redownload_selected, selectedCount)
                 }
+            } else if (ui.localAudioCount > 0) {
+                stringResource(R.string.sc_action_redownload_audio)
             } else {
                 stringResource(R.string.sc_action_download_audio)
             }
+            val canDownloadAudio = if (playlist != null) {
+                val downloadable = maxOf(0, playlist.tracks.size - playlist.previewCount)
+                val selectedCount = playlist.tracks.count { !it.previewOnly && it.url in ui.selectedTrackUrls }
+                !ui.audioDownloading && !ui.coverDownloading && downloadable > 0 && selectedCount > 0
+            } else {
+                !ui.audioDownloading && !ui.coverDownloading
+            }
+            val coverLabel = if (ui.localCoverCached) {
+                stringResource(R.string.sc_action_redownload_cover)
+            } else {
+                stringResource(R.string.sc_action_download_cover)
+            }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                // 原版：下载封面与下载音频并列一行，且不分属不同卡片
+                // 原版：下载封面与下载音频并列一行，且不分属不同卡片；固定单行防文字折行截断
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PageActionButton(
-                        text = stringResource(R.string.sc_action_download_cover),
+                        text = coverLabel,
                         iconVector = CouiSemanticIcons.CoverPhotos,
                         busy = ui.coverDownloading,
                         busyState = CouiDotsState.FetchingCover,
                         kind = PageActionKind.Tonal,
                         accent = colors.azure,
                         enabled = !ui.coverDownloading && !ui.audioDownloading,
+                        singleLine = true,
                         modifier = Modifier.weight(1f),
                         onClick = { state.downloadCover() },
                     )
@@ -709,9 +878,10 @@ internal fun CouiDownloadPage(
                         text = audioLabel,
                         iconVector = CouiSemanticIcons.FileDownloads,
                         busy = ui.audioDownloading,
-                        busyState = CouiDotsState.Downloading,
+                        busyState = statusDotsState,
                         kind = PageActionKind.Primary,
-                        enabled = !ui.audioDownloading,
+                        enabled = canDownloadAudio,
+                        singleLine = true,
                         modifier = Modifier.weight(1f),
                         onClick = { state.downloadAudio() },
                     )
@@ -732,23 +902,6 @@ internal fun CouiDownloadPage(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                val statusDotsState = when (ui.taskPhase) {
-                    SoundCloudDownloadState.TaskPhase.IDLE -> CouiDotsState.Idle
-                    SoundCloudDownloadState.TaskPhase.CONNECTING -> CouiDotsState.Connecting
-                    SoundCloudDownloadState.TaskPhase.PARSING -> CouiDotsState.Parsing
-                    SoundCloudDownloadState.TaskPhase.RESOLVING -> CouiDotsState.Resolving
-                    SoundCloudDownloadState.TaskPhase.READY -> CouiDotsState.Ready
-                    SoundCloudDownloadState.TaskPhase.DOWNLOADING_COVER -> CouiDotsState.FetchingCover
-                    SoundCloudDownloadState.TaskPhase.VERIFYING_CF -> CouiDotsState.Verifying
-                    SoundCloudDownloadState.TaskPhase.DOWNLOADING_AUDIO -> CouiDotsState.Downloading
-                    SoundCloudDownloadState.TaskPhase.DECODING -> CouiDotsState.Decoding
-                    SoundCloudDownloadState.TaskPhase.TRANSCODING -> CouiDotsState.Transcoding
-                    SoundCloudDownloadState.TaskPhase.TAGGING_SAVING -> CouiDotsState.Saving
-                    SoundCloudDownloadState.TaskPhase.COMPLETED -> CouiDotsState.Success
-                    SoundCloudDownloadState.TaskPhase.PARTIAL -> CouiDotsState.Partial
-                    SoundCloudDownloadState.TaskPhase.FAILED -> CouiDotsState.Error
-                    SoundCloudDownloadState.TaskPhase.CANCELLED -> CouiDotsState.Cancelled
-                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -802,22 +955,46 @@ internal fun CouiDownloadPage(
                     iconVector = CouiSemanticIcons.Report,
                     accent = colors.error,
                 ) {
+                    if (ui.failed.size > 1) {
+                        PageActionButton(
+                            text = stringResource(R.string.sc_failure_retry_all, ui.failed.size),
+                            iconVector = CouiSemanticIcons.Refresh,
+                            kind = PageActionKind.Tonal,
+                            accent = colors.error,
+                            enabled = !ui.busy,
+                            small = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.retryAllFailedTracks() },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     ui.failed.forEachIndexed { index, failure ->
                         if (index > 0) HorizontalDivider(color = colors.divider)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = failure.title.ifBlank { failure.url },
-                                style = COUITheme.textStyles.bodyM,
-                                color = colors.labelPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = failure.track.title.ifBlank { failure.track.url },
+                                    style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
+                                    color = colors.labelPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (failure.reason.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = failure.reason,
+                                        style = COUITheme.textStyles.bodyXS,
+                                        color = colors.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(8.dp))
                             PageActionButton(
                                 text = stringResource(R.string.sc_failure_retry),
@@ -825,7 +1002,68 @@ internal fun CouiDownloadPage(
                                 kind = PageActionKind.Tonal,
                                 enabled = !ui.busy,
                                 small = true,
-                                onClick = { state.retryFailedTrack(failure) },
+                                onClick = { state.retryFailedTrack(failure.track) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!ui.busy && ui.directFallbackItems.isNotEmpty()) {
+            item(key = "dl_direct_warning") {
+                DownloadSectionCard(
+                    title = stringResource(R.string.sc_direct_warning_title),
+                    desc = stringResource(R.string.sc_direct_warning_desc, ui.directFallbackItems.size),
+                    iconVector = CouiSemanticIcons.Report,
+                    accent = colors.orange,
+                ) {
+                    PageActionButton(
+                        text = stringResource(R.string.sc_direct_retry_all, ui.directFallbackItems.size),
+                        iconVector = CouiSemanticIcons.Refresh,
+                        kind = PageActionKind.Tonal,
+                        accent = colors.orange,
+                        enabled = !ui.busy,
+                        small = true,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { state.redownloadDirectFallbackTracks() },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ui.directFallbackItems.forEachIndexed { index, item ->
+                        if (index > 0) HorizontalDivider(color = colors.divider)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "${item.trackNo}. ${item.track.title.ifBlank { item.track.url }}",
+                                    style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
+                                    color = colors.labelPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "已使用声云公开直连下载（低码率）",
+                                    style = COUITheme.textStyles.bodyXS,
+                                    color = colors.orange,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            PageActionButton(
+                                text = stringResource(R.string.sc_failure_retry),
+                                iconVector = CouiSemanticIcons.Refresh,
+                                kind = PageActionKind.Tonal,
+                                accent = colors.orange,
+                                enabled = !ui.busy,
+                                small = true,
+                                singleLine = true,
+                                onClick = { state.retryFailedTrack(item.track) },
                             )
                         }
                     }
@@ -851,7 +1089,13 @@ internal fun CouiDownloadPage(
                     }
                     item(key = "audio") {
                         CheckboxPreference(
-                            title = stringResource(R.string.sc_handoff_audio),
+                            title = when {
+                                ui.handoffAudioCount > 0 ->
+                                    "${stringResource(R.string.sc_handoff_audio)}（已就绪 ${ui.handoffAudioCount} 首）"
+                                ui.isMultiTrackSet && ui.localAudioCount > 0 ->
+                                    "${stringResource(R.string.sc_handoff_audio)}（${stringResource(R.string.sc_handoff_audio_selected_not_ready)}）"
+                                else -> stringResource(R.string.sc_handoff_audio)
+                            },
                             checked = ui.wantAudio,
                             enabled = ui.hasAudio && !ui.busy,
                             onCheckedChange = { state.setWantAudio(it) },
@@ -863,6 +1107,51 @@ internal fun CouiDownloadPage(
                             checked = ui.wantSource,
                             enabled = ui.hasSource && !ui.busy,
                             onCheckedChange = { state.setWantSource(it) },
+                        )
+                    }
+                    item(key = "album_title") {
+                        val titleBase = stringResource(R.string.sc_handoff_album_title)
+                        val titleLabel = if (ui.hasAlbumTitle) {
+                            "$titleBase（${SoundCloudDownloadStatus.compactTitle(ui.handoffAlbumTitle, 20)}）"
+                        } else {
+                            titleBase
+                        }
+                        CheckboxPreference(
+                            title = titleLabel,
+                            checked = ui.wantAlbumTitle,
+                            enabled = ui.hasAlbumTitle && !ui.busy,
+                            onCheckedChange = { state.setWantAlbumTitle(it) },
+                        )
+                    }
+                    item(key = "release_date") {
+                        val dateBase = stringResource(R.string.sc_handoff_release_date)
+                        val dateLabel = if (ui.hasReleaseDate) {
+                            "$dateBase（${ui.handoffReleaseDate}）"
+                        } else {
+                            dateBase
+                        }
+                        CheckboxPreference(
+                            title = dateLabel,
+                            checked = ui.wantReleaseDate,
+                            enabled = ui.hasReleaseDate && !ui.busy,
+                            onCheckedChange = { state.setWantReleaseDate(it) },
+                        )
+                    }
+                    item(key = "intro") {
+                        val introBase = stringResource(
+                            if (ui.isMultiTrackIntro) R.string.sc_handoff_intro_album
+                            else R.string.sc_handoff_intro_single,
+                        )
+                        val introLabel = if (ui.hasDescription) {
+                            "$introBase（${SoundCloudDownloadStatus.compactTitle(ui.handoffDescription, 18)}）"
+                        } else {
+                            introBase
+                        }
+                        CheckboxPreference(
+                            title = introLabel,
+                            checked = ui.wantDescription,
+                            enabled = ui.hasDescription && !ui.busy,
+                            onCheckedChange = { state.setWantDescription(it) },
                         )
                     }
                 }
@@ -931,6 +1220,13 @@ internal fun CouiDownloadPage(
             )
         },
     )
+
+    CouiTrackDetailSheet(
+        detail = detailTrack,
+        playlist = ui.playlist,
+        onCopied = showMessage,
+        onDismiss = { detailTrack = null },
+    )
 }
 
 /** 一次状态变更对应的只读快照，供懒加载项读取。 */
@@ -957,15 +1253,34 @@ private class DownloadUi(state: SoundCloudDownloadState) {
     val previewFailed: Boolean = state.previewFailed
     val format: String = state.format
     val convertToWav: Boolean = state.convertToWav
-    val failed: List<SoundCloudSetClient.Track> = state.failed
+    val failed: List<SoundCloudDownloadState.FailedItem> = state.failed
+    val directFallbackItems: List<SoundCloudDownloadState.DirectFallbackItem> = state.directFallbackItems
+    val trackListExpanded: Boolean = state.trackListExpanded
+    val selectedTrackUrls: Set<String> = state.selectedTrackUrls
+    val cachedTrackUrls: Set<String> = state.cachedTrackUrls
+    val directTrackUrls: Set<String> = state.directTrackUrls
+    val isMultiTrackSet: Boolean = state.isMultiTrackSet
+    val handoffAudioCount: Int = state.handoffAudioCount
+    val localAudioCount: Int = state.localAudioCount
+    val localCoverCached: Boolean = state.localCoverCached
     val hasRetry: Boolean = state.hasRetry
     val canHandoff: Boolean = state.canHandoff
     val hasAudio: Boolean = state.hasAudio
     val hasCover: Boolean = state.hasCover
     val hasSource: Boolean = state.hasSource
+    val handoffAlbumTitle: String = state.handoffAlbumTitle
+    val handoffReleaseDate: String = state.handoffReleaseDate
+    val isMultiTrackIntro: Boolean = state.isMultiTrackIntro
+    val handoffDescription: String = state.handoffDescription
+    val hasAlbumTitle: Boolean = state.hasAlbumTitle
+    val hasReleaseDate: Boolean = state.hasReleaseDate
+    val hasDescription: Boolean = state.hasDescription
     val wantAudio: Boolean = state.wantAudio
     val wantCover: Boolean = state.wantCover
     val wantSource: Boolean = state.wantSource
+    val wantAlbumTitle: Boolean = state.wantAlbumTitle
+    val wantReleaseDate: Boolean = state.wantReleaseDate
+    val wantDescription: Boolean = state.wantDescription
 }
 
 @Composable
@@ -1121,6 +1436,7 @@ internal fun PageActionButton(
     accent: Color = Color.Unspecified,
     enabled: Boolean = true,
     small: Boolean = false,
+    singleLine: Boolean = false,
     claimDrag: Boolean = true,
 ) {
     val scheme = COUITheme.colorScheme
@@ -1180,6 +1496,7 @@ internal fun PageActionButton(
                 busy = busy,
                 busyState = busyState,
                 small = small,
+                singleLine = singleLine,
             )
         }
     }
@@ -1194,6 +1511,7 @@ private fun RowScope.PageActionContent(
     busy: Boolean,
     busyState: CouiDotsState,
     small: Boolean,
+    singleLine: Boolean = false,
 ) {
     val contentColor = LocalContentColor.current
     val scheme = COUITheme.colorScheme
@@ -1231,7 +1549,8 @@ private fun RowScope.PageActionContent(
         style = if (small) ButtonDefaults.textStyleSmall() else COUITheme.textStyles.buttonM,
         color = contentColor,
         textAlign = TextAlign.Center,
-        maxLines = 2,
+        maxLines = if (singleLine) 1 else 2,
+        softWrap = !singleLine,
         overflow = TextOverflow.Ellipsis,
     )
 }

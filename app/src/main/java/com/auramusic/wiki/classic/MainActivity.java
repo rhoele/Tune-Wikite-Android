@@ -608,13 +608,16 @@ public class MainActivity extends BaseActivity {
         String album = intent.getStringExtra(EXTRA_FOCUS_ALBUM);
         String focusKey = intent.getStringExtra(EXTRA_FOCUS_KEY);
         if (focusKey != null && !focusKey.trim().isEmpty()) {
+            String cleanKey = focusKey.trim();
             int type = intent.getIntExtra(EXTRA_FOCUS_TYPE, 0);
             long submit = intent.getLongExtra(EXTRA_FOCUS_SUBMIT, 0L);
             String name = album == null ? "" : album.trim();
             intent.removeExtra(EXTRA_FOCUS_KEY);
             intent.removeExtra(EXTRA_FOCUS_TYPE);
             intent.removeExtra(EXTRA_FOCUS_SUBMIT);
-            focusEntry(focusKey.trim(), name, type, submit);
+            AuditInbox.markRead(this, cleanKey);
+            refreshUnreadState();
+            focusEntry(cleanKey, name, type, submit);
             return;
         }
         if (album == null || album.trim().isEmpty()) {
@@ -1463,6 +1466,7 @@ public class MainActivity extends BaseActivity {
 
     /** 顶栏消息入口：聚合展示全部未读审核更新。 */
     private void showAuditMessages() {
+        AuditPollingService.checkNow(this);
         final List<AuditInbox.Entry> entries = AuditInbox.entries(this);
         if (entries.isEmpty()) {
             // 空态也走同一个底部抽屉：此前用 AlertDialog，与有未读时的抽屉形态完全两种观感
@@ -4561,12 +4565,22 @@ public class MainActivity extends BaseActivity {
         overscrollAnimator.start();
     }
 
-    /** 审核消息变化：角标与未读置顶实时刷新（无需重新进入页面） */
+    private long handledExternalAuditSeq = AuditInbox.externalNewResultSeq();
+
+    /** 审核消息变化：角标与未读置顶实时刷新；若由后台轮询/推送带来新结果，第 1 页自动拉取最新状态 */
     private final AuditInbox.Listener auditInboxListener = () -> {
         refreshUnreadState();
-        if (destination == DEST_CONTRIBUTIONS && currentStateTag == STATE_CONTENT
-                && lastPageItems != null) {
-            submitFiltered();
+        long seq = AuditInbox.externalNewResultSeq();
+        boolean externalNew = seq > handledExternalAuditSeq;
+        if (externalNew) {
+            handledExternalAuditSeq = seq;
+        }
+        if (destination == DEST_CONTRIBUTIONS && currentStateTag == STATE_CONTENT) {
+            if (externalNew && currentPage == 1 && !isSearchActive() && inflight == null) {
+                reload();
+            } else if (lastPageItems != null) {
+                submitFiltered();
+            }
         }
     };
 

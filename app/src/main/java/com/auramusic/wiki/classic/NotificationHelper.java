@@ -160,7 +160,7 @@ public final class NotificationHelper {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(contentIntent(context, notificationId,
-                        focusKey, focusType, submitTime));
+                        focusKey, title, focusType, submitTime));
 
         try {
             nm.notify(notificationId, builder.build());
@@ -169,23 +169,37 @@ public final class NotificationHelper {
         }
     }
 
+    /** 根据当前界面风格直达对应主界面，避免 COUI 模式下点击通知绕道原版 MainActivity 中转。 */
+    static Class<?> mainActivityClass(Context context) {
+        return AppearanceManager.isCoui(context)
+                ? com.auramusic.wiki.classic.coui.CouiMainActivity.class
+                : MainActivity.class;
+    }
+
     /** 点击通知回到「我的贡献」目的地 */
     private static PendingIntent contentIntent(Context context, int requestCode) {
-        return contentIntent(context, requestCode, null, 0, 0L);
+        return contentIntent(context, requestCode, null, null, 0, 0L);
     }
 
     /** 点击通知回到「我的贡献」，并带上可选的条目定位信息。 */
     private static PendingIntent contentIntent(Context context, int requestCode,
-                                               @Nullable String focusKey, int focusType,
+                                               @Nullable String focusKey,
+                                               @Nullable String focusName,
+                                               int focusType,
                                                long submitTime) {
-        Intent intent = new Intent(context, MainActivity.class);
+        Intent intent = new Intent(context, mainActivityClass(context));
         intent.putExtra(MainActivity.EXTRA_DESTINATION, MainActivity.DEST_CONTRIBUTIONS);
         if (focusKey != null && !focusKey.trim().isEmpty()) {
             intent.putExtra(MainActivity.EXTRA_FOCUS_KEY, focusKey.trim());
             intent.putExtra(MainActivity.EXTRA_FOCUS_TYPE, focusType);
             intent.putExtra(MainActivity.EXTRA_FOCUS_SUBMIT, submitTime);
+            if (focusName != null && !focusName.trim().isEmpty()) {
+                intent.putExtra(MainActivity.EXTRA_FOCUS_ALBUM, focusName.trim());
+            }
         }
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(context, requestCode, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -232,14 +246,16 @@ public final class NotificationHelper {
 
     /** 推送点击：按 route 决定落点，wiki 路由可携带查询词直接发起查询 */
     private static PendingIntent pushIntent(Context context, FcmPayload payload, int requestCode) {
-        Intent intent = new Intent(context, MainActivity.class);
+        Intent intent = new Intent(context, mainActivityClass(context));
         boolean wiki = FcmPayload.ROUTE_WIKI.equals(payload.route);
         intent.putExtra(MainActivity.EXTRA_DESTINATION,
                 wiki ? MainActivity.DEST_WIKI : MainActivity.DEST_CONTRIBUTIONS);
         if (wiki && payload.query != null) {
             intent.putExtra(MainActivity.EXTRA_SONG_QUERY, payload.query);
         }
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(context, requestCode, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }

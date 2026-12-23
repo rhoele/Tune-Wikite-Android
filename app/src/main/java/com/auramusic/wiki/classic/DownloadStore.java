@@ -200,6 +200,7 @@ final class DownloadStore {
                 if (!file.delete()) {
                     failed++;
                 } else {
+                    SoundCloudDownloadIndex.get(context).removeByFile(file);
                     ok++;
                 }
             } catch (Exception e) {
@@ -263,7 +264,9 @@ final class DownloadStore {
 
     /** 删除某一类的全部文件；返回是否全部删除成功。 */
     static boolean deleteAll(Context context, int kind) {
-        return deleteRecursive(dir(context, kind));
+        boolean ok = deleteRecursive(dir(context, kind));
+        SoundCloudDownloadIndex.get(context).clearKind(kind);
+        return ok;
     }
 
     private static boolean deleteRecursive(File file) {
@@ -395,6 +398,7 @@ final class DownloadStore {
                 long cutoff = System.currentTimeMillis() - AUTO_CLEAN_MIN_AGE_MS;
                 boolean ok = deleteStale(dir(app, KIND_COVER), cutoff);
                 ok &= deleteStale(dir(app, KIND_AUDIO), cutoff);
+                SoundCloudDownloadIndex.get(app).pruneMissing();
                 if (ok) {
                     prefs.edit().putLong(KEY_LAST_CLEAN, System.currentTimeMillis()).apply();
                 } else {

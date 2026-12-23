@@ -2233,6 +2233,12 @@ private fun SongEditorSheet(
                                     onClick = {
                                         if (tags.any { it.id == tag.id }) {
                                             tags.removeAll { it.id == tag.id }
+                                        } else if (tags.size >= 3) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                R.string.au_tag_limit,
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
                                         } else {
                                             tags.add(tag)
                                         }

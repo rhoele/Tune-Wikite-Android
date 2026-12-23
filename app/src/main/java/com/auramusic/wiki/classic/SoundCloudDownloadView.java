@@ -74,9 +74,20 @@ public class SoundCloudDownloadView extends FrameLayout {
     private MaterialCheckBox handoffCover;
     private MaterialCheckBox handoffAudio;
     private MaterialCheckBox handoffSource;
+    private MaterialCheckBox handoffAlbumTitle;
+    private MaterialCheckBox handoffReleaseDate;
+    private MaterialCheckBox handoffIntro;
     private MaterialButton retryButton;
     private MaterialButton stopButton;
     private LinearLayout failureList;
+    private LinearLayout directWarningList;
+    private View tracksCard;
+    private TextView tracksTitleView;
+    private TextView tracksSummaryView;
+    private MaterialButton tracksToggleButton;
+    private View tracksBody;
+    private LinearLayout tracksQuickBar;
+    private LinearLayout tracksListView;
     private LinearProgressIndicator progress;
     private Runnable retryAction;
     /** 用户请求停止当前下载：批量任务会在当前曲目结束后退出 */
@@ -88,13 +99,25 @@ public class SoundCloudDownloadView extends FrameLayout {
     private int taskSeq;
     private int resolveSeq;
     private int coverSeq;
+    private int cacheScanSeq;
     private boolean resolvingBusy;
     private boolean coverBusy;
     private boolean audioBusy;
     private java.util.concurrent.Future<?> resolveFuture;
     private java.util.concurrent.Future<?> coverFuture;
-    /** 最近一次批量下载失败的曲目（供逐首重下） */
-    private final List<SoundCloudSetClient.Track> failedTracks = new ArrayList<>();
+    /** 最近一次批量下载失败的曲目与原因（供逐首或批量重下） */
+    private final List<FailedItem> failedTracks = new ArrayList<>();
+    /** 本批或本地已存在但走了声云直连（低码率）的曲目 */
+    private final List<DirectItem> directFallbackTracks = new ArrayList<>();
+    /** 多曲目选曲状态 */
+    private static final int TRACK_PAGE_CHUNK = 25;
+    private boolean trackListExpanded;
+    private int visibleTrackLimit = TRACK_PAGE_CHUNK;
+    private boolean userUncheckedAudio;
+    private boolean syncingHandoffCheck;
+    private final java.util.Set<String> selectedTrackUrls = new java.util.LinkedHashSet<>();
+    private final java.util.Set<String> cachedTrackUrls = new java.util.HashSet<>();
+    private final java.util.Set<String> directTrackUrls = new java.util.HashSet<>();
 
     private SoundCloudApiClient.Track track;
     /** set（播放列表）解析结果；非空时下载与传入都按曲序处理多首。 */
@@ -102,6 +125,8 @@ public class SoundCloudDownloadView extends FrameLayout {
     /** 当前链接已解析出的下载结果（单曲 1 条，set 多条，顺序即曲序）。 */
     private final List<DownloadedTrack> downloadedTracks = new ArrayList<>();
     private File coverFile;
+    private int localAudioCount;
+    private boolean localCoverCached;
     private String selectedFormat = LucidaClient.FORMATS[0];
     private HandoffListener handoffListener;
     @Nullable
@@ -110,16 +135,58 @@ public class SoundCloudDownloadView extends FrameLayout {
     /** 上次成功解析的链接：换链接时清空上一批下载结果 */
     private String resolvedUrl = "";
 
-    /** 已下载的一首音频，保留标题用于交接给上传页。 */
+    /** 已下载的一首音频，保留曲序与溯源元数据用于交接给上传页。 */
     private static final class DownloadedTrack {
         final File file;
         final String title;
         final String artist;
+        final int trackNo;
+        final String trackUrl;
+        final long trackId;
+        final String genre;
+        final String releaseDate;
+        final String album;
+        final boolean directFallback;
 
-        DownloadedTrack(File file, String title, String artist) {
+        DownloadedTrack(File file, String title, String artist, int trackNo,
+                        String trackUrl, long trackId, String genre,
+                        String releaseDate, String album) {
+            this(file, title, artist, trackNo, trackUrl, trackId, genre, releaseDate, album, false);
+        }
+
+        DownloadedTrack(File file, String title, String artist, int trackNo,
+                        String trackUrl, long trackId, String genre,
+                        String releaseDate, String album, boolean directFallback) {
             this.file = file;
             this.title = title == null ? "" : title;
             this.artist = artist == null ? "" : artist;
+            this.trackNo = trackNo;
+            this.trackUrl = trackUrl == null ? "" : trackUrl;
+            this.trackId = trackId;
+            this.genre = genre == null ? "" : genre;
+            this.releaseDate = releaseDate == null ? "" : releaseDate;
+            this.album = album == null ? "" : album;
+            this.directFallback = directFallback;
+        }
+    }
+
+    private static final class FailedItem {
+        final SoundCloudSetClient.Track track;
+        final String reason;
+
+        FailedItem(SoundCloudSetClient.Track track, String reason) {
+            this.track = track;
+            this.reason = reason == null ? "" : reason;
+        }
+    }
+
+    private static final class DirectItem {
+        final SoundCloudSetClient.Track track;
+        final int trackNo;
+
+        DirectItem(SoundCloudSetClient.Track track, int trackNo) {
+            this.track = track;
+            this.trackNo = trackNo;
         }
     }
 
@@ -159,10 +226,36 @@ public class SoundCloudDownloadView extends FrameLayout {
         handoffCover = findViewById(R.id.cb_sc_handoff_cover);
         handoffAudio = findViewById(R.id.cb_sc_handoff_audio);
         handoffSource = findViewById(R.id.cb_sc_handoff_source);
+        handoffAlbumTitle = findViewById(R.id.cb_sc_handoff_album_title);
+        handoffReleaseDate = findViewById(R.id.cb_sc_handoff_release_date);
+        handoffIntro = findViewById(R.id.cb_sc_handoff_intro);
         retryButton = findViewById(R.id.btn_sc_retry);
         stopButton = findViewById(R.id.btn_sc_stop);
         failureList = findViewById(R.id.ll_sc_failures);
+        directWarningList = findViewById(R.id.ll_sc_direct_warning);
+        tracksCard = findViewById(R.id.card_sc_tracks);
+        tracksTitleView = findViewById(R.id.tv_sc_tracks_title);
+        tracksSummaryView = findViewById(R.id.tv_sc_tracks_summary);
+        tracksToggleButton = findViewById(R.id.btn_sc_tracks_toggle);
+        tracksBody = findViewById(R.id.ll_sc_tracks_body);
+        tracksQuickBar = findViewById(R.id.ll_sc_tracks_quick);
+        tracksListView = findViewById(R.id.ll_sc_tracks_list);
         progress = findViewById(R.id.pb_sc);
+        View tracksHeader = findViewById(R.id.row_sc_tracks_header);
+        OnClickListener toggleTracks = v -> {
+            HapticsManager.tap(v);
+            trackListExpanded = !trackListExpanded;
+            if (!trackListExpanded) {
+                visibleTrackLimit = TRACK_PAGE_CHUNK;
+            }
+            renderTrackPicker();
+        };
+        if (tracksHeader != null) {
+            tracksHeader.setOnClickListener(toggleTracks);
+        }
+        if (tracksToggleButton != null) {
+            tracksToggleButton.setOnClickListener(toggleTracks);
+        }
 
         String[] labels = new String[LucidaClient.FORMATS.length];
         for (int i = 0; i < labels.length; i++) {
@@ -172,8 +265,17 @@ public class SoundCloudDownloadView extends FrameLayout {
         formatInput.setAdapter(new FixedItemsAdapter(context, labels));
         formatInput.setThreshold(0);
         formatInput.setText(labels[0], false);
-        formatInput.setOnItemClickListener((parent, view, position, id) ->
-                selectedFormat = LucidaClient.FORMATS[position]);
+        formatInput.setOnItemClickListener((parent, view, position, id) -> {
+            selectedFormat = LucidaClient.FORMATS[position];
+            if (!busy) {
+                refreshLocalCacheAsync();
+            }
+        });
+        convertSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (!busy) {
+                refreshLocalCacheAsync();
+            }
+        });
 
         findViewById(R.id.btn_sc_paste).setOnClickListener(v -> {
             HapticsManager.tap(v);
@@ -196,8 +298,16 @@ public class SoundCloudDownloadView extends FrameLayout {
             transferToAlbum();
         });
         handoffCover.setOnCheckedChangeListener((buttonView, isChecked) -> updateHandoff());
-        handoffAudio.setOnCheckedChangeListener((buttonView, isChecked) -> updateHandoff());
+        handoffAudio.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (!syncingHandoffCheck && buttonView.isPressed()) {
+                userUncheckedAudio = !isChecked;
+            }
+            updateHandoff();
+        });
         handoffSource.setOnCheckedChangeListener((buttonView, isChecked) -> updateHandoff());
+        handoffAlbumTitle.setOnCheckedChangeListener((buttonView, isChecked) -> updateHandoff());
+        handoffReleaseDate.setOnCheckedChangeListener((buttonView, isChecked) -> updateHandoff());
+        handoffIntro.setOnCheckedChangeListener((buttonView, isChecked) -> updateHandoff());
         urlInput.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
@@ -359,16 +469,20 @@ public class SoundCloudDownloadView extends FrameLayout {
                             if (seq != resolveSeq) {
                                 return;
                             }
+                            boolean urlChanged = !url.equals(resolvedUrl);
                             resolvingBusy = false;
                             resetDownloadsIfUrlChanged(url);
                             set = result;
                             track = null;
+                            initDefaultSelectionForSet(result, urlChanged);
                             showSet(result);
+                            renderTrackPicker();
                             hideRetry();
                             syncBusyUi("已解析：" + result.title
                                     + " · " + result.totalCount + " 首"
                                     + (result.unavailableCount > 0
                                     ? "（" + result.unavailableCount + " 首不可用）" : ""));
+                            refreshLocalCacheAsync();
                         });
                         return;
                     }
@@ -387,8 +501,10 @@ public class SoundCloudDownloadView extends FrameLayout {
                     set = null;
                     track = resolved;
                     showTrack(resolved);
+                    renderTrackPicker();
                     hideRetry();
                     syncBusyUi("已解析：" + resolved.title);
+                    refreshLocalCacheAsync();
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -411,22 +527,37 @@ public class SoundCloudDownloadView extends FrameLayout {
         }
         resolvedUrl = url;
         downloadedTracks.clear();
+        localAudioCount = 0;
+        localCoverCached = false;
         coverFile = null;
         failedTracks.clear();
+        directFallbackTracks.clear();
+        selectedTrackUrls.clear();
+        cachedTrackUrls.clear();
+        directTrackUrls.clear();
+        trackListExpanded = false;
+        visibleTrackLimit = TRACK_PAGE_CHUNK;
+        userUncheckedAudio = false;
+        handoffAlbumTitle.setChecked(false);
+        handoffReleaseDate.setChecked(false);
+        handoffIntro.setChecked(false);
+        renderDirectWarning();
+        renderTrackPicker();
         renderFailures();
-        audioButton.setText(R.string.sc_action_download_audio);
+        updateActionLabels();
         updateHandoff();
     }
 
     private void showTrack(SoundCloudApiClient.Track t) {
         audioButton.setText(R.string.sc_action_download_audio);
         titleView.setText(TextUtils.isEmpty(t.title) ? t.url : t.title);
-        artistView.setVisibility(TextUtils.isEmpty(t.artist) ? View.GONE : View.VISIBLE);
-        artistView.setText(t.artist);
+        String artistLine = SoundCloudDownloadStatus.formatSingleArtistLine(t.artist, t.mainArtist);
+        artistView.setVisibility(TextUtils.isEmpty(artistLine) ? View.GONE : View.VISIBLE);
+        artistView.setText(artistLine);
         durationView.setVisibility(t.durationMs > 0 ? View.VISIBLE : View.GONE);
         durationView.setText(formatDuration(t.durationMs));
         MotionManager.fadeSlideIn(getContext(), titleView);
-        if (!TextUtils.isEmpty(t.artist)) {
+        if (!TextUtils.isEmpty(artistLine)) {
             MotionManager.fadeSlideIn(getContext(), artistView);
         }
         if (t.durationMs > 0) {
@@ -530,12 +661,16 @@ public class SoundCloudDownloadView extends FrameLayout {
                 File dir = DownloadStore.dir(getContext(), DownloadStore.KIND_COVER);
                 SoundCloudCoverClient.Result result =
                         SoundCloudCoverClient.fetch(url, fallback, dir, fallbackTitle);
+                SoundCloudDownloadIndex.get(getContext()).recordCover(
+                        result.file, url, fallback, result.variant,
+                        result.width, result.height, result.title);
                 DownloadStore.exportAsync(getContext(), DownloadStore.KIND_COVER, result.file);
                 main.post(() -> {
                     if (seq != coverSeq) {
                         return;
                     }
                     coverBusy = false;
+                    localCoverCached = true;
                     coverFile = result.file;
                     coverSourceView.setText(result.width + "×" + result.height
                             + (result.isOriginal() ? " · original" : " · " + result.variant)
@@ -543,6 +678,7 @@ public class SoundCloudDownloadView extends FrameLayout {
                             result.file.getName()));
                     loadPreviewFromFile(result.file);
                     hideRetry();
+                    updateActionLabels();
                     syncBusyUi(getContext().getString(R.string.sc_status_cover_ok,
                             result.file.getName()));
                     markHandoffAvailable(false, true);
@@ -585,32 +721,47 @@ public class SoundCloudDownloadView extends FrameLayout {
             toast(getContext().getString(R.string.sc_error_no_url));
             return;
         }
-        // set：逐首按曲序下载
+        if (audioBusy || coverBusy) {
+            return;
+        }
         if (set != null) {
             downloadSetAudio();
             return;
         }
         final boolean convert = convertSwitch.isChecked();
-        // 转换 WAV 需要可解码的容器，统一让 lucida 产出 m4a-aac-320
         final String lucidaFormat = convert ? "m4a-aac-320" : selectedFormat;
-        final String title = titleOf(track == null ? null : track.title, url);
-        final String artist = track == null ? "" : track.artist;
-        final AudioTagger.Tags tags = tagsFor(title, artist, track, null, 0);
-        setBusy(true, getContext().getString(R.string.sc_progress_audio, 0));
+        final SoundCloudApiClient.Track resolvedTrack = track;
+        final String targetUrl = (resolvedTrack != null && !TextUtils.isEmpty(resolvedTrack.url))
+                ? resolvedTrack.url : url;
+        final String title = titleOf(resolvedTrack == null ? null : resolvedTrack.title, targetUrl);
+        final String artist = resolvedTrack == null ? "" : resolvedTrack.artist;
+        final long trackId = resolvedTrack == null ? 0L : resolvedTrack.id;
+        final AudioTagger.Tags tags = tagsFor(title, artist, resolvedTrack, null, null, 0, targetUrl);
+        setProgressValue(null);
+        setBusy(true, "正在连接音源服务…");
         prepareNewTask();
         final int task = ++taskSeq;
-        // 每次单曲下载重新询问「是否允许直连兜底」
         SoundCloudDownloader.resetPrompt();
         executor.execute(() -> {
             try {
                 File dir = DownloadStore.dir(getContext(), DownloadStore.KIND_AUDIO);
-                File downloaded = SoundCloudDownloader.download(activity(), url, lucidaFormat, dir,
-                        title, tags,
+                SoundCloudDownloadIndex index = SoundCloudDownloadIndex.get(getContext());
+                String safeBase = index.resolveNonCollidingBaseName(dir, title, trackId, targetUrl, convert);
+                final java.util.concurrent.atomic.AtomicInteger lastPct =
+                        new java.util.concurrent.atomic.AtomicInteger(-1);
+                final java.util.concurrent.atomic.AtomicLong lastDone =
+                        new java.util.concurrent.atomic.AtomicLong(0L);
+                final java.util.concurrent.atomic.AtomicLong lastTotal =
+                        new java.util.concurrent.atomic.AtomicLong(-1L);
+                final java.util.concurrent.atomic.AtomicLong lastSpeed =
+                        new java.util.concurrent.atomic.AtomicLong(0L);
+                SoundCloudDownloader.DownloadResult dlRes = SoundCloudDownloader.downloadWithResult(
+                        activity(), targetUrl, lucidaFormat, dir, safeBase, tags,
                         new SoundCloudDownloader.Progress() {
                             @Override
                             public void onStatus(String text) {
                                 main.post(() -> {
-                                    if (task != taskSeq) {
+                                    if (task != taskSeq || cancelRequested.get()) {
                                         return;
                                     }
                                     statusView.setText(text);
@@ -619,19 +770,45 @@ public class SoundCloudDownloadView extends FrameLayout {
 
                             @Override
                             public void onPercent(int percent) {
+                                int p = Math.max(0, Math.min(100, percent));
+                                lastPct.set(p);
                                 main.post(() -> {
-                                    if (task != taskSeq) {
+                                    if (task != taskSeq || cancelRequested.get()) {
                                         return;
                                     }
-                                    statusView.setText(getContext().getString(
-                                            R.string.sc_progress_audio, percent));
+                                    setProgressValue(p);
+                                    statusView.setText(SoundCloudDownloadStatus.formatSingleTransfer(
+                                            p, lastDone.get(), lastTotal.get(), lastSpeed.get()));
                                 });
                             }
-                        }, cancelRequested);
+
+                            @Override
+                            public void onTransfer(long done, long totalBytes, long bytesPerSec) {
+                                lastDone.set(done);
+                                lastTotal.set(totalBytes);
+                                lastSpeed.set(bytesPerSec);
+                                int p = totalBytes > 0L
+                                        ? (int) Math.min(100L, done * 100L / totalBytes)
+                                        : lastPct.get();
+                                main.post(() -> {
+                                    if (task != taskSeq || cancelRequested.get()) {
+                                        return;
+                                    }
+                                    if (p >= 0) {
+                                        setProgressValue(p);
+                                    }
+                                    statusView.setText(SoundCloudDownloadStatus.formatSingleTransfer(
+                                            p, done, totalBytes, bytesPerSec));
+                                });
+                            }
+                        }, cancelRequested, null);
+                final boolean usedDirect = dlRes.directFallback;
+                File downloaded = dlRes.file;
                 File result = downloaded;
                 if (convert) {
                     main.post(() -> {
-                        if (task == taskSeq) {
+                        if (task == taskSeq && !cancelRequested.get()) {
+                            setProgressValue(null);
                             statusView.setText(R.string.sc_progress_convert);
                         }
                     });
@@ -639,23 +816,46 @@ public class SoundCloudDownloadView extends FrameLayout {
                             stripExt(downloaded.getName()) + "-32bit.wav");
                     result = PcmWavConverter.toWav32(downloaded, wav,
                             text -> main.post(() -> {
-                                if (task == taskSeq) {
+                                if (task == taskSeq && !cancelRequested.get()) {
                                     statusView.setText(text);
                                 }
-                            }));
+                            }), cancelRequested);
+                    if (!cancelRequested.get()) {
+                        main.post(() -> {
+                            if (task == taskSeq && !cancelRequested.get()) {
+                                statusView.setText("正在写入 WAV 元数据…");
+                            }
+                        });
+                        AudioTagger.write(result, tags);
+                    }
                 }
                 final File finalFile = result;
+                index.recordTrack(finalFile, trackId, targetUrl, "", lucidaFormat, convert, tags, usedDirect);
                 DownloadStore.exportAsync(getContext(), DownloadStore.KIND_AUDIO, finalFile);
                 main.post(() -> {
                     if (task != taskSeq) {
                         return;
                     }
                     downloadedTracks.clear();
-                    downloadedTracks.add(new DownloadedTrack(finalFile, title, artist));
+                    downloadedTracks.add(new DownloadedTrack(
+                            finalFile, title, artist, 1, targetUrl, trackId,
+                            resolvedTrack == null ? "" : resolvedTrack.genre,
+                            resolvedTrack == null ? "" : resolvedTrack.releaseDate, "", usedDirect));
+                    localAudioCount = 1;
+                    cachedTrackUrls.clear();
+                    cachedTrackUrls.add(targetUrl);
+                    directTrackUrls.clear();
+                    if (usedDirect) {
+                        directTrackUrls.add(targetUrl);
+                    }
                     hideRetry();
-                    setBusy(false, getContext().getString(convert
+                    updateActionLabels();
+                    updateSingleTrackDurationLine(resolvedTrack);
+                    String baseStatus = getContext().getString(convert
                             ? R.string.sc_status_convert_ok : R.string.sc_status_audio_ok,
-                            finalFile.getName()));
+                            finalFile.getName());
+                    setBusy(false, usedDirect
+                            ? baseStatus + "（本次走了声云直连低码率，可点「重下音频」再试 lucida）" : baseStatus);
                     markHandoffAvailable(true, false);
                 });
             } catch (Exception e) {
@@ -665,7 +865,6 @@ public class SoundCloudDownloadView extends FrameLayout {
                         return;
                     }
                     if (cancelled) {
-                        // 用户主动停止：明确告知已结束，并恢复可操作状态
                         setBusy(false, getContext().getString(R.string.sc_status_stopped));
                         hideRetry();
                         return;
@@ -678,7 +877,7 @@ public class SoundCloudDownloadView extends FrameLayout {
         });
     }
 
-    /** 批量下载 set 里的全部曲目；单首失败不中断，最后汇总失败清单并支持逐首重下。 */
+    /** 批量下载 set 里已勾选的曲目：自动精准复用本地已下载曲目（所选全部已下载时执行重下），跨曲目复用 BatchSession 并标记直连降级。 */
     private void downloadSetAudio() {
         final SoundCloudSetClient.Set current = set;
         if (current == null || current.tracks.isEmpty()) {
@@ -690,171 +889,448 @@ public class SoundCloudDownloadView extends FrameLayout {
         final int total = current.tracks.size();
         final int downloadable = Math.max(0, total - current.previewCount);
         if (downloadable == 0) {
-            // 全部是 SNIP：SoundCloud 只下发试听片段，提前给出可读的原因
             toast(getContext().getString(R.string.sc_status_set_all_preview, current.previewCount));
             return;
         }
-        if (current.unavailableCount > 0 || current.previewCount > 0) {
+        final List<SoundCloudSetClient.Track> targetTracks = new ArrayList<>();
+        final List<Integer> targetTrackNos = new ArrayList<>();
+        final boolean multiTrack = SoundCloudDownloadStatus.isMultiTrackSet(current);
+        int orderCursor = 0;
+        for (SoundCloudSetClient.Track item : current.tracks) {
+            if (item.previewOnly) {
+                continue;
+            }
+            orderCursor++;
+            if (!multiTrack || selectedTrackUrls.contains(item.url)) {
+                targetTracks.add(item);
+                targetTrackNos.add(orderCursor);
+            }
+        }
+        if (targetTracks.isEmpty()) {
+            toast("请先展开曲目列表勾选至少一首曲目");
+            return;
+        }
+        final int targetCount = targetTracks.size();
+        final boolean isFullSet = targetCount == downloadable;
+        if (isFullSet && (current.unavailableCount > 0 || current.previewCount > 0)) {
             toast(getContext().getString(R.string.sc_status_set_filtered,
                     total, current.unavailableCount, current.previewCount, downloadable));
         }
         prepareNewTask();
-        // 每批 set 只询问一次「是否允许直连兜底」
         SoundCloudDownloader.resetPrompt();
-        setBusy(true, getContext().getString(R.string.sc_progress_set, 0, downloadable, 0));
+        setProgressValue(0);
+        setBusy(true, getContext().getString(R.string.sc_progress_set, 0, targetCount, 0));
         final int task = ++taskSeq;
         executor.execute(() -> {
             File dir = DownloadStore.dir(getContext(), DownloadStore.KIND_AUDIO);
-            List<DownloadedTrack> out = new ArrayList<>();
-            List<SoundCloudSetClient.Track> failed = new ArrayList<>();
-            int skippedPreview = 0;
-            int processed = 0;
-            boolean stopped = false;
-            for (int i = 0; i < total; i++) {
-                if (stopRequested || cancelRequested.get()) {
-                    stopped = true;
-                    break;
-                }
-                final SoundCloudSetClient.Track item = current.tracks.get(i);
+            SoundCloudDownloadIndex index = SoundCloudDownloadIndex.get(getContext());
+            java.util.Map<String, SoundCloudDownloadIndex.TrackEntry> cachedByUrl = new java.util.HashMap<>();
+            for (SoundCloudSetClient.Track item : current.tracks) {
                 if (item.previewOnly) {
-                    // 仅试听曲目没有完整音源，直接跳过，避免计入下载失败
-                    skippedPreview++;
                     continue;
                 }
-                final int index = ++processed;
-                final String trackTitle = titleOf(item.title, item.url);
-                // 实时显示当前正在下载的曲目名称
-                main.post(() -> {
-                    if (task != taskSeq) {
-                        return;
-                    }
-                    statusView.setText(getContext().getString(
-                            R.string.sc_progress_set_current, trackTitle, index, downloadable));
-                });
-                try {
-                    // 前缀序号既保证文件顺序，也避免同名曲目互相覆盖
-                    String fileName = String.format(Locale.CHINA, "%02d - %s", index, trackTitle);
-                    AudioTagger.Tags tags = tagsFor(trackTitle, item.artist, null, current, index);
-                    File downloaded = SoundCloudDownloader.download(activity(), item.url,
-                            lucidaFormat, dir, fileName, tags,
-                            new SoundCloudDownloader.Progress() {
-                                @Override
-                                public void onStatus(String text) {
-                                    main.post(() -> {
-                                        if (task != taskSeq) {
-                                            return;
-                                        }
-                                        statusView.setText(getContext().getString(
-                                                R.string.sc_progress_set_current,
-                                                trackTitle, index, downloadable));
-                                    });
-                                }
+                SoundCloudDownloadIndex.TrackEntry hit =
+                        index.findTrack(item.id, item.url, lucidaFormat, convert, dir);
+                if (hit != null && hit.file().isFile()) {
+                    cachedByUrl.put(item.url, hit);
+                }
+            }
+            int cachedInTargets = 0;
+            for (SoundCloudSetClient.Track item : targetTracks) {
+                if (cachedByUrl.containsKey(item.url)) {
+                    cachedInTargets++;
+                }
+            }
+            boolean reuseCached = cachedInTargets > 0 && cachedInTargets < targetCount;
 
-                                @Override
-                                public void onPercent(int percent) {
-                                    main.post(() -> {
-                                        if (task != taskSeq) {
-                                            return;
-                                        }
-                                        statusView.setText(
-                                                getContext().getString(R.string.sc_progress_set_current,
-                                                        trackTitle, index, downloadable)
-                                                        + " · " + percent + "%");
-                                    });
-                                }
-                            }, cancelRequested);
-                    File result = downloaded;
-                    if (convert) {
-                        File wav = new File(downloaded.getParentFile(),
-                                stripExt(downloaded.getName()) + "-32bit.wav");
-                        result = PcmWavConverter.toWav32(downloaded, wav, null);
+            List<DownloadedTrack> out = new ArrayList<>();
+            List<FailedItem> failed = new ArrayList<>();
+            int newlyDownloaded = 0;
+            int reusedLocal = 0;
+            boolean stopped = false;
+
+            try (SoundCloudDownloader.BatchSession batchSession = new SoundCloudDownloader.BatchSession()) {
+                for (int i = 0; i < targetCount; i++) {
+                    if (stopRequested || cancelRequested.get()) {
+                        stopped = true;
+                        break;
                     }
-                    out.add(new DownloadedTrack(result, item.title, item.artist));
-                    DownloadStore.exportAsync(getContext(), DownloadStore.KIND_AUDIO, result);
-                } catch (Exception e) {
-                    failed.add(item);
+                    final SoundCloudSetClient.Track item = targetTracks.get(i);
+                    final int albumTrackNo = targetTrackNos.get(i);
+                    final int stepIdx = i + 1;
+                    final String trackTitle = titleOf(item.title, item.url);
+                    final SoundCloudDownloadIndex.TrackEntry cachedHit =
+                            reuseCached ? cachedByUrl.get(item.url) : null;
+                    if (cachedHit != null && cachedHit.file().isFile()) {
+                        reusedLocal++;
+                        out.add(new DownloadedTrack(
+                                cachedHit.file(),
+                                TextUtils.isEmpty(item.title) ? trackTitle : item.title,
+                                item.artist, albumTrackNo, item.url, item.id,
+                                TextUtils.isEmpty(item.genre) ? current.genre : item.genre,
+                                TextUtils.isEmpty(item.releaseDate) ? current.releaseDate : item.releaseDate,
+                                current.title, cachedHit.directFallback));
+                        final int doneNow = newlyDownloaded + reusedLocal;
+                        final int reusedNow = reusedLocal;
+                        final int failedNow = failed.size();
+                        main.post(() -> {
+                            if (task != taskSeq || cancelRequested.get()) {
+                                return;
+                            }
+                            setProgressValue(Math.min(100, stepIdx * 100 / targetCount));
+                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                    trackTitle, stepIdx, targetCount, "已存在本地，自动跳过",
+                                    doneNow, reusedNow, failedNow));
+                        });
+                        continue;
+                    }
+
+                    final int doneBefore = newlyDownloaded + reusedLocal;
+                    final int reusedBefore = reusedLocal;
+                    final int failedBefore = failed.size();
+                    main.post(() -> {
+                        if (task != taskSeq || cancelRequested.get()) {
+                            return;
+                        }
+                        setProgressValue(Math.min(99, (stepIdx - 1) * 100 / targetCount));
+                        statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                trackTitle, stepIdx, targetCount, "准备下载…",
+                                doneBefore, reusedBefore, failedBefore));
+                    });
+                    try {
+                        String desiredBase = String.format(Locale.CHINA, "%02d - %s", albumTrackNo, trackTitle);
+                        String safeBase = index.resolveNonCollidingBaseName(
+                                dir, desiredBase, item.id, item.url, convert);
+                        AudioTagger.Tags tags = tagsFor(trackTitle, item.artist, null, current, item,
+                                albumTrackNo, item.url);
+                        final java.util.concurrent.atomic.AtomicInteger lastPct =
+                                new java.util.concurrent.atomic.AtomicInteger(-1);
+                        final java.util.concurrent.atomic.AtomicLong lastDone =
+                                new java.util.concurrent.atomic.AtomicLong(0L);
+                        final java.util.concurrent.atomic.AtomicLong lastTotal =
+                                new java.util.concurrent.atomic.AtomicLong(-1L);
+                        final java.util.concurrent.atomic.AtomicLong lastSpeed =
+                                new java.util.concurrent.atomic.AtomicLong(0L);
+                        SoundCloudDownloader.DownloadResult dlRes = SoundCloudDownloader.downloadWithResult(
+                                activity(), item.url, lucidaFormat, dir, safeBase, tags,
+                                new SoundCloudDownloader.Progress() {
+                                    @Override
+                                    public void onStatus(String text) {
+                                        main.post(() -> {
+                                            if (task != taskSeq || cancelRequested.get()) {
+                                                return;
+                                            }
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, stepIdx, targetCount, text,
+                                                    doneBefore, reusedBefore, failedBefore));
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onPercent(int percent) {
+                                        int p = Math.max(0, Math.min(100, percent));
+                                        lastPct.set(p);
+                                        main.post(() -> {
+                                            if (task != taskSeq || cancelRequested.get()) {
+                                                return;
+                                            }
+                                            int combined = Math.min(100,
+                                                    ((stepIdx - 1) * 100 + p) / targetCount);
+                                            setProgressValue(combined);
+                                            String detail = SoundCloudDownloadStatus.formatTransferDetail(
+                                                    p, lastDone.get(), lastTotal.get(), lastSpeed.get());
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, stepIdx, targetCount, "下载中 " + detail,
+                                                    doneBefore, reusedBefore, failedBefore));
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onTransfer(long done, long totalBytes, long bytesPerSec) {
+                                        lastDone.set(done);
+                                        lastTotal.set(totalBytes);
+                                        lastSpeed.set(bytesPerSec);
+                                        int p = totalBytes > 0L
+                                                ? (int) Math.min(100L, done * 100L / totalBytes)
+                                                : lastPct.get();
+                                        main.post(() -> {
+                                            if (task != taskSeq || cancelRequested.get()) {
+                                                return;
+                                            }
+                                            if (p >= 0) {
+                                                int combined = Math.min(100,
+                                                        ((stepIdx - 1) * 100 + p) / targetCount);
+                                                setProgressValue(combined);
+                                            }
+                                            String detail = SoundCloudDownloadStatus.formatTransferDetail(
+                                                    p, done, totalBytes, bytesPerSec);
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, stepIdx, targetCount, "下载中 " + detail,
+                                                    doneBefore, reusedBefore, failedBefore));
+                                        });
+                                    }
+                                }, cancelRequested, batchSession);
+                        final boolean usedDirect = dlRes.directFallback;
+                        File downloaded = dlRes.file;
+                        File result = downloaded;
+                        if (convert) {
+                            main.post(() -> {
+                                if (task == taskSeq && !cancelRequested.get()) {
+                                    statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                            trackTitle, stepIdx, targetCount, "正在解码音频…",
+                                            doneBefore, reusedBefore, failedBefore));
+                                }
+                            });
+                            File wav = new File(downloaded.getParentFile(),
+                                    stripExt(downloaded.getName()) + "-32bit.wav");
+                            result = PcmWavConverter.toWav32(downloaded, wav,
+                                    text -> main.post(() -> {
+                                        if (task == taskSeq && !cancelRequested.get()) {
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, stepIdx, targetCount, text,
+                                                    doneBefore, reusedBefore, failedBefore));
+                                        }
+                                    }), cancelRequested);
+                            if (!cancelRequested.get()) {
+                                main.post(() -> {
+                                    if (task == taskSeq && !cancelRequested.get()) {
+                                        statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                trackTitle, stepIdx, targetCount, "正在写入 WAV 元数据…",
+                                                doneBefore, reusedBefore, failedBefore));
+                                    }
+                                });
+                                AudioTagger.write(result, tags);
+                            }
+                        }
+                        if (cancelRequested.get() || stopRequested) {
+                            stopped = true;
+                            break;
+                        }
+                        index.recordTrack(result, item.id, item.url, current.url,
+                                lucidaFormat, convert, tags, usedDirect);
+                        newlyDownloaded++;
+                        out.add(new DownloadedTrack(
+                                result,
+                                TextUtils.isEmpty(item.title) ? trackTitle : item.title,
+                                item.artist, albumTrackNo, item.url, item.id,
+                                TextUtils.isEmpty(item.genre) ? current.genre : item.genre,
+                                TextUtils.isEmpty(item.releaseDate) ? current.releaseDate : item.releaseDate,
+                                current.title, usedDirect));
+                        DownloadStore.exportAsync(getContext(), DownloadStore.KIND_AUDIO, result);
+                    } catch (Exception e) {
+                        if (stopRequested || cancelRequested.get()) {
+                            stopped = true;
+                            break;
+                        }
+                        failed.add(new FailedItem(item, compactError(e)));
+                    }
                 }
             }
             final int failedCount = failed.size();
-            final int previewSkipped = skippedPreview;
-            final int processedCount = processed;
+            final int previewSkipped = isFullSet ? current.previewCount : 0;
+            final int newlyCount = newlyDownloaded;
+            final int reusedCount = reusedLocal;
+            final int remaining = Math.max(0, targetCount - (newlyCount + reusedCount + failedCount));
             final boolean wasStopped = stopped;
+            java.util.Map<String, DownloadedTrack> mergedByUrl = new java.util.LinkedHashMap<>();
+            int posAll = 0;
+            for (SoundCloudSetClient.Track item : current.tracks) {
+                if (item.previewOnly) {
+                    continue;
+                }
+                posAll++;
+                SoundCloudDownloadIndex.TrackEntry hit = cachedByUrl.get(item.url);
+                if (hit != null && hit.file().isFile()) {
+                    mergedByUrl.put(item.url, new DownloadedTrack(
+                            hit.file(),
+                            TextUtils.isEmpty(item.title) ? titleOf(item.title, item.url) : item.title,
+                            item.artist, posAll, item.url, item.id,
+                            TextUtils.isEmpty(item.genre) ? current.genre : item.genre,
+                            TextUtils.isEmpty(item.releaseDate) ? current.releaseDate : item.releaseDate,
+                            current.title, hit.directFallback));
+                }
+            }
+            for (DownloadedTrack d : out) {
+                mergedByUrl.put(d.trackUrl, d);
+            }
+            final List<DownloadedTrack> allReady = new ArrayList<>(mergedByUrl.values());
+            java.util.Collections.sort(allReady, (a, b) -> Integer.compare(a.trackNo, b.trackNo));
+            int batchDirect = 0;
+            for (DownloadedTrack d : out) {
+                if (d.directFallback) {
+                    batchDirect++;
+                }
+            }
+            final int batchDirectCount = batchDirect;
             main.post(() -> {
                 if (task != taskSeq) {
                     return;
                 }
                 downloadedTracks.clear();
-                downloadedTracks.addAll(out);
+                downloadedTracks.addAll(allReady);
+                syncTrackCacheAndDirectLists(current);
                 failedTracks.clear();
                 failedTracks.addAll(failed);
                 renderFailures();
+                renderDirectWarning();
+                renderTrackPicker();
                 hideRetry();
-                if (wasStopped) {
-                    setBusy(false, getContext().getString(R.string.sc_status_stopped_partial,
-                            out.size(), Math.max(0, downloadable - processedCount)));
-                    markHandoffAvailable(!out.isEmpty(), false);
-                    return;
+                updateActionLabels();
+                String summary = SoundCloudDownloadStatus.formatSetSummary(
+                        out.size(), newlyCount, reusedCount, failedCount,
+                        previewSkipped, wasStopped, remaining, batchDirectCount);
+                setBusy(false, summary);
+                if (!wasStopped && out.isEmpty() && failedCount > 0) {
+                    showRetry(this::downloadSetAudio);
                 }
-                if (out.isEmpty()) {
-                    if (previewSkipped > 0) {
-                        setBusy(false, getContext().getString(
-                                R.string.sc_status_set_all_preview, previewSkipped));
-                    } else {
-                        setBusy(false, getContext().getString(R.string.sc_audio_failed, ""));
-                        // 整批都失败：重试应该重下整批，而不是退化成单曲下载
-                        showRetry(this::downloadSetAudio);
-                    }
-                    return;
+                if (!handoffTracksSnapshot().isEmpty()) {
+                    markHandoffAvailable(true, false);
                 }
-                String status;
-                if (failedCount == 0 && previewSkipped == 0) {
-                    status = getContext().getString(R.string.sc_status_set_ok, out.size());
-                } else if (failedCount == 0) {
-                    status = getContext().getString(R.string.sc_status_set_preview_partial,
-                            out.size(), previewSkipped);
-                } else {
-                    status = getContext().getString(R.string.sc_status_set_partial,
-                            out.size(), failedCount + previewSkipped);
-                }
-                setBusy(false, status);
-                markHandoffAvailable(true, false);
             });
         });
     }
 
+    private List<DownloadedTrack> handoffTracksSnapshot() {
+        return SoundCloudDownloadStatus.filterSelectedHandoff(
+                downloadedTracks,
+                SoundCloudDownloadStatus.isMultiTrackSet(set),
+                selectedTrackUrls,
+                item -> item.trackUrl);
+    }
+
+    private String resolvedAlbumTitle() {
+        if (set != null && !TextUtils.isEmpty(set.title)) {
+            return set.title.trim();
+        }
+        if (track != null && !TextUtils.isEmpty(track.title)) {
+            return track.title.trim();
+        }
+        return "";
+    }
+
+    private String resolvedReleaseDate() {
+        String raw = "";
+        if (set != null) {
+            raw = set.releaseDate;
+            if (TextUtils.isEmpty(raw)) {
+                for (SoundCloudSetClient.Track t : set.tracks) {
+                    if (!TextUtils.isEmpty(t.releaseDate)) {
+                        raw = t.releaseDate;
+                        break;
+                    }
+                }
+            }
+        } else if (track != null) {
+            raw = track.releaseDate;
+        }
+        return SoundCloudDownloadStatus.normalizeDateOnly(raw);
+    }
+
+    private boolean isMultiTrackIntro() {
+        return set != null && set.tracks.size() > 1;
+    }
+
+    private String resolvedDescription() {
+        if (set != null) {
+            if (set.tracks.size() <= 1) {
+                if (!TextUtils.isEmpty(set.description)) {
+                    return set.description;
+                }
+                if (!set.tracks.isEmpty() && !TextUtils.isEmpty(set.tracks.get(0).description)) {
+                    return set.tracks.get(0).description;
+                }
+                return "";
+            }
+            return set.description == null ? "" : set.description;
+        }
+        return track != null && track.description != null ? track.description : "";
+    }
+
     private void transferToAlbum() {
-        boolean hasAudio = !downloadedTracks.isEmpty();
+        List<DownloadedTrack> readyTracks = handoffTracksSnapshot();
+        boolean hasAudio = !readyTracks.isEmpty();
         boolean hasCover = coverFile != null && coverFile.isFile();
         boolean hasSource = !TextUtils.isEmpty(currentUrl());
+        String resolvedTitle = resolvedAlbumTitle();
+        String resolvedDate = resolvedReleaseDate();
+        String resolvedDesc = resolvedDescription();
+        boolean hasTitle = !TextUtils.isEmpty(resolvedTitle);
+        boolean hasDate = !TextUtils.isEmpty(resolvedDate);
+        boolean hasDesc = !TextUtils.isEmpty(resolvedDesc);
         boolean wantAudio = handoffAudio.isChecked() && hasAudio;
         boolean wantCover = handoffCover.isChecked() && hasCover;
         boolean wantSource = handoffSource.isChecked() && hasSource;
-        if (!wantAudio && !wantCover && !wantSource) {
+        boolean wantTitle = handoffAlbumTitle.isChecked() && hasTitle;
+        boolean wantDate = handoffReleaseDate.isChecked() && hasDate;
+        boolean wantDesc = handoffIntro.isChecked() && hasDesc;
+        if (!wantAudio && !wantCover && !wantSource && !wantTitle && !wantDate && !wantDesc) {
             toast(getContext().getString(R.string.sc_handoff_none));
             return;
         }
         List<TransferStash.Track> tracks = new ArrayList<>();
         if (wantAudio) {
-            // 顺序即曲序：上传页按该顺序追加并重新编号
-            for (DownloadedTrack item : downloadedTracks) {
-                tracks.add(new TransferStash.Track(item.file, item.title, item.artist));
+            for (DownloadedTrack item : readyTracks) {
+                tracks.add(new TransferStash.Track(item.file, item.title, item.artist,
+                        item.album, item.genre, item.releaseDate, item.trackNo,
+                        item.trackUrl, item.trackId));
             }
         }
+        String albumArtist = set != null ? set.artist : (track != null ? track.artist : "");
+        String genre = set != null ? set.genre : (track != null ? track.genre : "");
         TransferStash.put(tracks, wantCover ? coverFile : null,
-                wantSource ? currentUrl() : "");
+                wantSource ? currentUrl() : "",
+                wantTitle ? resolvedTitle : "",
+                albumArtist,
+                wantDate ? resolvedDate : "",
+                genre,
+                wantDesc ? resolvedDesc : "");
         if (handoffListener != null) {
             handoffListener.onTransferToAlbum();
         }
     }
 
-    /** 勾选项与已下载文件联动：内容不存在时禁用并取消勾选。 */
+    /** 勾选项与已下载文件/已解析元数据联动：内容不存在时禁用并取消勾选。 */
     private void updateHandoff() {
-        boolean hasAudio = !downloadedTracks.isEmpty();
+        List<DownloadedTrack> readyTracks = handoffTracksSnapshot();
+        boolean hasAudio = !readyTracks.isEmpty();
         boolean hasCover = coverFile != null && coverFile.isFile();
         boolean hasSource = !TextUtils.isEmpty(currentUrl());
+        String resolvedTitle = resolvedAlbumTitle();
+        String resolvedDate = resolvedReleaseDate();
+        String resolvedDesc = resolvedDescription();
+        boolean hasTitle = !TextUtils.isEmpty(resolvedTitle);
+        boolean hasDate = !TextUtils.isEmpty(resolvedDate);
+        boolean hasDesc = !TextUtils.isEmpty(resolvedDesc);
+
+        String audioHandoffLabel;
+        if (hasAudio) {
+            audioHandoffLabel = getContext().getString(R.string.sc_handoff_audio)
+                    + "（已就绪 " + readyTracks.size() + " 首）";
+        } else if (SoundCloudDownloadStatus.isMultiTrackSet(set) && localAudioCount > 0) {
+            audioHandoffLabel = getContext().getString(R.string.sc_handoff_audio)
+                    + "（" + getContext().getString(R.string.sc_handoff_audio_selected_not_ready) + "）";
+        } else {
+            audioHandoffLabel = getContext().getString(R.string.sc_handoff_audio);
+        }
+        handoffAudio.setText(audioHandoffLabel);
+        String titleBase = getContext().getString(R.string.sc_handoff_album_title);
+        handoffAlbumTitle.setText(hasTitle
+                ? titleBase + "（" + SoundCloudDownloadStatus.compactTitle(resolvedTitle, 20) + "）"
+                : titleBase);
+        String dateBase = getContext().getString(R.string.sc_handoff_release_date);
+        handoffReleaseDate.setText(hasDate ? dateBase + "（" + resolvedDate + "）" : dateBase);
+        String introBase = getContext().getString(isMultiTrackIntro()
+                ? R.string.sc_handoff_intro_album : R.string.sc_handoff_intro_single);
+        handoffIntro.setText(hasDesc
+                ? introBase + "（" + SoundCloudDownloadStatus.compactTitle(resolvedDesc, 18) + "）"
+                : introBase);
+
         handoffAudio.setEnabled(hasAudio && !busy);
         handoffCover.setEnabled(hasCover && !busy);
         handoffSource.setEnabled(hasSource && !busy);
+        handoffAlbumTitle.setEnabled(hasTitle && !busy);
+        handoffReleaseDate.setEnabled(hasDate && !busy);
+        handoffIntro.setEnabled(hasDesc && !busy);
         if (!hasAudio) {
             handoffAudio.setChecked(false);
         }
@@ -864,16 +1340,31 @@ public class SoundCloudDownloadView extends FrameLayout {
         if (!hasSource) {
             handoffSource.setChecked(false);
         }
+        if (!hasTitle) {
+            handoffAlbumTitle.setChecked(false);
+        }
+        if (!hasDate) {
+            handoffReleaseDate.setChecked(false);
+        }
+        if (!hasDesc) {
+            handoffIntro.setChecked(false);
+        }
         boolean canTransfer = (hasAudio && handoffAudio.isChecked())
                 || (hasCover && handoffCover.isChecked())
-                || (hasSource && handoffSource.isChecked());
+                || (hasSource && handoffSource.isChecked())
+                || (hasTitle && handoffAlbumTitle.isChecked())
+                || (hasDate && handoffReleaseDate.isChecked())
+                || (hasDesc && handoffIntro.isChecked());
         handoffButton.setEnabled(!busy && canTransfer);
     }
 
     /** 新文件下载完成后恢复默认勾选，保证「下载完即可传入」。 */
     private void markHandoffAvailable(boolean audio, boolean cover) {
         if (audio) {
+            userUncheckedAudio = false;
+            syncingHandoffCheck = true;
             handoffAudio.setChecked(true);
+            syncingHandoffCheck = false;
         }
         if (cover) {
             handoffCover.setChecked(true);
@@ -886,22 +1377,38 @@ public class SoundCloudDownloadView extends FrameLayout {
         syncBusyUi(status);
     }
 
+    private void setProgressValue(@Nullable Integer percent) {
+        if (progress == null) {
+            return;
+        }
+        if (percent == null) {
+            if (!progress.isIndeterminate()) {
+                boolean wasVisible = progress.getVisibility() == View.VISIBLE;
+                progress.setVisibility(View.INVISIBLE);
+                progress.setIndeterminate(true);
+                if (wasVisible) {
+                    progress.show();
+                }
+            }
+        } else {
+            int clamped = Math.max(0, Math.min(100, percent));
+            progress.setProgressCompat(clamped, true);
+        }
+    }
+
     private void syncBusyUi(String status) {
         boolean anyBusy = resolvingBusy || coverBusy || audioBusy;
         busy = anyBusy;
-        // 进度条始终占位（INVISIBLE 而非 GONE）：开始 / 结束下载时页面不再上下跳动，
-        // 淡入淡出由进度指示器自身的 show / hide 动画完成。
         if (anyBusy) {
             progress.show();
         } else {
             progress.hide();
         }
         coverButton.setEnabled(!coverBusy && !audioBusy);
-        audioButton.setEnabled(!audioBusy);
-        formatInput.setEnabled(!audioBusy);
-        convertSwitch.setEnabled(!audioBusy);
+        audioButton.setEnabled(!audioBusy && !coverBusy);
+        formatInput.setEnabled(!audioBusy && !coverBusy);
+        convertSwitch.setEnabled(!audioBusy && !coverBusy);
         if (anyBusy) {
-            // 下载/解析中只给「停止」：用户看到卡住时可立刻取消
             retryAction = null;
             MotionManager.animateVisibility(getContext(), retryButton, false);
             MotionManager.animateVisibility(getContext(), stopButton, true);
@@ -911,6 +1418,10 @@ public class SoundCloudDownloadView extends FrameLayout {
         if (!TextUtils.isEmpty(status)) {
             statusView.setText(status);
         }
+        renderFailures();
+        renderDirectWarning();
+        renderTrackPicker();
+        updateActionLabels();
         updateHandoff();
     }
 
@@ -980,7 +1491,92 @@ public class SoundCloudDownloadView extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
-    /** 渲染批量下载的失败清单：每行一首歌 + 单独重下按钮。 */
+    /** 渲染批量下载的失败清单：支持一键重试全部失败，每行展示曲名、失败原因与单独重下按钮。 */
+    private android.graphics.Typeface displayTypeface;
+    private android.graphics.Typeface displayMediumTypeface;
+    private boolean displayFontLoaded;
+
+    @Nullable
+    private android.graphics.Typeface displayFont() {
+        if (!displayFontLoaded) {
+            displayFontLoaded = true;
+            try {
+                displayTypeface = androidx.core.content.res.ResourcesCompat.getFont(
+                        getContext(), R.font.app_display);
+                if (displayTypeface != null) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        displayMediumTypeface = android.graphics.Typeface.create(
+                                displayTypeface, 500, false);
+                    } else {
+                        displayMediumTypeface = android.graphics.Typeface.create(
+                                displayTypeface, android.graphics.Typeface.BOLD);
+                    }
+                }
+            } catch (Exception ignored) {
+                displayTypeface = null;
+                displayMediumTypeface = null;
+            }
+        }
+        return displayTypeface;
+    }
+
+    @Nullable
+    private android.graphics.Typeface displayMediumFont() {
+        displayFont();
+        return displayMediumTypeface != null ? displayMediumTypeface : displayTypeface;
+    }
+
+    private android.graphics.drawable.GradientDrawable createPillDrawable(int fillColor, int radiusDp) {
+        android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+        gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        gd.setCornerRadius(dp(radiusDp));
+        gd.setColor(fillColor);
+        return gd;
+    }
+
+    private android.graphics.drawable.Drawable createRipplePillDrawable(int fillColor, int rippleColor, int radiusDp) {
+        android.graphics.drawable.GradientDrawable content = createPillDrawable(fillColor, radiusDp);
+        android.graphics.drawable.GradientDrawable mask = createPillDrawable(android.graphics.Color.WHITE, radiusDp);
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(rippleColor), content, mask);
+    }
+
+    private static void applySystemMediumTypeface(TextView view) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            view.setTypeface(android.graphics.Typeface.create(
+                    android.graphics.Typeface.DEFAULT, 500, false));
+        } else {
+            view.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        }
+    }
+
+    private TextView createCompactPillButton(CharSequence text, int fillColor, int textColor,
+                                             int rippleColor, boolean enabled, Runnable onClick) {
+        TextView btn = new TextView(getContext());
+        btn.setText(text);
+        btn.setTextSize(12f);
+        btn.setTextColor(textColor);
+        applySystemMediumTypeface(btn);
+        btn.setGravity(Gravity.CENTER);
+        btn.setMaxLines(1);
+        btn.setSingleLine(true);
+        btn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        btn.setMinHeight(dp(34));
+        btn.setBackground(createRipplePillDrawable(fillColor, rippleColor, 999));
+        btn.setEnabled(enabled);
+        btn.setAlpha(enabled ? 1f : 0.45f);
+        btn.setClickable(enabled);
+        btn.setFocusable(enabled);
+        btn.setOnClickListener(v -> {
+            if (!btn.isEnabled()) {
+                return;
+            }
+            HapticsManager.tap(v);
+            onClick.run();
+        });
+        return btn;
+    }
+
     private void renderFailures() {
         if (failureList == null) {
             return;
@@ -991,22 +1587,62 @@ public class SoundCloudDownloadView extends FrameLayout {
             return;
         }
         failureList.setVisibility(View.VISIBLE);
+        LinearLayout header = new LinearLayout(getContext());
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(getContext());
         title.setText(R.string.sc_failures_title);
         title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall);
-        failureList.addView(title);
-        for (final SoundCloudSetClient.Track item : new ArrayList<>(failedTracks)) {
+        header.addView(title, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (failedTracks.size() > 1) {
+            MaterialButton retryAll = new MaterialButton(getContext());
+            retryAll.setText(getContext().getString(R.string.sc_failure_retry_all, failedTracks.size()));
+            retryAll.setTextColor(com.google.android.material.color.MaterialColors.getColor(
+                    retryAll, androidx.appcompat.R.attr.colorError));
+            retryAll.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            retryAll.setMinHeight(dp(44));
+            retryAll.setEnabled(!busy);
+            retryAll.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                retryAllFailedTracks();
+            });
+            header.addView(retryAll);
+        }
+        failureList.addView(header);
+        int errorColor = com.google.android.material.color.MaterialColors.getColor(
+                failureList, androidx.appcompat.R.attr.colorError);
+        android.graphics.Typeface df = displayFont();
+        for (final FailedItem failure : new ArrayList<>(failedTracks)) {
             LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(4), 0, dp(4));
 
+            LinearLayout col = new LinearLayout(getContext());
+            col.setOrientation(LinearLayout.VERTICAL);
+
             TextView name = new TextView(getContext());
-            name.setText(TextUtils.isEmpty(item.title) ? item.url : item.title);
+            name.setText(TextUtils.isEmpty(failure.track.title)
+                    ? failure.track.url : failure.track.title);
             name.setTextAppearance(R.style.TextAppearance_ClassicWiki_Supporting);
+            if (df != null) {
+                name.setTypeface(df);
+            }
             name.setMaxLines(2);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            row.addView(name, new LinearLayout.LayoutParams(0,
+            col.addView(name);
+
+            if (!TextUtils.isEmpty(failure.reason)) {
+                TextView reason = new TextView(getContext());
+                reason.setText(failure.reason);
+                reason.setTextSize(12f);
+                reason.setTextColor(errorColor);
+                reason.setMaxLines(2);
+                reason.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(reason);
+            }
+            row.addView(col, new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             MaterialButton retry = new MaterialButton(getContext());
@@ -1015,88 +1651,1077 @@ public class SoundCloudDownloadView extends FrameLayout {
                     retry, androidx.appcompat.R.attr.colorPrimary));
             retry.setBackgroundColor(android.graphics.Color.TRANSPARENT);
             retry.setMinHeight(dp(48));
+            retry.setEnabled(!busy);
             retry.setOnClickListener(v -> {
                 HapticsManager.tap(v);
-                retryFailedTrack(item);
+                retryFailedTrack(failure.track);
             });
             row.addView(retry);
             failureList.addView(row);
         }
     }
 
-    /** 单首重下：成功后从失败清单移除并加入可交接列表。 */
     private void retryFailedTrack(final SoundCloudSetClient.Track item) {
-        if (busy || item == null) {
+        if (item == null) {
+            return;
+        }
+        retryFailedTracks(java.util.Collections.singletonList(item));
+    }
+
+    private void retryAllFailedTracks() {
+        List<SoundCloudSetClient.Track> targets = new ArrayList<>();
+        for (FailedItem f : failedTracks) {
+            targets.add(f.track);
+        }
+        retryFailedTracks(targets);
+    }
+
+    /** 单首或批量重下失败曲目：复用 BatchSession、保留原曲序命名并按原曲序写回已下载列表。 */
+    private void retryFailedTracks(final List<SoundCloudSetClient.Track> targets) {
+        if (busy || targets == null || targets.isEmpty()) {
             return;
         }
         final boolean convert = convertSwitch.isChecked();
         final String lucidaFormat = convert ? "m4a-aac-320" : selectedFormat;
-        final String title = titleOf(item.title, item.url);
-        // 重下时仍按该曲目在合集里的位置写音轨号
-        final int trackNo = set == null ? 0 : set.tracks.indexOf(item) + 1;
-        setBusy(true, getContext().getString(R.string.sc_progress_set_current, title, 1, 1));
+        final SoundCloudSetClient.Set current = set;
+        final int total = targets.size();
+        stopRequested = false;
+        cancelRequested.set(false);
+        final int task = ++taskSeq;
+        SoundCloudDownloader.resetPrompt();
+        setProgressValue(0);
+        setBusy(true, SoundCloudDownloadStatus.formatSetProgress(
+                titleOf(targets.get(0).title, targets.get(0).url), 1, total, "准备重试…", 0, 0, 0));
         executor.execute(() -> {
-            try {
-                File dir = DownloadStore.dir(getContext(), DownloadStore.KIND_AUDIO);
-                File downloaded = SoundCloudDownloader.download(activity(), item.url, lucidaFormat,
-                        dir, title, tagsFor(title, item.artist, null, set, trackNo),
-                        new SoundCloudDownloader.Progress() {
-                            @Override
-                            public void onStatus(String text) {
-                                main.post(() -> statusView.setText(getContext().getString(
-                                        R.string.sc_progress_set_current, title, 1, 1)));
-                            }
+            File dir = DownloadStore.dir(getContext(), DownloadStore.KIND_AUDIO);
+            SoundCloudDownloadIndex index = SoundCloudDownloadIndex.get(getContext());
+            List<DownloadedTrack> succeeded = new ArrayList<>();
+            java.util.Map<SoundCloudSetClient.Track, String> stillFailed = new java.util.LinkedHashMap<>();
+            boolean stopped = false;
 
-                            @Override
-                            public void onPercent(int percent) {
-                                main.post(() -> statusView.setText(getContext().getString(
-                                        R.string.sc_progress_set_current, title, 1, 1)
-                                        + " · " + percent + "%"));
+            try (SoundCloudDownloader.BatchSession batchSession = new SoundCloudDownloader.BatchSession()) {
+                for (int i = 0; i < total; i++) {
+                    if (stopRequested || cancelRequested.get()) {
+                        stopped = true;
+                        break;
+                    }
+                    final SoundCloudSetClient.Track item = targets.get(i);
+                    final int idx = i + 1;
+                    final String trackTitle = titleOf(item.title, item.url);
+                    final int trackNo = trackOrderInSet(current, item);
+                    final int doneBefore = succeeded.size();
+                    final int failedBefore = stillFailed.size();
+                    main.post(() -> {
+                        if (task != taskSeq || cancelRequested.get()) {
+                            return;
+                        }
+                        setProgressValue(Math.min(99, (idx - 1) * 100 / total));
+                        statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                trackTitle, idx, total, "准备重试…", doneBefore, 0, failedBefore));
+                    });
+                    try {
+                        String desiredBase = trackNo > 0
+                                ? String.format(Locale.CHINA, "%02d - %s", trackNo, trackTitle)
+                                : trackTitle;
+                        String safeBase = index.resolveNonCollidingBaseName(
+                                dir, desiredBase, item.id, item.url, convert);
+                        AudioTagger.Tags tags = tagsFor(trackTitle, item.artist, null, current, item,
+                                trackNo, item.url);
+                        final java.util.concurrent.atomic.AtomicInteger lastPct =
+                                new java.util.concurrent.atomic.AtomicInteger(-1);
+                        final java.util.concurrent.atomic.AtomicLong lastDone =
+                                new java.util.concurrent.atomic.AtomicLong(0L);
+                        final java.util.concurrent.atomic.AtomicLong lastTotal =
+                                new java.util.concurrent.atomic.AtomicLong(-1L);
+                        final java.util.concurrent.atomic.AtomicLong lastSpeed =
+                                new java.util.concurrent.atomic.AtomicLong(0L);
+                        SoundCloudDownloader.DownloadResult dlRes = SoundCloudDownloader.downloadWithResult(
+                                activity(), item.url, lucidaFormat, dir, safeBase, tags,
+                                new SoundCloudDownloader.Progress() {
+                                    @Override
+                                    public void onStatus(String text) {
+                                        main.post(() -> {
+                                            if (task != taskSeq || cancelRequested.get()) {
+                                                return;
+                                            }
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, idx, total, text,
+                                                    doneBefore, 0, failedBefore));
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onPercent(int percent) {
+                                        int p = Math.max(0, Math.min(100, percent));
+                                        lastPct.set(p);
+                                        main.post(() -> {
+                                            if (task != taskSeq || cancelRequested.get()) {
+                                                return;
+                                            }
+                                            setProgressValue(Math.min(100, ((idx - 1) * 100 + p) / total));
+                                            String detail = SoundCloudDownloadStatus.formatTransferDetail(
+                                                    p, lastDone.get(), lastTotal.get(), lastSpeed.get());
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, idx, total, "下载中 " + detail,
+                                                    doneBefore, 0, failedBefore));
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onTransfer(long done, long totalBytes, long bytesPerSec) {
+                                        lastDone.set(done);
+                                        lastTotal.set(totalBytes);
+                                        lastSpeed.set(bytesPerSec);
+                                        int p = totalBytes > 0L
+                                                ? (int) Math.min(100L, done * 100L / totalBytes)
+                                                : lastPct.get();
+                                        main.post(() -> {
+                                            if (task != taskSeq || cancelRequested.get()) {
+                                                return;
+                                            }
+                                            if (p >= 0) {
+                                                setProgressValue(Math.min(100, ((idx - 1) * 100 + p) / total));
+                                            }
+                                            String detail = SoundCloudDownloadStatus.formatTransferDetail(
+                                                    p, done, totalBytes, bytesPerSec);
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, idx, total, "下载中 " + detail,
+                                                    doneBefore, 0, failedBefore));
+                                        });
+                                    }
+                                }, cancelRequested, batchSession);
+                        final boolean usedDirect = dlRes.directFallback;
+                        File downloaded = dlRes.file;
+                        File result = downloaded;
+                        if (convert) {
+                            main.post(() -> {
+                                if (task == taskSeq && !cancelRequested.get()) {
+                                    statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                            trackTitle, idx, total, "正在解码音频…",
+                                            doneBefore, 0, failedBefore));
+                                }
+                            });
+                            File wav = new File(downloaded.getParentFile(),
+                                    stripExt(downloaded.getName()) + "-32bit.wav");
+                            result = PcmWavConverter.toWav32(downloaded, wav,
+                                    text -> main.post(() -> {
+                                        if (task == taskSeq && !cancelRequested.get()) {
+                                            statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                    trackTitle, idx, total, text,
+                                                    doneBefore, 0, failedBefore));
+                                        }
+                                    }), cancelRequested);
+                            if (!cancelRequested.get()) {
+                                main.post(() -> {
+                                    if (task == taskSeq && !cancelRequested.get()) {
+                                        statusView.setText(SoundCloudDownloadStatus.formatSetProgress(
+                                                trackTitle, idx, total, "正在写入 WAV 元数据…",
+                                                doneBefore, 0, failedBefore));
+                                    }
+                                });
+                                AudioTagger.write(result, tags);
                             }
-                        });
-                File result = downloaded;
-                if (convert) {
-                    File wav = new File(downloaded.getParentFile(),
-                            stripExt(downloaded.getName()) + "-32bit.wav");
-                    result = PcmWavConverter.toWav32(downloaded, wav, null);
+                        }
+                        if (cancelRequested.get() || stopRequested) {
+                            stopped = true;
+                            break;
+                        }
+                        index.recordTrack(result, item.id, item.url,
+                                current == null ? "" : current.url, lucidaFormat, convert, tags, usedDirect);
+                        succeeded.add(new DownloadedTrack(
+                                result,
+                                TextUtils.isEmpty(item.title) ? trackTitle : item.title,
+                                item.artist, trackNo, item.url, item.id,
+                                TextUtils.isEmpty(item.genre) && current != null ? current.genre : item.genre,
+                                TextUtils.isEmpty(item.releaseDate) && current != null
+                                        ? current.releaseDate : item.releaseDate,
+                                current == null ? "" : current.title, usedDirect));
+                        DownloadStore.exportAsync(getContext(), DownloadStore.KIND_AUDIO, result);
+                    } catch (Exception e) {
+                        if (stopRequested || cancelRequested.get()) {
+                            stopped = true;
+                            break;
+                        }
+                        stillFailed.put(item, compactError(e));
+                    }
                 }
-                final File finalFile = result;
-                DownloadStore.exportAsync(getContext(), DownloadStore.KIND_AUDIO, finalFile);
-                main.post(() -> {
-                    downloadedTracks.add(new DownloadedTrack(finalFile, item.title, item.artist));
-                    failedTracks.remove(item);
-                    renderFailures();
-                    hideRetry();
-                    setBusy(false, getContext().getString(
-                            R.string.sc_status_audio_ok, finalFile.getName()));
-                    markHandoffAvailable(true, false);
-                });
-            } catch (Exception e) {
-                main.post(() -> {
-                    setBusy(false, getContext().getString(R.string.sc_audio_failed,
-                            messageOf(e)));
-                    showRetry(this::downloadAudio);
-                });
             }
+            final boolean wasStopped = stopped;
+            main.post(() -> {
+                if (task != taskSeq) {
+                    return;
+                }
+                if (!succeeded.isEmpty()) {
+                    java.util.Map<String, DownloadedTrack> merged = new java.util.LinkedHashMap<>();
+                    for (DownloadedTrack existing : downloadedTracks) {
+                        String key = TextUtils.isEmpty(existing.trackUrl)
+                                ? existing.file.getAbsolutePath() : existing.trackUrl;
+                        merged.put(key, existing);
+                    }
+                    for (DownloadedTrack added : succeeded) {
+                        String key = TextUtils.isEmpty(added.trackUrl)
+                                ? added.file.getAbsolutePath() : added.trackUrl;
+                        merged.put(key, added);
+                    }
+                    List<DownloadedTrack> sorted = new ArrayList<>(merged.values());
+                    java.util.Collections.sort(sorted, (a, b) -> {
+                        int na = a.trackNo > 0 ? a.trackNo : Integer.MAX_VALUE;
+                        int nb = b.trackNo > 0 ? b.trackNo : Integer.MAX_VALUE;
+                        return Integer.compare(na, nb);
+                    });
+                    downloadedTracks.clear();
+                    downloadedTracks.addAll(sorted);
+                    syncTrackCacheAndDirectLists(current);
+                }
+                java.util.Set<String> succeededUrls = new java.util.HashSet<>();
+                int directNow = 0;
+                for (DownloadedTrack d : succeeded) {
+                    succeededUrls.add(d.trackUrl);
+                    if (d.directFallback) {
+                        directNow++;
+                    }
+                }
+                List<SoundCloudDownloadStatus.FailedRecord> prevRecords = new ArrayList<>();
+                for (FailedItem old : failedTracks) {
+                    prevRecords.add(new SoundCloudDownloadStatus.FailedRecord(old.track, old.reason));
+                }
+                List<SoundCloudDownloadStatus.FailedRecord> mergedFailed =
+                        SoundCloudDownloadStatus.mergeFailedRecords(
+                                prevRecords, succeededUrls, stillFailed);
+                failedTracks.clear();
+                for (SoundCloudDownloadStatus.FailedRecord rec : mergedFailed) {
+                    failedTracks.add(new FailedItem(rec.track, rec.reason));
+                }
+                hideRetry();
+                updateActionLabels();
+                String summary;
+                if (wasStopped) {
+                    summary = getContext().getString(R.string.sc_status_stopped);
+                } else if (total == 1 && succeeded.size() == 1) {
+                    String base = getContext().getString(convert
+                            ? R.string.sc_status_convert_ok : R.string.sc_status_audio_ok,
+                            succeeded.get(0).file.getName());
+                    summary = succeeded.get(0).directFallback ? base + "（仍为声云直连低码率）" : base;
+                } else if (total == 1 && !stillFailed.isEmpty()) {
+                    summary = getContext().getString(R.string.sc_audio_failed,
+                            stillFailed.values().iterator().next());
+                } else if (failedTracks.isEmpty() && directNow > 0) {
+                    summary = "重下完成 " + succeeded.size() + " 首，其中 " + directNow + " 首仍为声云直连（非所选音质）";
+                } else if (failedTracks.isEmpty()) {
+                    summary = "重试全部成功（共 " + succeeded.size() + " 首）";
+                } else {
+                    summary = "重试完成：成功 " + succeeded.size() + " 首，仍有 " + failedTracks.size() + " 首失败";
+                }
+                setBusy(false, summary);
+                if (!wasStopped && succeeded.isEmpty() && targets.size() == 1) {
+                    showRetry(() -> retryFailedTrack(targets.get(0)));
+                } else if (!wasStopped && !failedTracks.isEmpty()) {
+                    showRetry(this::retryAllFailedTracks);
+                }
+                if (!handoffTracksSnapshot().isEmpty()) {
+                    markHandoffAvailable(true, false);
+                }
+            });
         });
     }
 
-    /** 组装落盘后要写入的标签：set 补专辑名 / 曲序，单曲补风格与年份。 */
+    private int trackOrderInSet(@Nullable SoundCloudSetClient.Set current,
+                                SoundCloudSetClient.Track target) {
+        if (current == null) {
+            return 0;
+        }
+        int order = 0;
+        for (SoundCloudSetClient.Track item : current.tracks) {
+            if (item.previewOnly) {
+                continue;
+            }
+            order++;
+            if (item == target || (item.url != null && item.url.equals(target.url))) {
+                return order;
+            }
+        }
+        int idx = current.tracks.indexOf(target);
+        return idx >= 0 ? idx + 1 : 0;
+    }
+
+    private void initDefaultSelectionForSet(SoundCloudSetClient.Set current, boolean reset) {
+        java.util.Set<String> valid = new java.util.LinkedHashSet<>();
+        for (SoundCloudSetClient.Track t : current.tracks) {
+            if (!t.previewOnly) {
+                valid.add(t.url);
+            }
+        }
+        if (reset || selectedTrackUrls.isEmpty()) {
+            selectedTrackUrls.clear();
+            selectedTrackUrls.addAll(valid);
+        } else {
+            selectedTrackUrls.retainAll(valid);
+            if (selectedTrackUrls.isEmpty()) {
+                selectedTrackUrls.addAll(valid);
+            }
+        }
+    }
+
+    private void syncTrackCacheAndDirectLists(@Nullable SoundCloudSetClient.Set current) {
+        localAudioCount = downloadedTracks.size();
+        cachedTrackUrls.clear();
+        directTrackUrls.clear();
+        for (DownloadedTrack d : downloadedTracks) {
+            if (!TextUtils.isEmpty(d.trackUrl)) {
+                cachedTrackUrls.add(d.trackUrl);
+                if (d.directFallback) {
+                    directTrackUrls.add(d.trackUrl);
+                }
+            }
+        }
+        directFallbackTracks.clear();
+        if (current != null) {
+            int order = 0;
+            for (SoundCloudSetClient.Track t : current.tracks) {
+                if (t.previewOnly) {
+                    continue;
+                }
+                order++;
+                if (directTrackUrls.contains(t.url)) {
+                    directFallbackTracks.add(new DirectItem(t, order));
+                }
+            }
+        }
+    }
+
+    private void redownloadDirectFallbackTracks() {
+        List<SoundCloudSetClient.Track> targets = new ArrayList<>();
+        for (DirectItem item : directFallbackTracks) {
+            targets.add(item.track);
+        }
+        retryFailedTracks(targets);
+    }
+
+    private void renderDirectWarning() {
+        if (directWarningList == null) {
+            return;
+        }
+        directWarningList.removeAllViews();
+        if (busy || directFallbackTracks.isEmpty()) {
+            directWarningList.setVisibility(View.GONE);
+            return;
+        }
+        directWarningList.setVisibility(View.VISIBLE);
+        int warnColor = com.google.android.material.color.MaterialColors.getColor(
+                directWarningList, com.google.android.material.R.attr.colorTertiary);
+        int warnContainer = androidx.core.graphics.ColorUtils.setAlphaComponent(warnColor, 28);
+        int warnBtnFill = androidx.core.graphics.ColorUtils.setAlphaComponent(warnColor, 40);
+        int warnRipple = androidx.core.graphics.ColorUtils.setAlphaComponent(warnColor, 64);
+        int surfaceColor = com.google.android.material.color.MaterialColors.getColor(
+                directWarningList, com.google.android.material.R.attr.colorOnSurface);
+        int secondaryColor = com.google.android.material.color.MaterialColors.getColor(
+                directWarningList, com.google.android.material.R.attr.colorOnSurfaceVariant);
+        android.graphics.Typeface df = displayFont();
+
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        box.setBackground(createPillDrawable(warnContainer, 16));
+
+        TextView header = new TextView(getContext());
+        header.setText(getContext().getString(R.string.sc_direct_warning_title));
+        header.setTextColor(warnColor);
+        header.setTextSize(13.5f);
+        header.setTypeface(header.getTypeface(), android.graphics.Typeface.BOLD);
+        box.addView(header);
+
+        TextView desc = new TextView(getContext());
+        desc.setText(getContext().getString(R.string.sc_direct_warning_desc, directFallbackTracks.size()));
+        desc.setTextSize(12f);
+        desc.setTextColor(secondaryColor);
+        desc.setPadding(0, dp(3), 0, dp(8));
+        box.addView(desc);
+
+        TextView retryAll = createCompactPillButton(
+                getContext().getString(R.string.sc_direct_retry_all, directFallbackTracks.size()),
+                warnBtnFill, warnColor, warnRipple, !busy, this::redownloadDirectFallbackTracks);
+        LinearLayout.LayoutParams retryAllLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        retryAllLp.bottomMargin = dp(6);
+        box.addView(retryAll, retryAllLp);
+
+        for (final DirectItem item : directFallbackTracks) {
+            LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(4), 0, dp(4));
+
+            TextView name = new TextView(getContext());
+            name.setText(item.trackNo + ". " + titleOf(item.track.title, item.track.url));
+            name.setTextSize(13f);
+            name.setTextColor(surfaceColor);
+            if (df != null) {
+                name.setTypeface(df);
+            }
+            name.setMaxLines(2);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            nameLp.setMarginEnd(dp(8));
+            row.addView(name, nameLp);
+
+            TextView retry = createCompactPillButton(
+                    getContext().getString(R.string.sc_failure_retry),
+                    warnBtnFill, warnColor, warnRipple, !busy, () -> retryFailedTrack(item.track));
+            row.addView(retry);
+            box.addView(row);
+        }
+        directWarningList.addView(box);
+    }
+
+    private void renderTrackPicker() {
+        if (tracksCard == null) {
+            return;
+        }
+        final SoundCloudSetClient.Set current = set;
+        if (current == null || current.tracks.isEmpty()) {
+            tracksCard.setVisibility(View.GONE);
+            return;
+        }
+        tracksCard.setVisibility(View.VISIBLE);
+        final boolean multiTrack = SoundCloudDownloadStatus.isMultiTrackSet(current);
+        if (tracksTitleView != null) {
+            tracksTitleView.setText(multiTrack ? R.string.sc_track_picker_title : R.string.sc_track_meta_title);
+        }
+        int downloadable = Math.max(0, current.tracks.size() - current.previewCount);
+        int selected = 0;
+        for (SoundCloudSetClient.Track t : current.tracks) {
+            if (!t.previewOnly && selectedTrackUrls.contains(t.url)) {
+                selected++;
+            }
+        }
+        StringBuilder sum = new StringBuilder();
+        if (multiTrack) {
+            sum.append("已选 ").append(selected).append('/').append(downloadable).append(" 首");
+        } else {
+            sum.append(current.tracks.size()).append(" 首");
+        }
+        if (localAudioCount > 0) {
+            sum.append(" · 本地已有 ").append(localAudioCount).append(" 首");
+        }
+        if (!directFallbackTracks.isEmpty()) {
+            sum.append(" · 直连 ").append(directFallbackTracks.size()).append(" 首");
+        }
+        if (current.previewCount > 0) {
+            sum.append(" · 仅试听 ").append(current.previewCount).append(" 首");
+        }
+        tracksSummaryView.setText(sum.toString());
+        tracksToggleButton.setText(multiTrack
+                ? (trackListExpanded ? R.string.sc_track_picker_collapse : R.string.sc_track_picker_expand)
+                : (trackListExpanded ? R.string.sc_track_meta_collapse : R.string.sc_track_meta_expand));
+        MotionManager.animateVisibility(getContext(), tracksBody, trackListExpanded);
+        if (!trackListExpanded) {
+            return;
+        }
+
+        int primaryColor = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, androidx.appcompat.R.attr.colorPrimary);
+        int warnColor = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorTertiary);
+        int secondaryColor = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorOnSurfaceVariant);
+        int surfaceColor = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorOnSurface);
+        int outlineVariant = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorOutlineVariant);
+        int neutralChipFill = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorSurfaceContainerHighest);
+        int tonalBtnFill = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorSecondaryContainer);
+        int tonalBtnText = com.google.android.material.color.MaterialColors.getColor(
+                tracksListView, com.google.android.material.R.attr.colorOnSecondaryContainer);
+        boolean isNight = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int cachedAccent = isNight ? 0xFF6DD58C : 0xFF1B7F3A;
+        int cachedFill = androidx.core.graphics.ColorUtils.setAlphaComponent(cachedAccent, isNight ? 52 : 34);
+        int warnFill = androidx.core.graphics.ColorUtils.setAlphaComponent(warnColor, isNight ? 56 : 36);
+        int primaryChipFill = androidx.core.graphics.ColorUtils.setAlphaComponent(primaryColor, isNight ? 56 : 34);
+        int rippleNeutral = androidx.core.graphics.ColorUtils.setAlphaComponent(surfaceColor, 36);
+        int ripplePrimary = androidx.core.graphics.ColorUtils.setAlphaComponent(primaryColor, 56);
+        int rippleWarn = androidx.core.graphics.ColorUtils.setAlphaComponent(warnColor, 56);
+        int dividerColor = androidx.core.graphics.ColorUtils.setAlphaComponent(outlineVariant, 128);
+
+        tracksQuickBar.removeAllViews();
+        View quickParent = tracksQuickBar.getParent() instanceof View
+                ? (View) tracksQuickBar.getParent() : tracksQuickBar;
+        quickParent.setVisibility(multiTrack ? View.VISIBLE : View.GONE);
+        if (multiTrack) {
+            addQuickSelectButton(R.string.sc_track_select_all, neutralChipFill, surfaceColor, rippleNeutral, () -> {
+                selectedTrackUrls.clear();
+                for (SoundCloudSetClient.Track t : current.tracks) {
+                    if (!t.previewOnly) {
+                        selectedTrackUrls.add(t.url);
+                    }
+                }
+                onTrackSelectionChanged();
+            });
+            if (!directTrackUrls.isEmpty()) {
+                addQuickSelectButton(R.string.sc_track_select_direct, warnFill, warnColor, rippleWarn, () -> {
+                    selectedTrackUrls.clear();
+                    for (SoundCloudSetClient.Track t : current.tracks) {
+                        if (!t.previewOnly && directTrackUrls.contains(t.url)) {
+                            selectedTrackUrls.add(t.url);
+                        }
+                    }
+                    onTrackSelectionChanged();
+                });
+            }
+            addQuickSelectButton(R.string.sc_track_select_invert, neutralChipFill, surfaceColor, rippleNeutral, () -> {
+                java.util.Set<String> next = new java.util.LinkedHashSet<>();
+                for (SoundCloudSetClient.Track t : current.tracks) {
+                    if (!t.previewOnly && !selectedTrackUrls.contains(t.url)) {
+                        next.add(t.url);
+                    }
+                }
+                selectedTrackUrls.clear();
+                selectedTrackUrls.addAll(next);
+                onTrackSelectionChanged();
+            });
+            addQuickSelectButton(R.string.sc_track_select_clear, neutralChipFill, secondaryColor, rippleNeutral, () -> {
+                selectedTrackUrls.clear();
+                onTrackSelectionChanged();
+            });
+        }
+
+        tracksListView.removeAllViews();
+        TextView tvHint = new TextView(getContext());
+        tvHint.setText(multiTrack ? R.string.sc_track_picker_hint : R.string.sc_track_single_hint);
+        tvHint.setTextSize(11.5f);
+        tvHint.setTextColor(secondaryColor);
+        tvHint.setPadding(dp(2), 0, dp(2), dp(6));
+        tracksListView.addView(tvHint);
+
+        android.graphics.Typeface df = displayFont();
+        android.graphics.Typeface dmf = displayMediumFont();
+        android.util.TypedValue rippleVal = new android.util.TypedValue();
+        boolean hasSelectableBg = getContext().getTheme().resolveAttribute(
+                android.R.attr.selectableItemBackground, rippleVal, true);
+
+        final int renderCount = Math.min(current.tracks.size(), Math.max(TRACK_PAGE_CHUNK, visibleTrackLimit));
+        for (int i = 0; i < renderCount; i++) {
+            if (i > 0) {
+                View divider = new View(getContext());
+                divider.setBackgroundColor(dividerColor);
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+                divLp.setMarginStart(dp(4));
+                divLp.setMarginEnd(dp(4));
+                tracksListView.addView(divider, divLp);
+            }
+            final SoundCloudSetClient.Track item = current.tracks.get(i);
+            final boolean isCached = cachedTrackUrls.contains(item.url);
+            final boolean isDirect = directTrackUrls.contains(item.url);
+            final boolean isSelected = !item.previewOnly && selectedTrackUrls.contains(item.url);
+
+            LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(2), dp(10), dp(2), dp(10));
+            if (!item.previewOnly && hasSelectableBg) {
+                row.setBackgroundResource(rippleVal.resourceId);
+            }
+
+            if (multiTrack) {
+                MaterialCheckBox cb = new MaterialCheckBox(getContext());
+                cb.setChecked(isSelected);
+                cb.setEnabled(!item.previewOnly && !busy);
+                cb.setClickable(false);
+                cb.setFocusable(false);
+                cb.setMinWidth(0);
+                cb.setMinimumWidth(0);
+                cb.setMinHeight(0);
+                cb.setMinimumHeight(0);
+                cb.setPadding(0, 0, 0, 0);
+                LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                cbLp.setMarginEnd(dp(6));
+                row.addView(cb, cbLp);
+            }
+
+            LinearLayout col = new LinearLayout(getContext());
+            col.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvTitle = new TextView(getContext());
+            tvTitle.setText((i + 1) + ". " + titleOf(item.title, item.url));
+            tvTitle.setTextSize(14f);
+            tvTitle.setTextColor(item.previewOnly ? secondaryColor : surfaceColor);
+            if (dmf != null) {
+                tvTitle.setTypeface(dmf);
+            } else {
+                tvTitle.setTypeface(tvTitle.getTypeface(), android.graphics.Typeface.BOLD);
+            }
+            tvTitle.setLineSpacing(0f, 1.15f);
+            tvTitle.setMaxLines(2);
+            tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(tvTitle);
+
+            String meta = SoundCloudDownloadStatus.formatTrackMetadata(
+                    item.artist,
+                    item.mainArtist,
+                    item.durationMs,
+                    TextUtils.isEmpty(item.releaseDate) ? current.releaseDate : item.releaseDate,
+                    TextUtils.isEmpty(item.genre) ? current.genre : item.genre);
+            if (!TextUtils.isEmpty(meta)) {
+                TextView tvMeta = new TextView(getContext());
+                tvMeta.setText(meta);
+                tvMeta.setTextSize(12f);
+                tvMeta.setTextColor(secondaryColor);
+                if (df != null) {
+                    tvMeta.setTypeface(df);
+                }
+                tvMeta.setLineSpacing(0f, 1.15f);
+                tvMeta.setMaxLines(3);
+                tvMeta.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                metaLp.topMargin = dp(2);
+                col.addView(tvMeta, metaLp);
+            }
+            String badge = null;
+            int badgeTextColor = cachedAccent;
+            int badgeBgColor = cachedFill;
+            if (item.previewOnly) {
+                badge = getContext().getString(R.string.sc_badge_preview_only);
+                badgeTextColor = warnColor;
+                badgeBgColor = warnFill;
+            } else if (isDirect) {
+                badge = getContext().getString(R.string.sc_badge_direct_fallback);
+                badgeTextColor = warnColor;
+                badgeBgColor = warnFill;
+            } else if (isCached) {
+                badge = getContext().getString(R.string.sc_badge_local_cached);
+                badgeTextColor = cachedAccent;
+                badgeBgColor = cachedFill;
+            }
+            boolean hasDesc = !TextUtils.isEmpty(item.description);
+            if (badge != null || hasDesc) {
+                LinearLayout badgeRow = new LinearLayout(getContext());
+                badgeRow.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams badgeRowLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                badgeRowLp.topMargin = dp(5);
+                if (badge != null) {
+                    TextView tvBadge = new TextView(getContext());
+                    tvBadge.setText(badge);
+                    tvBadge.setTextSize(11f);
+                    tvBadge.setTextColor(badgeTextColor);
+                    applySystemMediumTypeface(tvBadge);
+                    tvBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+                    tvBadge.setBackground(createPillDrawable(badgeBgColor, 999));
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    if (hasDesc) bLp.setMarginEnd(dp(6));
+                    badgeRow.addView(tvBadge, bLp);
+                }
+                if (hasDesc) {
+                    TextView tvDescBadge = new TextView(getContext());
+                    tvDescBadge.setText(R.string.sc_badge_has_desc);
+                    tvDescBadge.setTextSize(11f);
+                    tvDescBadge.setTextColor(primaryColor);
+                    applySystemMediumTypeface(tvDescBadge);
+                    tvDescBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+                    tvDescBadge.setBackground(createPillDrawable(primaryChipFill, 999));
+                    badgeRow.addView(tvDescBadge);
+                }
+                col.addView(badgeRow, badgeRowLp);
+            }
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            colLp.setMarginEnd(dp(8));
+            row.addView(col, colLp);
+
+            final int displayNo = i + 1;
+            if (!item.previewOnly) {
+                CharSequence btnLabel = isCached
+                        ? getContext().getString(R.string.sc_failure_retry) : "下载";
+                int btnFill = isDirect ? warnFill : (isCached ? neutralChipFill : tonalBtnFill);
+                int btnText = isDirect ? warnColor : (isCached ? surfaceColor : tonalBtnText);
+                int btnRipple = isDirect ? rippleWarn : rippleNeutral;
+                TextView singleBtn = createCompactPillButton(
+                        btnLabel, btnFill, btnText, btnRipple, !busy, () -> retryFailedTrack(item));
+                row.addView(singleBtn);
+            }
+            row.setOnClickListener(v -> {
+                if (multiTrack) {
+                    if (item.previewOnly || busy) return;
+                    HapticsManager.tap(v);
+                    if (!selectedTrackUrls.add(item.url)) selectedTrackUrls.remove(item.url);
+                    onTrackSelectionChanged();
+                } else {
+                    HapticsManager.tap(v);
+                    SoundCloudTrackDetailSheet.show(getContext(), displayNo, item, current, this::toast);
+                }
+            });
+            row.setOnLongClickListener(v -> {
+                HapticsManager.tap(v);
+                SoundCloudTrackDetailSheet.show(getContext(), displayNo, item, current, this::toast);
+                return true;
+            });
+            tracksListView.addView(row);
+        }
+        appendTrackPickerFooter(current, multiTrack, downloadable, selected, renderCount,
+                dividerColor, primaryColor, primaryChipFill, ripplePrimary,
+                cachedAccent, cachedFill, surfaceColor, neutralChipFill,
+                tonalBtnFill, tonalBtnText, rippleNeutral);
+    }
+
+    private void appendTrackPickerFooter(SoundCloudSetClient.Set current, boolean multiTrack,
+                                         int downloadable, int selected, int renderCount,
+                                         int dividerColor, int primaryColor, int primaryChipFill, int ripplePrimary,
+                                         int cachedAccent, int cachedFill, int surfaceColor, int neutralChipFill,
+                                         int tonalBtnFill, int tonalBtnText, int rippleNeutral) {
+        int hiddenCount = current.tracks.size() - renderCount;
+        if (hiddenCount > 0) {
+            LinearLayout moreRow = new LinearLayout(getContext());
+            moreRow.setOrientation(LinearLayout.HORIZONTAL);
+            moreRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams moreRowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            moreRowLp.topMargin = dp(8);
+            TextView moreBtn = createCompactPillButton(
+                    getContext().getString(R.string.sc_track_load_more, hiddenCount),
+                    tonalBtnFill, tonalBtnText, rippleNeutral, true, () -> {
+                        visibleTrackLimit += TRACK_PAGE_CHUNK;
+                        renderTrackPicker();
+                    });
+            LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            mLp.setMarginEnd(dp(8));
+            moreRow.addView(moreBtn, mLp);
+            TextView allBtn = createCompactPillButton(
+                    getContext().getString(R.string.sc_track_load_all),
+                    neutralChipFill, surfaceColor, rippleNeutral, true, () -> {
+                        visibleTrackLimit = current.tracks.size();
+                        renderTrackPicker();
+                    });
+            moreRow.addView(allBtn);
+            tracksListView.addView(moreRow, moreRowLp);
+        }
+        if (!multiTrack) return;
+
+        View footerDiv = new View(getContext());
+        footerDiv.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams fDivLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        fDivLp.topMargin = dp(10);
+        fDivLp.bottomMargin = dp(10);
+        tracksListView.addView(footerDiv, fDivLp);
+
+        int selectedCached = 0;
+        for (SoundCloudSetClient.Track t : current.tracks) {
+            if (!t.previewOnly && selectedTrackUrls.contains(t.url) && cachedTrackUrls.contains(t.url)) {
+                selectedCached++;
+            }
+        }
+        boolean isFull = selected == downloadable;
+        String inlineDlLabel;
+        if (downloadable == 0) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_preview_only);
+        } else if (selected == 0) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_select_none);
+        } else if (isFull && selectedCached == 0) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_download_all, downloadable);
+        } else if (isFull && selectedCached < downloadable) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_resume_set, downloadable - selectedCached);
+        } else if (isFull) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_redownload_all, downloadable);
+        } else if (selectedCached == 0) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_download_selected, selected);
+        } else if (selectedCached < selected) {
+            inlineDlLabel = getContext().getString(R.string.sc_action_resume_selected, selected - selectedCached);
+        } else {
+            inlineDlLabel = getContext().getString(R.string.sc_action_redownload_selected, selected);
+        }
+        boolean inlineDlEnabled = !audioBusy && !coverBusy && downloadable > 0 && selected > 0;
+        List<DownloadedTrack> readySelected = handoffTracksSnapshot();
+        boolean inlineHandoffEnabled = !busy && !readySelected.isEmpty();
+        String inlineHandoffLabel = !readySelected.isEmpty()
+                ? getContext().getString(R.string.sc_track_action_handoff_selected, readySelected.size())
+                : getContext().getString(R.string.sc_handoff_audio_selected_not_ready);
+
+        LinearLayout inlineBar = new LinearLayout(getContext());
+        inlineBar.setOrientation(LinearLayout.HORIZONTAL);
+        inlineBar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView inlineDlBtn = createCompactPillButton(
+                inlineDlLabel, primaryChipFill, primaryColor, ripplePrimary,
+                inlineDlEnabled, this::downloadAudio);
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dlLp.setMarginEnd(dp(8));
+        inlineBar.addView(inlineDlBtn, dlLp);
+        TextView inlineHandoffBtn = createCompactPillButton(
+                inlineHandoffLabel, cachedFill, cachedAccent, rippleNeutral,
+                inlineHandoffEnabled, () -> {
+                    if (busy || handoffTracksSnapshot().isEmpty()) return;
+                    userUncheckedAudio = false;
+                    syncingHandoffCheck = true;
+                    handoffAudio.setChecked(true);
+                    syncingHandoffCheck = false;
+                    updateHandoff();
+                    transferToAlbum();
+                });
+        inlineBar.addView(inlineHandoffBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tracksListView.addView(inlineBar);
+    }
+
+    private void addQuickSelectButton(int textRes, int fillColor, int textColor,
+                                      int rippleColor, Runnable action) {
+        TextView chip = createCompactPillButton(
+                getContext().getString(textRes), fillColor, textColor, rippleColor, !busy, action);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMarginEnd(dp(6));
+        lp.topMargin = dp(2);
+        lp.bottomMargin = dp(6);
+        tracksQuickBar.addView(chip, lp);
+    }
+
+    private void onTrackSelectionChanged() {
+        if (!handoffTracksSnapshot().isEmpty() && !userUncheckedAudio) {
+            syncingHandoffCheck = true;
+            handoffAudio.setChecked(true);
+            syncingHandoffCheck = false;
+        }
+        renderTrackPicker();
+        updateActionLabels();
+        updateHandoff();
+    }
+
+    private void updateActionLabels() {
+        if (set != null) {
+            int downloadable = Math.max(0, set.tracks.size() - set.previewCount);
+            int selectedCount = 0;
+            int selectedCached = 0;
+            for (SoundCloudSetClient.Track t : set.tracks) {
+                if (!t.previewOnly && selectedTrackUrls.contains(t.url)) {
+                    selectedCount++;
+                    if (cachedTrackUrls.contains(t.url)) {
+                        selectedCached++;
+                    }
+                }
+            }
+            boolean isFull = selectedCount == downloadable;
+            if (downloadable == 0) {
+                audioButton.setText(R.string.sc_action_preview_only);
+                audioButton.setEnabled(false);
+            } else if (selectedCount == 0) {
+                audioButton.setText(R.string.sc_action_select_none);
+                audioButton.setEnabled(false);
+            } else {
+                audioButton.setEnabled(!audioBusy && !coverBusy);
+                if (isFull && selectedCached == 0) {
+                    audioButton.setText(getContext().getString(R.string.sc_action_download_all, downloadable));
+                } else if (isFull && selectedCached < downloadable) {
+                    audioButton.setText(getContext().getString(R.string.sc_action_resume_set,
+                            downloadable - selectedCached));
+                } else if (isFull) {
+                    audioButton.setText(getContext().getString(R.string.sc_action_redownload_all, downloadable));
+                } else if (selectedCached == 0) {
+                    audioButton.setText(getContext().getString(R.string.sc_action_download_selected, selectedCount));
+                } else if (selectedCached < selectedCount) {
+                    audioButton.setText(getContext().getString(R.string.sc_action_resume_selected,
+                            selectedCount - selectedCached));
+                } else {
+                    audioButton.setText(getContext().getString(R.string.sc_action_redownload_selected, selectedCount));
+                }
+            }
+        } else if (localAudioCount > 0) {
+            audioButton.setText(R.string.sc_action_redownload_audio);
+            audioButton.setEnabled(!audioBusy && !coverBusy);
+        } else {
+            audioButton.setText(R.string.sc_action_download_audio);
+            audioButton.setEnabled(!audioBusy && !coverBusy);
+        }
+        coverButton.setText(localCoverCached
+                ? R.string.sc_action_redownload_cover : R.string.sc_action_download_cover);
+    }
+
+    /** 后台精准扫描本地已下载音频与封面，更新续传按钮与可传入状态。 */
+    private void refreshLocalCacheAsync() {
+        final SoundCloudApiClient.Track currentTrack = track;
+        final SoundCloudSetClient.Set currentSet = set;
+        final String pageUrl = currentUrl();
+        if (currentTrack == null && currentSet == null) {
+            return;
+        }
+        final boolean convert = convertSwitch.isChecked();
+        final String lucidaFormat = convert ? "m4a-aac-320" : selectedFormat;
+        final int scanSeq = ++cacheScanSeq;
+        resolveExecutor.submit(() -> {
+            SoundCloudDownloadIndex index = SoundCloudDownloadIndex.get(getContext());
+            File audioDir = DownloadStore.dir(getContext(), DownloadStore.KIND_AUDIO);
+            File coverDir = DownloadStore.dir(getContext(), DownloadStore.KIND_COVER);
+            String artworkUrl = currentTrack != null ? currentTrack.coverUrl
+                    : (currentSet != null ? currentSet.artworkUrl : "");
+            SoundCloudDownloadIndex.CoverEntry coverHit =
+                    index.findCover(pageUrl, artworkUrl, coverDir);
+            int cW = coverHit == null ? 0 : coverHit.width;
+            int cH = coverHit == null ? 0 : coverHit.height;
+            if (coverHit != null && (cW <= 0 || cH <= 0)) {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(coverHit.file().getAbsolutePath(), opts);
+                cW = Math.max(0, opts.outWidth);
+                cH = Math.max(0, opts.outHeight);
+            }
+            List<DownloadedTrack> matched = new ArrayList<>();
+            if (currentSet != null) {
+                int pos = 0;
+                for (SoundCloudSetClient.Track item : currentSet.tracks) {
+                    if (item.previewOnly) {
+                        continue;
+                    }
+                    pos++;
+                    SoundCloudDownloadIndex.TrackEntry hit =
+                            index.findTrack(item.id, item.url, lucidaFormat, convert, audioDir);
+                    if (hit != null && hit.file().isFile()) {
+                        matched.add(new DownloadedTrack(
+                                hit.file(),
+                                TextUtils.isEmpty(item.title) ? titleOf(item.title, item.url) : item.title,
+                                item.artist, pos, item.url, item.id,
+                                TextUtils.isEmpty(item.genre) ? currentSet.genre : item.genre,
+                                TextUtils.isEmpty(item.releaseDate) ? currentSet.releaseDate : item.releaseDate,
+                                currentSet.title, hit.directFallback));
+                    }
+                }
+            } else if (currentTrack != null) {
+                String resolvedUrl = TextUtils.isEmpty(currentTrack.url) ? pageUrl : currentTrack.url;
+                SoundCloudDownloadIndex.TrackEntry hit =
+                        index.findTrack(currentTrack.id, resolvedUrl, lucidaFormat, convert, audioDir);
+                if (hit != null && hit.file().isFile()) {
+                    matched.add(new DownloadedTrack(
+                            hit.file(), titleOf(currentTrack.title, resolvedUrl),
+                            currentTrack.artist, 1, resolvedUrl, currentTrack.id,
+                            currentTrack.genre, currentTrack.releaseDate, "", hit.directFallback));
+                }
+            }
+            final int finalW = cW;
+            final int finalH = cH;
+            main.post(() -> {
+                if (scanSeq != cacheScanSeq || busy) {
+                    return;
+                }
+                if (currentTrack != track || currentSet != set) {
+                    return;
+                }
+                downloadedTracks.clear();
+                downloadedTracks.addAll(matched);
+                syncTrackCacheAndDirectLists(currentSet);
+                if (coverHit != null && coverHit.file().isFile()) {
+                    coverFile = coverHit.file();
+                    localCoverCached = true;
+                    String sizePart = (finalW > 0 && finalH > 0) ? (finalW + "×" + finalH + " · ") : "";
+                    coverSourceView.setText(sizePart + getContext().getString(R.string.sc_local_cover_ready)
+                            + "\n" + coverHit.file().getName());
+                    loadPreviewFromFile(coverHit.file());
+                } else {
+                    localCoverCached = false;
+                }
+                renderDirectWarning();
+                renderTrackPicker();
+                updateActionLabels();
+                if (currentSet != null) {
+                    long dur = currentSet.totalDurationMs();
+                    int downloadable = Math.max(0, currentSet.tracks.size() - currentSet.previewCount);
+                    StringBuilder info = new StringBuilder();
+                    if (dur > 0) {
+                        info.append(formatDuration(dur));
+                    }
+                    if (localAudioCount > 0 && downloadable > 0) {
+                        if (info.length() > 0) info.append(" · ");
+                        info.append(localAudioCount >= downloadable
+                                ? getContext().getString(R.string.sc_local_set_full, downloadable)
+                                : getContext().getString(R.string.sc_local_set_partial,
+                                localAudioCount, downloadable));
+                    }
+                    durationView.setVisibility(info.length() > 0 ? View.VISIBLE : View.GONE);
+                    durationView.setText(info.toString());
+                } else if (currentTrack != null) {
+                    updateSingleTrackDurationLine(currentTrack);
+                }
+                markHandoffAvailable(!matched.isEmpty(), localCoverCached);
+            });
+        });
+    }
+
+    private void updateSingleTrackDurationLine(@Nullable SoundCloudApiClient.Track currentTrack) {
+        if (durationView == null) {
+            return;
+        }
+        StringBuilder info = new StringBuilder();
+        if (currentTrack != null && currentTrack.durationMs > 0) {
+            info.append(formatDuration(currentTrack.durationMs));
+        }
+        if (localAudioCount > 0) {
+            if (info.length() > 0) {
+                info.append(" · ");
+            }
+            info.append(getContext().getString(R.string.sc_local_audio_ready));
+            if (!directTrackUrls.isEmpty()) {
+                info.append("（").append(getContext().getString(R.string.sc_badge_direct_fallback)).append("）");
+            }
+        }
+        durationView.setVisibility(info.length() > 0 ? View.VISIBLE : View.GONE);
+        durationView.setText(info.toString());
+    }
+
+    private static String compactError(Exception e) {
+        String msg = e == null || TextUtils.isEmpty(e.getMessage())
+                ? (e == null ? "" : e.getClass().getSimpleName()) : e.getMessage();
+        msg = msg.replace('\n', ' ').trim();
+        return msg.length() > 72 ? msg.substring(0, 71) + "…" : msg;
+    }
+
+    /** 组装落盘后要写入的标签：含 SoundCloud 曲目 ID / 规范 URL / 专辑 URL / 发行日期溯源字段。 */
     private static AudioTagger.Tags tagsFor(String title, String artist,
-                                            SoundCloudApiClient.Track track,
-                                            SoundCloudSetClient.Set set, int trackNo) {
+                                            @Nullable SoundCloudApiClient.Track track,
+                                            @Nullable SoundCloudSetClient.Set set,
+                                            @Nullable SoundCloudSetClient.Track setTrack,
+                                            int trackNo, String sourceUrl) {
         AudioTagger.Tags tags = new AudioTagger.Tags();
         tags.title = title;
-        tags.artist = artist;
+        String preferredArtist = "";
+        if (setTrack != null && !TextUtils.isEmpty(setTrack.mainArtist)) {
+            preferredArtist = setTrack.mainArtist;
+        } else if (track != null && !TextUtils.isEmpty(track.mainArtist)) {
+            preferredArtist = track.mainArtist;
+        }
+        tags.artist = TextUtils.isEmpty(preferredArtist) ? artist : preferredArtist;
+        tags.sourceUrl = sourceUrl == null ? "" : sourceUrl;
         if (set != null) {
             tags.album = set.title;
             tags.albumArtist = set.artist;
-            tags.coverUrl = set.artworkUrl;
+            tags.coverUrl = (setTrack != null && !TextUtils.isEmpty(setTrack.artworkUrl))
+                    ? setTrack.artworkUrl : set.artworkUrl;
             tags.trackNo = trackNo;
+            tags.setUrl = set.url;
+            String genre = (setTrack != null && !TextUtils.isEmpty(setTrack.genre))
+                    ? setTrack.genre : set.genre;
+            String release = (setTrack != null && !TextUtils.isEmpty(setTrack.releaseDate))
+                    ? setTrack.releaseDate : set.releaseDate;
+            tags.genre = genre;
+            tags.releaseDate = release;
+            tags.year = yearOf(release);
+            if (setTrack != null && setTrack.id > 0L) {
+                tags.trackId = String.valueOf(setTrack.id);
+            }
+            tags.durationMs = setTrack == null ? 0L : setTrack.durationMs;
         } else if (track != null) {
             tags.genre = track.genre;
+            tags.releaseDate = track.releaseDate;
             tags.year = yearOf(track.releaseDate);
             tags.coverUrl = track.coverUrl;
+            if (track.id > 0L) {
+                tags.trackId = String.valueOf(track.id);
+            }
+            tags.durationMs = track.durationMs;
         }
         return tags;
     }

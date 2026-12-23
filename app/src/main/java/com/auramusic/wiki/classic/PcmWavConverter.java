@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * M4A/AAC → 32 bit PCM WAV。
@@ -32,9 +33,19 @@ final class PcmWavConverter {
     }
 
     static File toWav32(File source, File target, Progress progress) throws IOException {
+        return toWav32(source, target, progress, null);
+    }
+
+    static File toWav32(File source, File target, Progress progress,
+                        AtomicBoolean cancelled) throws IOException {
+        checkCancelled(cancelled);
+        File parent = target.getParentFile();
+        File part = new File(parent != null ? parent : target.getAbsoluteFile().getParentFile(),
+                "." + target.getName() + ".part");
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
         RandomAccessFile out = null;
+        boolean succeeded = false;
         try {
             extractor.setDataSource(source.getAbsolutePath());
             int trackIndex = -1;
@@ -56,14 +67,15 @@ final class PcmWavConverter {
             int sampleRate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE)
                     ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 44100;
 
+            checkCancelled(cancelled);
             codec = MediaCodec.createDecoderByType(mime);
             codec.configure(format, null, null, 0);
             codec.start();
-            if (progress != null) {
+            if (progress != null && !isCancelled(cancelled)) {
                 progress.onStatus("正在解码音频…");
             }
 
-            out = new RandomAccessFile(target, "rw");
+            out = new RandomAccessFile(part, "rw");
             out.setLength(0);
             writeHeader(out, sampleRate, TARGET_CHANNELS, 0);
 
@@ -77,6 +89,7 @@ final class PcmWavConverter {
             int pcmEncoding = 2; // AudioFormat.ENCODING_PCM_16BIT
 
             while (!outputDone) {
+                checkCancelled(cancelled);
                 if (!inputDone) {
                     int inIndex = codec.dequeueInputBuffer(10000);
                     if (inIndex >= 0) {
@@ -110,7 +123,7 @@ final class PcmWavConverter {
                     writeHeader(out, rate, TARGET_CHANNELS, 0);
                     headerWritten = true;
                     dataBytes = 0;
-                    if (progress != null) {
+                    if (progress != null && !isCancelled(cancelled)) {
                         progress.onStatus("正在转码为 32-bit WAV…");
                     }
                     continue;
@@ -133,10 +146,20 @@ final class PcmWavConverter {
                 }
             }
 
+            checkCancelled(cancelled);
             if (!headerWritten && dataBytes == 0) {
                 throw new IOException("解码结果为空");
             }
             patchSizes(out, dataBytes);
+            out.close();
+            out = null;
+            if (target.exists() && !target.delete()) {
+                throw new IOException("无法覆盖目标 WAV 文件");
+            }
+            if (!part.renameTo(target)) {
+                throw new IOException("无法写入目标 WAV 文件");
+            }
+            succeeded = true;
             return target;
         } finally {
             if (codec != null) {
@@ -159,6 +182,19 @@ final class PcmWavConverter {
                 }
             }
             extractor.release();
+            if (!succeeded) {
+                part.delete();
+            }
+        }
+    }
+
+    private static boolean isCancelled(AtomicBoolean cancelled) {
+        return (cancelled != null && cancelled.get()) || Thread.currentThread().isInterrupted();
+    }
+
+    private static void checkCancelled(AtomicBoolean cancelled) throws IOException {
+        if (isCancelled(cancelled)) {
+            throw new IOException("已取消下载");
         }
     }
 

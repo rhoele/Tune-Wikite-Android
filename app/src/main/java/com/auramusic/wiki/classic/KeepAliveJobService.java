@@ -14,18 +14,39 @@ import android.app.job.JobService;
  */
 public class KeepAliveJobService extends JobService {
 
+    private volatile boolean stopped;
+
     @Override
     public boolean onStartJob(JobParameters params) {
+        stopped = false;
         AuditPollingService.startIfEnabled(this);
-        // 服务若已在运行，startIfEnabled 不会触发新一轮检查，这里主动补一次
-        AuditPollingService.checkNow(this);
         AuditAlarmReceiver.schedule(this);
-        jobFinished(params, false);
-        return false;
+        if (!WikiPrefs.backgroundAuditEnabled(this)
+                || !WikiPrefs.hasCookie(this)
+                || AuditPollingService.ranRecently(60_000L)) {
+            jobFinished(params, false);
+            return false;
+        }
+        // 在系统授予的 Job 网络窗口内等待本轮检查完成再 finish，防止 Doze 提前收回网络权限
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (!stopped) {
+                    AuditPollingService.runOnce(app);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (!stopped) {
+                    jobFinished(params, false);
+                }
+            }
+        }, "wiki-keepalive-check").start();
+        return true;
     }
 
     @Override
     public boolean onStopJob(JobParameters params) {
+        stopped = true;
         // 被系统中断时要求重新调度，提高存活率
         return true;
     }

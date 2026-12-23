@@ -19,6 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -62,16 +63,22 @@ final class SoundCloudApiClient {
         void onStatus(String text);
 
         void onPercent(int percent);
+
+        default void onTransfer(long done, long total, long bytesPerSec) {
+        }
     }
 
     static final class Track {
         String title = "";
         String artist = "";
+        /** SoundCloud publisher_metadata.artist（即页面的 Main Artist(s) 字段，可能包含实际艺人或 feature 艺人） */
+        String mainArtist = "";
         long durationMs;
         String url = "";
         String coverUrl = "";
         String genre = "";
         String releaseDate = "";
+        String description = "";
         long id;
         /** 上传者开启了「允许下载」：可取原始文件，音质优先于任何转码 */
         boolean downloadable;
@@ -127,7 +134,7 @@ final class SoundCloudApiClient {
         return id;
     }
 
-    private static void cacheClientId(String id) {
+    static void cacheClientId(String id) {
         if (id != null && !id.isEmpty()) {
             clientId = id;
             clientIdAt = System.currentTimeMillis();
@@ -243,6 +250,7 @@ final class SoundCloudApiClient {
         track.title = clean(json.optString("title"));
         JSONObject user = json.optJSONObject("user");
         track.artist = user == null ? "" : clean(user.optString("username"));
+        track.mainArtist = extractMainArtist(json);
         track.durationMs = json.optLong("duration", 0L);
         track.id = json.optLong("id", 0L);
         track.downloadable = json.optBoolean("downloadable", false);
@@ -252,7 +260,11 @@ final class SoundCloudApiClient {
         }
         track.coverUrl = artwork(json.optString("artwork_url"));
         track.genre = clean(json.optString("genre"));
-        track.releaseDate = clean(json.optString("release_date"));
+        track.releaseDate = firstNonEmpty(
+                clean(json.optString("release_date")),
+                clean(json.optString("display_date")),
+                clean(json.optString("created_at")));
+        track.description = cleanMultiline(json.optString("description"));
         track.previewOnly = "SNIP".equalsIgnoreCase(json.optString("policy"));
         JSONObject media = json.optJSONObject("media");
         JSONArray transcodings = media == null ? null : media.optJSONArray("transcodings");
@@ -279,11 +291,21 @@ final class SoundCloudApiClient {
      */
     static File download(String pageUrl, String prefer, File dir, String title, Progress progress)
             throws IOException {
+        return download(pageUrl, prefer, dir, title, progress, null);
+    }
+
+    static File download(String pageUrl, String prefer, File dir, String title, Progress progress,
+                         AtomicBoolean cancelled) throws IOException {
+        checkCancelled(cancelled);
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("无法创建下载目录");
         }
         final String url = normalize(pageUrl);
+        if (progress != null) {
+            progress.onStatus("正在解析声云直连曲目…");
+        }
         JSONObject json = trackJson(url);
+        checkCancelled(cancelled);
         Track track = toTrack(json, url);
         if (track.previewOnly) {
             throw new IOException("该曲目在 SoundCloud 仅提供试听片段（需 Go+），无法获取完整音频");
@@ -299,11 +321,18 @@ final class SoundCloudApiClient {
         String protocol = format == null ? "" : format.optString("protocol", "");
         String mime = format == null ? "" : format.optString("mime_type", "");
         String mediaUrl = mediaUrl(json, transcoding);
+        checkCancelled(cancelled);
         String baseName = safeName(title);
         if ("progressive".equals(protocol)) {
-            return downloadStream(mediaUrl, dir, baseName, mime, progress);
+            return downloadStream(mediaUrl, dir, baseName, mime, progress, cancelled);
         }
-        return downloadHls(mediaUrl, dir, baseName, progress);
+        return downloadHls(mediaUrl, dir, baseName, progress, cancelled);
+    }
+
+    private static void checkCancelled(AtomicBoolean cancelled) throws IOException {
+        if ((cancelled != null && cancelled.get()) || Thread.currentThread().isInterrupted()) {
+            throw new IOException("已取消下载");
+        }
     }
 
     /** 转码地址需要 client_id，Go+ 曲目还需要 media.track_authorization。 */
@@ -398,7 +427,8 @@ final class SoundCloudApiClient {
 
     /** progressive：单文件直接流式写入，按 Content-Length 报进度。 */
     private static File downloadStream(String mediaUrl, File dir, String baseName, String mime,
-                                       Progress progress) throws IOException {
+                                       Progress progress, AtomicBoolean cancelled)
+            throws IOException {
         HttpURLConnection conn = open(mediaUrl, "*/*");
         try {
             int code = conn.getResponseCode();
@@ -407,26 +437,44 @@ final class SoundCloudApiClient {
             }
             String contentType = conn.getContentType();
             String ext = extFor(contentType == null || contentType.isEmpty() ? mime : contentType);
-            File out = uniqueFile(dir, baseName, ext);
+            File out = new File(dir, baseName + ext);
+            File part = new File(dir, "." + out.getName() + ".part");
             long total = conn.getContentLengthLong();
-            try (InputStream in = conn.getInputStream();
-                 OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
-                copy(in, os, total, progress);
+            boolean ok = false;
+            try {
+                try (InputStream in = conn.getInputStream();
+                     OutputStream os = new BufferedOutputStream(new FileOutputStream(part), 65536)) {
+                    copy(in, os, total, progress, cancelled);
+                }
+                if (part.length() <= 0) {
+                    throw new IOException("下载结果为空");
+                }
+                if (total > 0 && part.length() < total) {
+                    throw new IOException("下载不完整（" + part.length() + "/" + total + " 字节）");
+                }
+                if (!part.renameTo(out)) {
+                    if (!out.delete() || !part.renameTo(out)) {
+                        throw new IOException("写入文件失败");
+                    }
+                }
+                ok = true;
+                return out;
+            } finally {
+                if (!ok) {
+                    part.delete();
+                }
             }
-            return out;
         } finally {
             conn.disconnect();
         }
     }
 
     /**
-     * HLS：主播放列表挑最高带宽，再按顺序拼接分片。
-     *
-     * <p>带 {@code EXT-X-MAP} 的是 fMP4，拼出来就是标准 m4a；否则是 MPEG-TS，
-     * 拼成 .ts（后续 32-bit WAV 转换仍可被 MediaExtractor 读取）。
+     * HLS：主播放列表挑最高带宽，再按顺序拼接分片（单分片瞬时故障最多重试 2 次）。
      */
-    private static File downloadHls(String m3u8Url, File dir, String baseName, Progress progress)
-            throws IOException {
+    private static File downloadHls(String m3u8Url, File dir, String baseName, Progress progress,
+                                    AtomicBoolean cancelled) throws IOException {
+        checkCancelled(cancelled);
         String playlist = fetchText(m3u8Url, "application/vnd.apple.mpegurl,application/x-mpegURL,*/*",
                 MAX_TEXT_BYTES);
         String mediaPlaylist = playlist;
@@ -465,19 +513,43 @@ final class SoundCloudApiClient {
         if (segments.isEmpty()) {
             throw new IOException("HLS 播放列表没有分片");
         }
-        File out = uniqueFile(dir, baseName, initUrl.isEmpty() ? ".ts" : ".m4a");
-        try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
-            if (!initUrl.isEmpty()) {
-                copyUrl(initUrl, os);
+        File out = new File(dir, baseName + (initUrl.isEmpty() ? ".ts" : ".m4a"));
+        File part = new File(dir, "." + out.getName() + ".part");
+        boolean ok = false;
+        long startedAt = System.currentTimeMillis();
+        long written = 0L;
+        try {
+            try (OutputStream os = new BufferedOutputStream(new FileOutputStream(part), 65536)) {
+                if (!initUrl.isEmpty()) {
+                    written += copyUrlWithRetry(initUrl, os, cancelled);
+                }
+                for (int i = 0; i < segments.size(); i++) {
+                    checkCancelled(cancelled);
+                    written += copyUrlWithRetry(segments.get(i), os, cancelled);
+                    if (progress != null) {
+                        int pct = (i + 1) * 100 / segments.size();
+                        progress.onPercent(pct);
+                        long elapsedMs = Math.max(1L, System.currentTimeMillis() - startedAt);
+                        progress.onTransfer(written, -1L, written * 1000L / elapsedMs);
+                    }
+                }
+                os.flush();
             }
-            for (int i = 0; i < segments.size(); i++) {
-                copyUrl(segments.get(i), os);
-                if (progress != null) {
-                    progress.onPercent((i + 1) * 100 / segments.size());
+            if (part.length() <= 0) {
+                throw new IOException("下载结果为空");
+            }
+            if (!part.renameTo(out)) {
+                if (!out.delete() || !part.renameTo(out)) {
+                    throw new IOException("写入文件失败");
                 }
             }
+            ok = true;
+            return out;
+        } finally {
+            if (!ok) {
+                part.delete();
+            }
         }
-        return out;
     }
 
     private static String pickVariant(String playlist) {
@@ -518,7 +590,28 @@ final class SoundCloudApiClient {
         return best;
     }
 
-    private static void copyUrl(String url, OutputStream os) throws IOException {
+    private static long copyUrlWithRetry(String url, OutputStream os,
+                                         AtomicBoolean cancelled) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            checkCancelled(cancelled);
+            try {
+                return copyUrl(url, os, cancelled);
+            } catch (IOException e) {
+                last = e;
+                if (cancelled != null && cancelled.get()) {
+                    throw e;
+                }
+                if (attempt < 2) {
+                    LucidaClient.sleepCancelable(400L * (attempt + 1), cancelled);
+                }
+            }
+        }
+        throw last == null ? new IOException("分片下载失败") : last;
+    }
+
+    private static long copyUrl(String url, OutputStream os,
+                                AtomicBoolean cancelled) throws IOException {
         HttpURLConnection conn = open(url, "*/*");
         try {
             int code = conn.getResponseCode();
@@ -526,31 +619,47 @@ final class SoundCloudApiClient {
                 throw new IOException("分片下载失败 HTTP " + code);
             }
             try (InputStream in = conn.getInputStream()) {
-                copy(in, os, -1L, null);
+                return copy(in, os, -1L, null, cancelled);
             }
         } finally {
             conn.disconnect();
         }
     }
 
-    private static void copy(InputStream in, OutputStream os, long total, Progress progress)
-            throws IOException {
-        byte[] buf = new byte[32768];
+    private static long copy(InputStream in, OutputStream os, long total, Progress progress,
+                             AtomicBoolean cancelled) throws IOException {
+        byte[] buf = new byte[65536];
         long read = 0;
         int len;
         int lastPercent = -1;
+        long startedAt = System.currentTimeMillis();
+        long lastTransferMs = 0L;
         while ((len = in.read(buf)) != -1) {
+            checkCancelled(cancelled);
             os.write(buf, 0, len);
             read += len;
-            if (progress != null && total > 0) {
-                int percent = (int) Math.min(100, read * 100 / total);
-                if (percent != lastPercent) {
-                    lastPercent = percent;
-                    progress.onPercent(percent);
+            if (progress != null) {
+                if (total > 0) {
+                    int percent = (int) Math.min(100, read * 100 / total);
+                    if (percent != lastPercent) {
+                        lastPercent = percent;
+                        progress.onPercent(percent);
+                    }
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastTransferMs >= 250L) {
+                    lastTransferMs = now;
+                    long elapsedMs = Math.max(1L, now - startedAt);
+                    progress.onTransfer(read, total, read * 1000L / elapsedMs);
                 }
             }
         }
         os.flush();
+        if (progress != null) {
+            long elapsedMs = Math.max(1L, System.currentTimeMillis() - startedAt);
+            progress.onTransfer(read, total, read * 1000L / elapsedMs);
+        }
+        return read;
     }
 
     // ------------------------------------------------------------------
@@ -708,6 +817,23 @@ final class SoundCloudApiClient {
         } catch (Exception e) {
             throw new IOException("参数编码失败", e);
         }
+    }
+
+    private static String extractMainArtist(JSONObject json) {
+        return SoundCloudSetClient.extractMainArtist(json);
+    }
+
+    private static String cleanMultiline(String value) {
+        return SoundCloudSetClient.cleanMultiline(value);
+    }
+
+    private static String firstNonEmpty(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isEmpty()) {
+                return v;
+            }
+        }
+        return "";
     }
 
     private static String clean(String value) {

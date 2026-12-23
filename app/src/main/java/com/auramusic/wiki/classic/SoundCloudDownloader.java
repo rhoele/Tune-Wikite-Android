@@ -35,6 +35,48 @@ final class SoundCloudDownloader {
         void onStatus(String text);
 
         void onPercent(int percent);
+
+        default void onTransfer(long done, long total, long bytesPerSec) {
+        }
+    }
+
+    /**
+     * 多曲目批量下载会话：跨曲目复用同一个已过盾的 {@link LucidaBrowser}，
+     * 避免 15 首专辑冷启动 15 次 WebView，同时在 Cookie 刷盘后优先尝试一次 Cronet 直连。
+     */
+    static final class BatchSession implements AutoCloseable {
+        LucidaBrowser browser;
+        boolean tryNativeAfterCookie;
+        int completedTracks;
+
+        void closeBrowserQuietly() {
+            LucidaBrowser current = browser;
+            browser = null;
+            tryNativeAfterCookie = false;
+            if (current != null) {
+                try {
+                    current.close();
+                } catch (Exception ignored) {
+                    // 已关闭
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            closeBrowserQuietly();
+        }
+    }
+
+    /** 下载结果：明确区分是否回落到了声云公开直连（低码率），供双 UI 提示重下与索引落盘。 */
+    static final class DownloadResult {
+        final File file;
+        final boolean directFallback;
+
+        DownloadResult(File file, boolean directFallback) {
+            this.file = file;
+            this.directFallback = directFallback;
+        }
     }
 
     enum Choice { DIRECT, RETRY, STOP }
@@ -93,17 +135,39 @@ final class SoundCloudDownloader {
     static File download(Activity activity, String pageUrl, String lucidaFormat, File dir,
                          String title, AudioTagger.Tags tags, Progress progress,
                          java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
+        return download(activity, pageUrl, lucidaFormat, dir, title, tags, progress, cancelled, null);
+    }
+
+    static File download(Activity activity, String pageUrl, String lucidaFormat, File dir,
+                         String title, AudioTagger.Tags tags, Progress progress,
+                         java.util.concurrent.atomic.AtomicBoolean cancelled,
+                         BatchSession session) throws IOException {
+        return downloadWithResult(activity, pageUrl, lucidaFormat, dir, title, tags,
+                progress, cancelled, session).file;
+    }
+
+    static DownloadResult downloadWithResult(Activity activity, String pageUrl, String lucidaFormat,
+                                             File dir, String title, AudioTagger.Tags tags,
+                                             Progress progress,
+                                             java.util.concurrent.atomic.AtomicBoolean cancelled,
+                                             BatchSession session) throws IOException {
         CronetHttp.init(activity);
+        if (session != null && session.completedTracks > 0) {
+            LucidaClient.sleepCancelable(350L, cancelled);
+        }
         int retried = 0;
         while (true) {
             if (cancelled != null && cancelled.get()) {
                 throw new IOException("已取消下载");
             }
             IOException last;
-            // 一 / 二：lucida API。直连就能成功时不会付出任何额外代价，
-            // 只有真的被 Cloudflare 拦下（403/503）才开浏览器内通道。
             try {
-                return lucida(activity, pageUrl, lucidaFormat, dir, title, tags, progress, cancelled);
+                File out = lucida(activity, pageUrl, lucidaFormat, dir, title, tags,
+                        progress, cancelled, session);
+                if (session != null) {
+                    session.completedTracks++;
+                }
+                return new DownloadResult(out, false);
             } catch (IOException e) {
                 last = e;
             }
@@ -125,7 +189,7 @@ final class SoundCloudDownloader {
                 }
             }
             if (choice == Choice.DIRECT) {
-                return finish(SoundCloudApiClient.download(pageUrl, mapFormat(lucidaFormat), dir,
+                File out = finish(SoundCloudApiClient.download(pageUrl, mapFormat(lucidaFormat), dir,
                         title, new SoundCloudApiClient.Progress() {
                             @Override
                             public void onStatus(String text) {
@@ -136,7 +200,18 @@ final class SoundCloudDownloader {
                             public void onPercent(int percent) {
                                 percent(progress, percent);
                             }
-                        }), tags, progress);
+
+                            @Override
+                            public void onTransfer(long done, long total, long bytesPerSec) {
+                                if (progress != null) {
+                                    progress.onTransfer(done, total, bytesPerSec);
+                                }
+                            }
+                        }, cancelled), tags, progress);
+                if (session != null) {
+                    session.completedTracks++;
+                }
+                return new DownloadResult(out, true);
             }
             if (choice == Choice.STOP) {
                 throw new IOException(activity == null ? "已停止下载"
@@ -149,35 +224,82 @@ final class SoundCloudDownloader {
         }
     }
 
-    /**
-     * lucida 通道：先用原生栈直连，被 Cloudflare 拦下后切换到「浏览器内请求」。
-     *
-     * <p>不再走「先用 WebView 拿 cf_clearance、再交给原生栈」的旧路子：Cloudflare 把通行证
-     * 与浏览器指纹（UA + TLS/HTTP2 + IP）绑在一起，换一个 HTTP 栈就会被判成新客户端继续 403。
-     * 现在把后续所有请求（含音频文件）都放回同一个 WebView 页面里执行。
-     */
     private static File lucida(Activity activity, String pageUrl, String format, File dir,
                                String title, AudioTagger.Tags tags, Progress progress,
-                               java.util.concurrent.atomic.AtomicBoolean cancelled)
-            throws IOException {
+                               java.util.concurrent.atomic.AtomicBoolean cancelled,
+                               BatchSession session) throws IOException {
+        if (session != null && session.browser != null && session.browser.isAlive()) {
+            // 上一首通过 WebView 刷盘了 cf_clearance：尝试一次高速 Cronet 通道，若能直连则释放 WebView
+            if (session.tryNativeAfterCookie) {
+                try {
+                    File nativeFile = finish(LucidaClient.download(pageUrl, format, "", title, dir,
+                            lucidaProgress(progress), cancelled), tags, progress);
+                    session.closeBrowserQuietly();
+                    return nativeFile;
+                } catch (IOException e) {
+                    if (cancelled != null && cancelled.get()) {
+                        throw e;
+                    }
+                    if (!LucidaClient.isChallenge(e)) {
+                        throw e;
+                    }
+                    session.tryNativeAfterCookie = false;
+                }
+            }
+            // 直接复用当前已过盾的 WebView，不再冷启动或重复挑战
+            try {
+                LucidaClient.setTransport(session.browser);
+                return finish(LucidaClient.download(pageUrl, format, "", title, dir,
+                        lucidaProgress(progress), cancelled), tags, progress);
+            } catch (IOException browserError) {
+                if (cancelled != null && cancelled.get()) {
+                    throw browserError;
+                }
+                Log.w("LucidaFlow", "reused browser failed: " + browserError.getMessage());
+                session.closeBrowserQuietly();
+                // 复用会话失效时重新打开一次
+            } finally {
+                LucidaClient.setTransport(null);
+            }
+        }
         try {
             return finish(LucidaClient.download(pageUrl, format, "", title, dir,
                     lucidaProgress(progress), cancelled), tags, progress);
         } catch (IOException e) {
             Log.w("LucidaFlow", "native failed: " + e.getMessage());
-            if (!LucidaClient.isChallenge(e) || activity == null) {
+            if ((cancelled != null && cancelled.get())
+                    || !LucidaClient.isChallenge(e) || activity == null) {
                 throw e;
             }
             status(activity, progress, R.string.sc_lucida_verifying);
-            try (LucidaBrowser browser = LucidaBrowser.open(activity, 25_000L)) {
+            LucidaBrowser browser = LucidaBrowser.open(activity, 25_000L, pageUrl);
+            boolean keepForBatch = session != null;
+            try {
                 LucidaClient.setTransport(browser);
-                return finish(LucidaClient.download(pageUrl, format, "", title, dir,
+                File file = finish(LucidaClient.download(pageUrl, format, "", title, dir,
                         lucidaProgress(progress), cancelled), tags, progress);
+                if (keepForBatch) {
+                    session.browser = browser;
+                    session.tryNativeAfterCookie = true;
+                }
+                return file;
             } catch (IOException browserError) {
+                keepForBatch = false;
                 Log.w("LucidaFlow", "browser failed: " + browserError.getMessage());
-                throw new IOException("lucida 浏览器通道失败：" + brief(browserError.getMessage()), e);
+                if (cancelled != null && cancelled.get()) {
+                    throw new IOException("已取消下载");
+                }
+                throw new IOException("lucida 浏览器通道失败："
+                        + LucidaClient.friendlyError(browserError.getMessage()), e);
             } finally {
                 LucidaClient.setTransport(null);
+                if (!keepForBatch) {
+                    try {
+                        browser.close();
+                    } catch (Exception ignored) {
+                        // 已关闭
+                    }
+                }
             }
         }
     }
@@ -230,6 +352,13 @@ final class SoundCloudDownloader {
                     progress.onPercent(percent);
                 }
             }
+
+            @Override
+            public void onTransfer(long done, long total, long bytesPerSec) {
+                if (progress != null) {
+                    progress.onTransfer(done, total, bytesPerSec);
+                }
+            }
         };
     }
 
@@ -241,7 +370,7 @@ final class SoundCloudDownloader {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<Choice> result = new AtomicReference<>(Choice.STOP);
         final String detail = reason == null || TextUtils.isEmpty(reason.getMessage())
-                ? "" : reason.getMessage();
+                ? "" : LucidaClient.friendlyError(reason.getMessage());
         final FallbackPromptHost host = promptHost;
         if (host != null) {
             activity.runOnUiThread(() -> {

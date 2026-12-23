@@ -25,6 +25,7 @@ import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -58,39 +59,46 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
     private static final String JS_BRIDGE = "LucidaBridge";
     private static final long REQUEST_TIMEOUT_MS = 90_000L;
     private static final long DOWNLOAD_TIMEOUT_MS = 30 * 60_000L;
-    /** 每块回传的原始字节数：base64 后约 256KB，兼顾吞吐与 JS 桥单次开销 */
-    private static final int CHUNK_BYTES = 192 * 1024;
+    /** 每块回传的原始字节数：512KB 降低 JS 桥往返次数，提升大文件吞吐 */
+    private static final int CHUNK_BYTES = 512 * 1024;
 
-    /**
-     * 注入页面上下文的工具函数。
-     *
-     * <p>每次调用都重新定义一次：页面若被 Cloudflare 重载，旧上下文会失效，
-     * 幂等定义比「一次性注入 + 失效检测」更省事。
-     */
     private static final String JS_HELPER =
-            "window.__lucidaFetch=function(id,url,method,body){"
+            "window.__lucidaAborts=window.__lucidaAborts||{};"
+                    + "window.__lucidaAbort=function(id){"
+                    + "var c=window.__lucidaAborts[id];"
+                    + "if(c){delete window.__lucidaAborts[id];try{c.abort();}catch(_){}}};"
+                    + "window.__lucidaFetch=function(id,url,method,body){"
+                    + "var same=false;try{same=new URL(url,location.href).origin===location.origin;}catch(_){}"
+                    + "var ctrl=typeof AbortController!=='undefined'?new AbortController():null;"
+                    + "if(ctrl){window.__lucidaAborts[id]=ctrl;}"
                     + "var run=async function(creds,retry){"
                     + "try{"
                     + "var o={method:method,credentials:creds,cache:'no-store',"
                     + "headers:{'Accept':'*/*'}};"
+                    + "if(ctrl){o.signal=ctrl.signal;}"
                     + "if(body!==null){o.headers['Content-Type']='application/json';o.body=body;}"
                     + "var r=await fetch(url,o);"
                     + "var t=await r.text();"
+                    + "delete window.__lucidaAborts[id];"
                     + JS_BRIDGE + ".onJson(id,r.status,r.headers.get('content-type')||'',t);"
                     + "}catch(e){"
-                    // 轮询地址在 <server>.lucida.to 子域，对方只回 ACAO: *，
-                    // 带凭据会被浏览器判 CORS 失败；这个接口不需要 cookie，去掉凭据重试
-                    + "if(retry){return run('omit',false);}"
+                    + "if(retry&&!(e&&e.name==='AbortError')){return run('omit',false);}"
                     + "throw e;}"
                     + "};"
-                    + "run('include',true).catch(function(e){"
+                    + "run(same?'include':'omit',same).catch(function(e){"
+                    + "delete window.__lucidaAborts[id];"
                     + JS_BRIDGE + ".onError(id,String(e));});};"
                     + "window.__lucidaDownload=function(id,url,chunk){"
                     + "(async function(){"
+                    + "var same=false;try{same=new URL(url,location.href).origin===location.origin;}catch(_){}"
+                    + "var ctrl=typeof AbortController!=='undefined'?new AbortController():null;"
+                    + "if(ctrl){window.__lucidaAborts[id]=ctrl;}"
                     + "var sent=0;"
                     + "var run=async function(creds,retry){"
                     + "try{"
-                    + "var r=await fetch(url,{credentials:creds,cache:'no-store'});"
+                    + "var opts={credentials:creds,cache:'no-store'};"
+                    + "if(ctrl){opts.signal=ctrl.signal;}"
+                    + "var r=await fetch(url,opts);"
                     + "if(!r.ok){throw new Error('HTTP '+r.status+' '+"
                     + "(r.headers.get('content-type')||''));}"
                     + JS_BRIDGE + ".onMeta(id,+(r.headers.get('content-length')||0),"
@@ -107,30 +115,32 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
                     + "parts.push(s.value);size+=s.value.length;"
                     + "if(size>=chunk)flush();}"
                     + "if(size>0)flush();"
+                    + "delete window.__lucidaAborts[id];"
                     + JS_BRIDGE + ".onDone(id);"
                     + "}catch(e){"
-                    // 下载地址在 lucida.to 的子域：若对方只回 Access-Control-Allow-Origin: *，
-                    // 带凭据的跨域请求会被浏览器直接拒绝，这里去掉凭据重试一次
-                    + "if(retry&&sent===0){return run('omit',false);}"
+                    + "if(retry&&sent===0&&!(e&&e.name==='AbortError')){return run('omit',false);}"
                     + "throw e;}"
                     + "};"
-                    + "try{await run('include',true);}"
-                    + "catch(e){" + JS_BRIDGE + ".onError(id,String(e));}"
+                    + "try{await run(same?'include':'omit',same);}"
+                    + "catch(e){delete window.__lucidaAborts[id];"
+                    + JS_BRIDGE + ".onError(id,String(e));}"
                     + "})();};";
 
     private final Activity activity;
     private final WebView web;
     private final Dialog dialog;
+    private final String probeUrl;
     private final Map<String, JsonCall> jsonCalls = new ConcurrentHashMap<>();
     private final Map<String, FileCall> fileCalls = new ConcurrentHashMap<>();
     private final AtomicInteger sequence = new AtomicInteger();
     private volatile boolean ready;
     private volatile boolean closed;
 
-    private LucidaBrowser(Activity activity, WebView web, Dialog dialog) {
+    private LucidaBrowser(Activity activity, WebView web, Dialog dialog, String probeUrl) {
         this.activity = activity;
         this.web = web;
         this.dialog = dialog;
+        this.probeUrl = (probeUrl == null || probeUrl.isEmpty()) ? HOME : probeUrl;
     }
 
     /**
@@ -171,15 +181,20 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
      * @return 可用的通道；调用方负责 {@link #close()}
      */
     static LucidaBrowser open(Activity activity, long timeoutMs) throws IOException {
+        return open(activity, timeoutMs, null);
+    }
+
+    static LucidaBrowser open(Activity activity, long timeoutMs, String targetTrackUrl) throws IOException {
         if (activity == null || activity.isFinishing()) {
             throw new IOException("没有可用的界面");
         }
+        final String initialUrl = buildProbeUrl(targetTrackUrl);
         final CountDownLatch created = new CountDownLatch(1);
         final LucidaBrowser[] holder = new LucidaBrowser[1];
         final IOException[] failure = new IOException[1];
         activity.runOnUiThread(() -> {
             try {
-                holder[0] = create(activity);
+                holder[0] = create(activity, initialUrl);
             } catch (Exception e) {
                 failure[0] = new IOException("无法创建浏览器会话", e);
             } finally {
@@ -204,8 +219,23 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         return browser;
     }
 
+    private static String buildProbeUrl(String targetTrackUrl) {
+        if (targetTrackUrl == null || targetTrackUrl.trim().isEmpty()) {
+            return HOME;
+        }
+        try {
+            String clean = LucidaClient.sanitizeTrackUrl(targetTrackUrl);
+            if (clean.isEmpty()) {
+                return HOME;
+            }
+            return HOME + "?url=" + java.net.URLEncoder.encode(clean, "UTF-8") + "&country=auto";
+        } catch (Exception ignored) {
+            return HOME;
+        }
+    }
+
     /** 主线程：建 WebView、挂最底层、起验证页。 */
-    private static LucidaBrowser create(Activity activity) {
+    private static LucidaBrowser create(Activity activity, String initialUrl) {
         ViewGroup content = activity.findViewById(android.R.id.content);
         if (content == null) {
             throw new IllegalStateException("内容容器不存在");
@@ -219,7 +249,7 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         web.setWebViewClient(new WebViewClient());
         web.setBackgroundColor(Color.TRANSPARENT);
         Dialog dialog = buildOverlay(activity, content, web);
-        LucidaBrowser browser = new LucidaBrowser(activity, web, dialog);
+        LucidaBrowser browser = new LucidaBrowser(activity, web, dialog, initialUrl);
         web.addJavascriptInterface(browser.new Bridge(), JS_BRIDGE);
         content.addView(web, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -227,7 +257,7 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, true);
-        web.loadUrl(HOME);
+        web.loadUrl(initialUrl);
 
         // 就绪探测放到后台线程：request() 会阻塞等待 JS 回传，不能占着主线程
         Thread probe = new Thread(() -> browser.probeUntilReady(), "lucida-probe");
@@ -300,14 +330,15 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         return dialog;
     }
 
-    /** 轮询探测首页，直到返回正常页面或超时；成功后关掉提示卡片。 */
+    /** 轮询探测目标页，直到返回正常页面（而非首页缓存误判或 Cloudflare 挑战页）或超时；成功后关掉提示卡片。 */
     private void probeUntilReady() {
         long deadline = SystemClock.uptimeMillis() + 25_000L;
         long sleep = 500L;
         while (!closed) {
             try {
-                String body = request("GET", HOME, null, 8_000L);
+                String body = requestOnce("GET", probeUrl, null, 8_000L, false, null);
                 if (looksLoaded(body)) {
+                    flushCookies();
                     ready = true;
                     dismissOverlay();
                     return;
@@ -374,19 +405,104 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         });
     }
 
+    boolean isAlive() {
+        return !closed && ready && !activity.isFinishing();
+    }
+
+    private static void flushCookies() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {
+            // 忽略
+        }
+    }
+
     // ------------------------------------------------------------------
     // LucidaClient.Transport
     // ------------------------------------------------------------------
 
     @Override
     public String request(String method, String url, String body) throws IOException {
-        return request(method, url, body, REQUEST_TIMEOUT_MS);
+        return request(method, url, body, REQUEST_TIMEOUT_MS, true, null);
     }
 
-    private String request(String method, String url, String body, long timeoutMs)
+    @Override
+    public String request(String method, String url, String body, boolean isNavigation,
+                          java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
+        return request(method, url, body, REQUEST_TIMEOUT_MS, true, cancelled);
+    }
+
+    private String request(String method, String url, String body, long timeoutMs,
+                           boolean ensureRootOrigin,
+                           java.util.concurrent.atomic.AtomicBoolean cancelled)
+            throws IOException {
+        try {
+            return requestOnce(method, url, body, timeoutMs, ensureRootOrigin, cancelled);
+        } catch (IOException e) {
+            if (ensureRootOrigin && (cancelled == null || !cancelled.get())
+                    && LucidaClient.isChallenge(e)) {
+                String navUrl = "GET".equalsIgnoreCase(method) ? url : probeUrl;
+                if (recoverChallengeInWebView(navUrl, cancelled)) {
+                    return requestOnce(method, url, body, timeoutMs, false, cancelled);
+                }
+            }
+            throw e;
+        }
+    }
+
+    /** 页面内 fetch 遇突发 403/503 挑战时，用顶层导航触发一次 WebView 自动过盾并刷盘 Cookie。 */
+    private boolean recoverChallengeInWebView(String navUrl,
+                                              java.util.concurrent.atomic.AtomicBoolean cancelled) {
+        if (closed || activity.isFinishing()) {
+            return false;
+        }
+        String target = (navUrl == null || navUrl.isEmpty()) ? probeUrl : navUrl;
+        activity.runOnUiThread(() -> {
+            if (!closed) {
+                web.loadUrl(target);
+            }
+        });
+        long deadline = SystemClock.uptimeMillis() + 15_000L;
+        long sleep = 700L;
+        while (!closed && SystemClock.uptimeMillis() < deadline) {
+            if (cancelled != null && cancelled.get()) {
+                return false;
+            }
+            try {
+                Thread.sleep(sleep);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            try {
+                String check = requestOnce("GET", target, null, 6_000L, false, cancelled);
+                if (looksLoaded(check)) {
+                    flushCookies();
+                    return true;
+                }
+            } catch (IOException ignored) {
+                // 等待托管挑战完成
+            }
+            sleep = Math.min(1500L, sleep + 200L);
+        }
+        return false;
+    }
+
+    private String requestOnce(String method, String url, String body, long timeoutMs,
+                               boolean ensureRootOrigin,
+                               java.util.concurrent.atomic.AtomicBoolean cancelled)
             throws IOException {
         if (closed) {
             throw new IOException("浏览器通道已关闭");
+        }
+        if (cancelled != null && cancelled.get()) {
+            throw new IOException("已取消下载");
+        }
+        if (ensureRootOrigin) {
+            String targetHost = hostOf(url);
+            if ("lucida.to".equalsIgnoreCase(targetHost) || "lucida.su".equalsIgnoreCase(targetHost)) {
+                ensureOrigin(targetHost);
+            }
         }
         String id = "j" + sequence.incrementAndGet();
         JsonCall call = new JsonCall();
@@ -395,8 +511,20 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
             evaluate(JS_HELPER + "window.__lucidaFetch(" + JSONObject.quote(id) + ","
                     + JSONObject.quote(url) + "," + JSONObject.quote(method) + ","
                     + (body == null ? "null" : JSONObject.quote(body)) + ");");
-            if (!call.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                throw new IOException("lucida 请求超时");
+            long deadline = SystemClock.uptimeMillis() + timeoutMs;
+            while (true) {
+                long remain = deadline - SystemClock.uptimeMillis();
+                if (remain <= 0L) {
+                    abortJs(id);
+                    throw new IOException("lucida 请求超时");
+                }
+                if (call.latch.await(Math.min(300L, remain), TimeUnit.MILLISECONDS)) {
+                    break;
+                }
+                if (cancelled != null && cancelled.get()) {
+                    abortJs(id);
+                    throw new IOException("已取消下载");
+                }
             }
             if (call.error != null) {
                 throw new IOException(call.error);
@@ -406,6 +534,7 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
             }
             return call.body == null ? "" : call.body;
         } catch (InterruptedException e) {
+            abortJs(id);
             Thread.currentThread().interrupt();
             throw new IOException("已中断", e);
         } finally {
@@ -437,7 +566,7 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
             ensureOrigin(hostOf(url));
             evaluate(JS_HELPER + "window.__lucidaDownload(" + JSONObject.quote(id) + ","
                     + JSONObject.quote(url) + "," + CHUNK_BYTES + ");");
-            awaitFile(call, cancelled);
+            awaitFile(id, call, cancelled);
             if (call.error != null) {
                 throw new IOException(call.error);
             }
@@ -447,6 +576,8 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
             if (call.total > 0 && call.written < call.total) {
                 throw new IOException("下载不完整（" + call.written + "/" + call.total + " 字节）");
             }
+            call.reportProgress(true);
+            flushCookies();
             success = true;
             return new LucidaClient.Downloaded(call.file, call.contentType);
         } catch (InterruptedException e) {
@@ -468,24 +599,28 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
      * <p>页面内 fetch 停止推流时同样不会有任何回调（与原生下载同一类问题），
      * 因此按「连续无分块」判定超时，并支持外部取消。
      */
-    private void awaitFile(FileCall call, java.util.concurrent.atomic.AtomicBoolean cancelled)
+    private void awaitFile(String id, FileCall call,
+                           java.util.concurrent.atomic.AtomicBoolean cancelled)
             throws InterruptedException, IOException {
         long deadline = SystemClock.uptimeMillis() + DOWNLOAD_TIMEOUT_MS;
         while (true) {
             long remain = deadline - SystemClock.uptimeMillis();
             if (remain <= 0L) {
+                abortJs(id);
                 call.error = "下载超时";
                 return;
             }
-            if (call.latch.await(Math.min(1000L, remain), TimeUnit.MILLISECONDS)) {
+            if (call.latch.await(Math.min(500L, remain), TimeUnit.MILLISECONDS)) {
                 return;
             }
             if (cancelled != null && cancelled.get()) {
+                abortJs(id);
                 call.error = "已取消下载";
                 call.closeQuietly();
                 return;
             }
             if (call.guard.checkExpired()) {
+                abortJs(id);
                 Log.w(TAG, "浏览器通道无分块超时，已放弃（id 已忽略，已写 "
                         + call.written + " 字节）");
                 call.error = "下载超时：连续 " + (CronetHttp.IDLE_TIMEOUT_MS / 1000)
@@ -494,6 +629,22 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
                 return;
             }
         }
+    }
+
+    private void abortJs(String id) {
+        if (closed) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                if (!closed) {
+                    web.evaluateJavascript("window.__lucidaAbort&&window.__lucidaAbort("
+                            + JSONObject.quote(id) + ");", null);
+                }
+            } catch (Exception ignored) {
+                // WebView 已销毁
+            }
+        });
     }
 
     /** 主线程求值；JS 的回传通过 {@link Bridge} 回到各自等待者。 */
@@ -551,7 +702,8 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         if (clean.startsWith(".") || clean.endsWith(".") || clean.contains("..")) {
             return false;
         }
-        return "lucida.to".equals(clean) || clean.endsWith(".lucida.to");
+        return "lucida.to".equals(clean) || clean.endsWith(".lucida.to")
+                || "lucida.su".equals(clean) || clean.endsWith(".lucida.su");
     }
 
     /**
@@ -703,7 +855,7 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
                 byte[] data = Base64.decode(base64, Base64.DEFAULT);
                 call.write(data);
                 call.guard.touch();
-                call.reportProgress();
+                call.reportProgress(false);
             } catch (Throwable e) {
                 call.error = "写入文件失败：" + e.getMessage();
                 call.closeQuietly();
@@ -761,6 +913,8 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
         String error;
         private OutputStream out;
         private int lastPercent = -1;
+        private final long startedAtMs = System.currentTimeMillis();
+        private long lastTransferReportMs;
 
         FileCall(File file, LucidaClient.Progress progress) {
             this.file = file;
@@ -769,19 +923,28 @@ final class LucidaBrowser implements LucidaClient.Transport, AutoCloseable {
 
         void write(byte[] data) throws IOException {
             if (out == null) {
-                out = new FileOutputStream(file);
+                out = new BufferedOutputStream(new FileOutputStream(file), 64 * 1024);
             }
             out.write(data);
             written += data.length;
         }
 
-        void reportProgress() {
-            if (progress != null && total > 0) {
+        void reportProgress(boolean force) {
+            if (progress == null) {
+                return;
+            }
+            if (total > 0) {
                 int percent = (int) Math.min(100L, written * 100 / total);
                 if (percent != lastPercent) {
                     lastPercent = percent;
                     progress.onPercent(percent);
                 }
+            }
+            long now = System.currentTimeMillis();
+            if (force || now - lastTransferReportMs >= 250L) {
+                lastTransferReportMs = now;
+                long elapsedMs = Math.max(1L, now - startedAtMs);
+                progress.onTransfer(written, total, written * 1000L / elapsedMs);
             }
         }
 

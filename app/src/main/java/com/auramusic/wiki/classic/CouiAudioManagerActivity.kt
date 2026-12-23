@@ -758,7 +758,12 @@ private fun CouiAudioManagerScreen(
                                     busy = true
                                     coroutineScope.launch {
                                         val deleted = withContext(Dispatchers.IO) {
-                                            targets.count { it.delete() }
+                                            val index = SoundCloudDownloadIndex.get(appContext)
+                                            targets.count { file ->
+                                                val ok = file.delete()
+                                                if (ok) index.removeByFile(file)
+                                                ok
+                                            }
                                         }
                                         busy = false
                                         reloadTick++

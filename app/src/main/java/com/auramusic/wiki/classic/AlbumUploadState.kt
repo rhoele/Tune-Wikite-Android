@@ -13,8 +13,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 专辑上传的共享状态机（COUI 侧使用）。
@@ -30,8 +32,17 @@ internal class AlbumUploadState(
 ) {
 
     private val main = Handler(Looper.getMainLooper())
-    private val work = Executors.newFixedThreadPool(4)
+    /** 艺人搜索、曲风字典、表单提交等轻量交互请求：独立线程池，绝不被大音频上传阻塞。 */
+    private val apiWork = Executors.newFixedThreadPool(2)
+    /** 封面裁剪与上传独立通道：与音频批量上传隔离，避免 20+ 首大音频堵死封面上传。 */
+    private val coverWork = Executors.newSingleThreadExecutor()
+    /** 本地文件/文件夹拷贝导入独立通道：边导入边进列表，绝不排在上传任务后面干等。 */
+    private val importWork = Executors.newSingleThreadExecutor()
+    /** 音频 NOS 上传池：限制 2 路并发避免手机上行带宽被打满导致搜索/封面请求超时。 */
+    private val uploadWork = Executors.newFixedThreadPool(2)
     private val metaWork = Executors.newFixedThreadPool(2)
+    private val activeUploadCancels = ConcurrentHashMap<AlbumDraft.Song, AtomicBoolean>()
+    private val pendingImportTasks = AtomicInteger(0)
 
     var listener: (() -> Unit)? = null
 
@@ -182,7 +193,7 @@ internal class AlbumUploadState(
         val seq = ++searchSeq
         artistSearching = true
         notifyChanged()
-        work.execute {
+        apiWork.execute {
             // r41 #5b：只有明确粘贴艺人分享链接 / 口令才自动选中；
             // 纯数字逐字输入（如手动输入艺人 ID）绝不自动选中，而是将按 ID 命中的艺人置顶于候选列表供手动点击。
             val linkId = WikiIdParser.parseArtistLinkId(word)
@@ -335,7 +346,7 @@ internal class AlbumUploadState(
         val seq = ++pickerSeq
         pickerSearching = true; pickerError = ""
         notifyChanged()
-        work.execute {
+        apiWork.execute {
             // r41 #5b：仅艺人链接 / 分享口令自动回填；纯数字输入置顶候选供用户确认点击，防止逐字输入被误选关窗
             val linkId = WikiIdParser.parseArtistLinkId(word)
             val pureId = if (linkId <= 0) WikiIdParser.parsePureArtistId(word) else -1L
@@ -385,7 +396,7 @@ internal class AlbumUploadState(
         styleTagsLoading = true
         styleTagsFailed = false
         notifyChanged()
-        work.execute {
+        apiWork.execute {
             var loaded: List<AlbumDraft.Tag>? = null
             try {
                 loaded = NetEaseWikiClient.fetchStyleTags(context, null)
@@ -405,24 +416,24 @@ internal class AlbumUploadState(
 
     fun toggleLanguage(language: String, checked: Boolean) {
         AlbumDraft.toggleLanguage(languages, language, checked)
-        songs.forEach { song ->
-            song.language = languages.firstOrNull().orEmpty()
-        }
+        // 对齐原版 AlbumUploadView：仅影响后续新增曲目的默认语种，不覆盖已在列表中的曲目
         notifyChanged()
     }
 
-    fun toggleTag(tag: AlbumDraft.Tag, checked: Boolean) {
+    fun toggleTag(tag: AlbumDraft.Tag, checked: Boolean): Boolean {
         if (checked) {
-            if (tags.size >= 3 || tags.contains(tag)) return
+            if (tags.contains(tag)) return true
+            if (tags.size >= 3) {
+                android.widget.Toast.makeText(context, R.string.au_tag_limit, android.widget.Toast.LENGTH_SHORT).show()
+                return false
+            }
             tags.add(tag)
         } else {
             tags.remove(tag)
         }
-        songs.forEach { song ->
-            song.tags.clear()
-            song.tags.addAll(tags)
-        }
+        // 对齐原版 AlbumUploadView：仅影响后续新增曲目的默认风格，不覆盖已在列表中的曲目
         notifyChanged()
+        return true
     }
 
     // ------------------------------------------------------------------
@@ -430,27 +441,35 @@ internal class AlbumUploadState(
     // ------------------------------------------------------------------
 
     fun importAudio(uris: List<Uri>) {
-        if (uris.isEmpty() || importing) return
-        importing = true
+        if (uris.isEmpty()) return
+        val pendingNow = pendingImportTasks.incrementAndGet()
+        importing = pendingNow > 0
         importedCount = 0
         setStatus(context.getString(R.string.au_importing, uris.size))
-        work.execute {
+        importWork.execute {
             var added = 0
-            for (uri in uris) {
-                val file = copyAudioToCache(uri) ?: continue
-                val song = buildSong(file)
-                post {
-                    addSongInternal(song)
+            try {
+                for (uri in uris) {
+                    val file = copyAudioToCache(uri) ?: continue
+                    val song = buildSong(file)
+                    post {
+                        addSongInternal(song)
+                    }
+                    added++
                 }
-                added++
-            }
-            post {
-                importing = false
-                importedCount = added
-                if (added == 0) {
-                    setStatus(context.getString(R.string.au_pick_audio_failed))
-                } else {
-                    setStatus(context.getString(R.string.au_submit_hint))
+            } finally {
+                val remain = pendingImportTasks.decrementAndGet().coerceAtLeast(0)
+                val addedFinal = added
+                post {
+                    importing = remain > 0
+                    importedCount = addedFinal
+                    if (remain == 0) {
+                        if (addedFinal == 0) {
+                            setStatus(context.getString(R.string.au_pick_audio_failed))
+                        } else {
+                            setStatus(context.getString(R.string.au_submit_hint))
+                        }
+                    }
                 }
             }
         }
@@ -458,44 +477,65 @@ internal class AlbumUploadState(
 
     /** 从目录树导入音频（原版「选择文件夹」入口）。 */
     fun importFolder(treeUri: Uri) {
-        if (importing) return
-        importing = true
+        val pendingNow = pendingImportTasks.incrementAndGet()
+        importing = pendingNow > 0
         importedCount = 0
         setStatus(context.getString(R.string.au_importing, 1))
-        work.execute {
-            val uris = ArrayList<Uri>()
-            collectAudioFiles(treeUri, uris, 0)
-            if (uris.isEmpty()) {
-                post {
-                    importing = false
-                    setStatus(context.getString(R.string.au_folder_empty))
-                }
-                return@execute
-            }
+        importWork.execute {
             var added = 0
             var failed = 0
-            for (uri in uris) {
-                val file = copyAudioToCache(uri)
-                if (file == null) {
-                    failed++
-                    continue
+            var empty = false
+            try {
+                val uris = ArrayList<Uri>()
+                collectAudioFiles(treeUri, uris, 0)
+                if (uris.isEmpty()) {
+                    empty = true
+                    return@execute
                 }
-                val song = buildSong(file)
-                post { addSongInternal(song) }
-                added++
-            }
-            val failedCount = failed
-            post {
-                importing = false
-                importedCount = added
-                val baseMsg = context.getString(R.string.au_folder_imported, added)
-                setStatus(
-                    if (failedCount > 0) {
-                        baseMsg + " · " + context.getString(R.string.au_import_partial, failedCount)
-                    } else {
-                        baseMsg
-                    },
-                )
+                val copied = ArrayList<File>()
+                for (uri in uris) {
+                    val file = copyAudioToCache(uri)
+                    if (file == null) {
+                        failed++
+                        continue
+                    }
+                    copied.add(file)
+                }
+                // 按音频内嵌曲号排序，导入下载目录时保持专辑原曲序
+                val trackNos = HashMap<File, Int>(copied.size)
+                for (f in copied) {
+                    val r = AudioTagger.read(f)
+                    trackNos[f] = if (r.trackNo > 0) r.trackNo else Int.MAX_VALUE
+                }
+                copied.sortWith(compareBy<File> { trackNos[it] ?: Int.MAX_VALUE }.thenBy { it.name.lowercase() })
+                for (file in copied) {
+                    val song = buildSong(file)
+                    post { addSongInternal(song) }
+                    added++
+                }
+            } finally {
+                val remain = pendingImportTasks.decrementAndGet().coerceAtLeast(0)
+                val addedFinal = added
+                val failedCount = failed
+                val wasEmpty = empty
+                post {
+                    importing = remain > 0
+                    importedCount = addedFinal
+                    if (remain == 0) {
+                        if (wasEmpty) {
+                            setStatus(context.getString(R.string.au_folder_empty))
+                        } else {
+                            val baseMsg = context.getString(R.string.au_folder_imported, addedFinal)
+                            setStatus(
+                                if (failedCount > 0) {
+                                    baseMsg + " · " + context.getString(R.string.au_import_partial, failedCount)
+                                } else {
+                                    baseMsg
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -525,6 +565,9 @@ internal class AlbumUploadState(
         val tracks = TransferStash.tracks()
         val cover = TransferStash.cover()
         val url = TransferStash.sourceUrl()
+        val stashAlbum = TransferStash.albumTitle()
+        val stashRelease = TransferStash.releaseDate()
+        val stashDesc = TransferStash.description()
         TransferStash.clear()
         val added = ArrayList<AlbumDraft.Song>()
         tracks.forEach { item ->
@@ -547,22 +590,51 @@ internal class AlbumUploadState(
             renumber()
             notifyChanged()
             added.forEach { song ->
-                resolveSongName(song)
+                // 声云交接时专辑名、发行日期、资料来源与介绍均严格由下载页勾选控制，不从音频内嵌标签反向覆盖回填
+                resolveSongName(song, allowMetadataPrefill = false)
                 uploadSong(song)
             }
         }
         if (cover != null && cover.isFile) {
             applyCover(cover, cover)
         }
+        var metaChanged = false
         if (url.isNotEmpty()) {
             source = url
+            metaChanged = true
+        }
+        if (stashAlbum.isNotEmpty()) {
+            albumName = stashAlbum
+            metaChanged = true
+        }
+        if (stashRelease.isNotEmpty()) {
+            val millis = DateInputParser.parseReleaseDateMillis(stashRelease)
+            if (millis != null) {
+                publishTime = millis
+                metaChanged = true
+            }
+        }
+        if (stashDesc.isNotEmpty()) {
+            intro = stashDesc
+            metaChanged = true
+        }
+        if (metaChanged) {
             notifyChanged()
         }
+        val summaryLabel = if (tracks.isNotEmpty()) {
+            tracks.firstOrNull()?.title.orEmpty()
+        } else {
+            buildList {
+                if (cover != null) add(context.getString(R.string.sc_handoff_cover))
+                if (url.isNotEmpty()) add(context.getString(R.string.sc_source_label))
+                if (stashAlbum.isNotEmpty()) add(context.getString(R.string.sc_handoff_album_title))
+                if (stashRelease.isNotEmpty()) add(context.getString(R.string.sc_handoff_release_date))
+                if (stashDesc.isNotEmpty()) add(context.getString(R.string.au_notes))
+            }.joinToString(" / ")
+        }
         setStatus(
-            context.getString(
-                R.string.au_handoff_loaded,
-                tracks.firstOrNull()?.title.orEmpty(),
-            ) + if (tracks.size > 1) context.getString(R.string.au_handoff_batch, tracks.size) else "",
+            context.getString(R.string.au_handoff_loaded, summaryLabel) +
+                if (tracks.size > 1) context.getString(R.string.au_handoff_batch, tracks.size) else "",
         )
         return true
     }
@@ -570,6 +642,7 @@ internal class AlbumUploadState(
     fun removeSong(song: AlbumDraft.Song) {
         song.uploadToken++
         song.pendingUpload = false
+        activeUploadCancels.remove(song)?.set(true)
         songs = songs.filter { it !== song }
         renumber()
         notifyChanged()
@@ -607,7 +680,7 @@ internal class AlbumUploadState(
         val seq = ++songSearchSeq
         songArtistSearching = true
         notifyChanged()
-        work.execute {
+        apiWork.execute {
             var result: List<AlbumDraft.Artist>? = null
             try {
                 result = NetEaseWikiClient.searchArtists(context, word, null)
@@ -717,19 +790,23 @@ internal class AlbumUploadState(
     }
 
     fun replaceSongAudio(song: AlbumDraft.Song, uri: Uri) {
-        work.execute {
+        activeUploadCancels.remove(song)?.set(true)
+        importWork.execute {
             val file = copyAudioToCache(uri)
             if (file == null) {
                 post { setStatus(context.getString(R.string.au_pick_audio_failed)) }
                 return@execute
             }
-            song.file = file
-            song.mime = guessMime(file.name)
-            song.name = AlbumDraft.cleanSongName(stripExt(file.name))
-            song.nameEdited = false
-            song.nosFile = null
-            song.uploadError = ""
-            uploadSong(song)
+            post {
+                song.file = file
+                song.mime = guessMime(file.name)
+                song.name = AlbumDraft.cleanSongName(stripExt(file.name))
+                song.nameEdited = false
+                song.nosFile = null
+                song.uploadError = ""
+                resolveSongName(song, allowMetadataPrefill = true)
+                uploadSong(song)
+            }
         }
     }
 
@@ -752,16 +829,68 @@ internal class AlbumUploadState(
         uploadSong(song)
     }
 
-    private fun resolveSongName(song: AlbumDraft.Song) {
-        if (song.nameEdited) return
+    private fun prefillAlbumMetadataIfEmpty(
+        metaAlbum: String,
+        metaReleaseDate: String,
+        metaSourceUrl: String,
+    ) {
+        var changed = false
+        if (metaAlbum.isNotBlank() && albumName.isBlank()) {
+            albumName = metaAlbum.trim()
+            changed = true
+        }
+        if (publishTime == null && metaReleaseDate.isNotBlank()) {
+            val millis = DateInputParser.parseReleaseDateMillis(metaReleaseDate)
+            if (millis != null) {
+                publishTime = millis
+                changed = true
+            }
+        }
+        if (metaSourceUrl.isNotBlank() && source.isBlank()) {
+            source = metaSourceUrl.trim()
+            changed = true
+        }
+        if (changed) {
+            notifyChanged()
+        }
+    }
+
+    private fun resolveSongName(song: AlbumDraft.Song, allowMetadataPrefill: Boolean = true) {
         val file = song.file ?: return
         metaWork.execute {
-            val title = readAudioTitle(file)
-            if (title.isEmpty()) return@execute
-            val cleaned = AlbumDraft.cleanSongName(title)
+            val meta = AudioTagger.read(file)
+            val indexed = SoundCloudDownloadIndex.get(context).findByFile(file)
+            val rawTitle = meta.title.ifBlank { indexed?.title.orEmpty() }
+            val cleaned = AlbumDraft.cleanSongName(rawTitle)
+            val metaAlbum = if (allowMetadataPrefill) {
+                meta.album.ifBlank { indexed?.album.orEmpty() }
+            } else {
+                ""
+            }
+            val metaRelease = if (allowMetadataPrefill) {
+                meta.releaseDate.ifBlank {
+                    indexed?.releaseDate.orEmpty().ifBlank { meta.year }
+                }
+            } else {
+                ""
+            }
+            val metaSource = if (allowMetadataPrefill) {
+                meta.setUrl.ifBlank {
+                    meta.sourceUrl.ifBlank {
+                        indexed?.setUrl.orEmpty().ifBlank { indexed?.trackUrl.orEmpty() }
+                    }
+                }
+            } else {
+                ""
+            }
             post {
-                if (song.nameEdited || cleaned.isEmpty()) return@post
-                song.name = cleaned
+                if (!song.nameEdited && cleaned.isNotEmpty() && cleaned != song.name) {
+                    song.name = cleaned
+                    notifyChanged()
+                }
+                if (allowMetadataPrefill) {
+                    prefillAlbumMetadataIfEmpty(metaAlbum, metaRelease, metaSource)
+                }
             }
         }
     }
@@ -769,15 +898,21 @@ internal class AlbumUploadState(
     private fun uploadSong(song: AlbumDraft.Song) {
         android.util.Log.i("AlbumUploadState", "uploadSong enter file=${song.file?.name} stage=${song.uploadStage}")
         if (song.file == null) return
+        activeUploadCancels.remove(song)?.set(true)
+        val cancelFlag = AtomicBoolean(false)
+        activeUploadCancels[song] = cancelFlag
         val token = ++song.uploadToken
         song.uploadStage = AlbumDraft.STAGE_QUEUED
         song.uploadPercent = 0
         song.uploadError = ""
         notifyChanged()
-        work.execute {
+        uploadWork.execute {
             val file = song.file
             android.util.Log.i("AlbumUploadState", "upload task start token=$token current=${song.uploadToken} file=${file?.name}")
-            if (file == null || token != song.uploadToken) return@execute
+            if (file == null || token != song.uploadToken || cancelFlag.get()) {
+                activeUploadCancels.remove(song, cancelFlag)
+                return@execute
+            }
             post {
                 if (token == song.uploadToken) {
                     song.uploadStage = AlbumDraft.STAGE_PREPARING
@@ -790,7 +925,7 @@ internal class AlbumUploadState(
                         song.uploadStage = AlbumDraft.STAGE_UPLOADING
                         song.uploadPercent = percent
                     }
-                }, AtomicBoolean(false))
+                }, cancelFlag)
                 post {
                     if (token == song.uploadToken) {
                         song.nosFile = nos
@@ -801,13 +936,17 @@ internal class AlbumUploadState(
                     }
                 }
             } catch (e: Exception) {
-                android.util.Log.w("AlbumUploadState", "upload failed: ${e.message}", e)
+                if (!cancelFlag.get()) {
+                    android.util.Log.w("AlbumUploadState", "upload failed: ${e.message}", e)
+                }
                 post {
-                    if (token == song.uploadToken) {
+                    if (token == song.uploadToken && !cancelFlag.get()) {
                         song.uploadStage = AlbumDraft.STAGE_IDLE
                         song.uploadError = messageOf(e)
                     }
                 }
+            } finally {
+                activeUploadCancels.remove(song, cancelFlag)
             }
         }
     }
@@ -868,7 +1007,7 @@ internal class AlbumUploadState(
 
     /** 与原版 `AlbumUploadView.uploadCover()` 一致：同时上传原图与 1:1 裁剪图，分两段汇报 0..50% / 50..100%。 */
     private fun uploadCoverFiles(rawFile: File?, squareFile: File, token: Int) {
-        work.execute {
+        coverWork.execute {
             try {
                 val uploadRawSeparately = rawFile != null &&
                     rawFile.isFile &&
@@ -996,7 +1135,7 @@ internal class AlbumUploadState(
         val squareNos = coverNos
         submitting = true
         setStatus(context.getString(R.string.au_submitting))
-        work.execute {
+        apiWork.execute {
             try {
                 val vo = AlbumDraft.toAlbumVo(
                     albumNameValue, subtitleValue, albumType, transValue,
@@ -1066,6 +1205,7 @@ internal class AlbumUploadState(
         songs.forEach { song ->
             song.uploadToken++
             song.pendingUpload = false
+            activeUploadCancels.remove(song)?.set(true)
             deleteCachedCopy(song.file)
         }
         songs = emptyList()
@@ -1103,7 +1243,12 @@ internal class AlbumUploadState(
         searchSeq++
         coverToken++
         listener = null
-        work.shutdownNow()
+        activeUploadCancels.values.forEach { it.set(true) }
+        activeUploadCancels.clear()
+        apiWork.shutdownNow()
+        coverWork.shutdownNow()
+        importWork.shutdownNow()
+        uploadWork.shutdownNow()
         metaWork.shutdownNow()
     }
 
@@ -1164,18 +1309,9 @@ internal class AlbumUploadState(
     }
 
     private fun readAudioTitle(file: File): String {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(file.absolutePath)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
-        } catch (e: Exception) {
-            ""
-        } finally {
-            try {
-                retriever.release()
-            } catch (ignored: Exception) {
-            }
-        }
+        val meta = AudioTagger.read(file)
+        if (meta.title.isNotBlank()) return meta.title.trim()
+        return SoundCloudDownloadIndex.get(context).findByFile(file)?.title?.trim().orEmpty()
     }
 
     private fun copyAudioToCache(uri: Uri): File? {

@@ -98,12 +98,12 @@ public class AlbumUploadView extends FrameLayout {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     /**
-     * 上传线程池：封面与多首音频并行上传。
-     *
-     * <p>3 个线程是经验值：再多容易被 NOS 限速，反而拉长整体耗时；
+     * 音频上传线程池：限制 2 路并发避免多首大音频打满手机上行带宽、饿死艺人搜索与封面上传；
      * 进度聚合与异常回调仍统一 post 回主线程，保证 UI 状态只在主线程修改。
      */
-    private final ExecutorService uploadExecutor = Executors.newFixedThreadPool(4);
+    private final ExecutorService uploadExecutor = Executors.newFixedThreadPool(2);
+    /** 封面上传独立线程：绝不排在多首大音频后面干等 */
+    private final ExecutorService coverExecutor = Executors.newSingleThreadExecutor();
     /** 读取音频标签的独立线程池：与上传解耦，保证后加入的曲目也能立刻改名 */
     private final ExecutorService metaExecutor = Executors.newFixedThreadPool(3);
     /** 艺人搜索独立线程：避免长音频上传阻塞输入联想 */
@@ -663,6 +663,9 @@ public class AlbumUploadView extends FrameLayout {
         List<TransferStash.Track> tracks = TransferStash.tracks();
         File cover = TransferStash.cover();
         String sourceUrl = TransferStash.sourceUrl();
+        String stashAlbum = TransferStash.albumTitle();
+        String stashRelease = TransferStash.releaseDate();
+        String stashDesc = TransferStash.description();
         TransferStash.clear();
 
         // 列表顺序即曲序：set 里的曲目按解析顺序追加，renumber 再统一编号
@@ -686,19 +689,36 @@ public class AlbumUploadView extends FrameLayout {
             adapter.notifyItemRangeInserted(startIndex, added.size());
             renumber();
             updateSongsEmpty();
-            // 插入完成后再启动上传，避免 refreshSong 命中尚未公布的位置
+            // 插入完成后再启动上传，避免 refreshSong 命中尚未公布的位置；
+            // 声云交接时专辑名、发行日期、资料来源与介绍均严格由下载页勾选控制，不从内嵌音频标签反向填入
             for (AlbumDraft.Song song : added) {
-                resolveSongName(song);
+                resolveSongName(song, false);
                 uploadSong(song);
             }
         }
         if (cover != null && cover.isFile()) {
             applyCover(cover, cover);
         }
-        // 声云链接可选传入「资料来源」
+        // 仅填入用户在下载页明确勾选传入的元数据字段
         if (!TextUtils.isEmpty(sourceUrl)) {
             source.setText(sourceUrl);
             source.setSelection(source.length());
+        }
+        if (!TextUtils.isEmpty(stashAlbum)) {
+            albumName.setText(stashAlbum);
+            albumName.setSelection(albumName.length());
+        }
+        if (!TextUtils.isEmpty(stashRelease)) {
+            Long millis = DateInputParser.parseReleaseDateMillis(stashRelease);
+            if (millis != null) {
+                publishTime = millis;
+                publishValue.setText(new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+                        .format(new Date(millis)));
+            }
+        }
+        if (!TextUtils.isEmpty(stashDesc)) {
+            intro.setText(stashDesc);
+            intro.setSelection(intro.length());
         }
         if (tracks.isEmpty()) {
             List<String> parts = new ArrayList<>();
@@ -707,6 +727,15 @@ public class AlbumUploadView extends FrameLayout {
             }
             if (!TextUtils.isEmpty(sourceUrl)) {
                 parts.add(getContext().getString(R.string.sc_source_label));
+            }
+            if (!TextUtils.isEmpty(stashAlbum)) {
+                parts.add(getContext().getString(R.string.sc_handoff_album_title));
+            }
+            if (!TextUtils.isEmpty(stashRelease)) {
+                parts.add(getContext().getString(R.string.sc_handoff_release_date));
+            }
+            if (!TextUtils.isEmpty(stashDesc)) {
+                parts.add(getContext().getString(R.string.au_notes));
             }
             statusView.setText(getContext().getString(R.string.au_handoff_loaded,
                     TextUtils.join(" / ", parts)));
@@ -1290,7 +1319,7 @@ public class AlbumUploadView extends FrameLayout {
         final Object coverKey = new Object();
         final int token = ++coverToken;
         beginUploadTask(coverKey);
-        uploadExecutor.execute(() -> {
+        coverExecutor.execute(() -> {
             try {
                 File effectiveSquare = square;
                 if (raw != null && (effectiveSquare == null || effectiveSquare.getAbsolutePath()
@@ -1449,24 +1478,40 @@ public class AlbumUploadView extends FrameLayout {
                 : getContext().getString(R.string.au_song_audio_file, file.getName()));
     }
 
-    /** 读取音频标签里的标题；没有标签或格式不支持时返回空串。 */
+    /** 读取音频标签里的标题；优先走 AudioTagger 精准读标签并回落系统提取器。 */
     private String readAudioTitle(File file) {
         if (file == null || !file.isFile()) {
             return "";
         }
-        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-        try {
-            retriever.setDataSource(file.getAbsolutePath());
-            String title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
-            return title == null ? "" : title.trim();
-        } catch (Exception e) {
-            return "";
-        } finally {
-            try {
-                retriever.release();
-            } catch (Exception ignored) {
-                // 释放失败不影响上传
+        AudioTagger.ReadResult meta = AudioTagger.read(file);
+        if (!TextUtils.isEmpty(meta.title)) {
+            return meta.title.trim();
+        }
+        SoundCloudDownloadIndex.TrackEntry indexed =
+                SoundCloudDownloadIndex.get(getContext().getApplicationContext()).findByFile(file);
+        if (indexed != null && !TextUtils.isEmpty(indexed.title)) {
+            return indexed.title.trim();
+        }
+        return "";
+    }
+
+    /** 仅在表单对应项为空时用音频/交接元数据预填，绝不覆盖用户已经填写的内容。 */
+    private void prefillAlbumMetadataIfEmpty(@Nullable String metaAlbum,
+                                             @Nullable String metaReleaseDate,
+                                             @Nullable String metaSourceUrl) {
+        if (!TextUtils.isEmpty(metaAlbum) && TextUtils.isEmpty(text(albumName).trim())) {
+            albumName.setText(metaAlbum.trim());
+        }
+        if (publishTime == null && !TextUtils.isEmpty(metaReleaseDate)) {
+            Long millis = DateInputParser.parseReleaseDateMillis(metaReleaseDate);
+            if (millis != null) {
+                publishTime = millis;
+                publishValue.setText(new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+                        .format(new Date(millis)));
             }
+        }
+        if (!TextUtils.isEmpty(metaSourceUrl) && TextUtils.isEmpty(text(source).trim())) {
+            source.setText(metaSourceUrl.trim());
         }
     }
 
@@ -1481,6 +1526,18 @@ public class AlbumUploadView extends FrameLayout {
             List<File> found = new ArrayList<>();
             int[] failedCount = {0};
             walk(root, found, failedCount, 0);
+            // 按内嵌曲号排序（无曲号时保留文件名序），导入已下载专辑目录时自动保持原专辑曲序
+            java.util.Map<File, Integer> trackNumbers = new java.util.HashMap<>();
+            for (File f : found) {
+                AudioTagger.ReadResult r = AudioTagger.read(f);
+                trackNumbers.put(f, r.trackNo > 0 ? r.trackNo : Integer.MAX_VALUE);
+            }
+            java.util.Collections.sort(found, (a, b) -> {
+                int na = trackNumbers.getOrDefault(a, Integer.MAX_VALUE);
+                int nb = trackNumbers.getOrDefault(b, Integer.MAX_VALUE);
+                int cmp = Integer.compare(na, nb);
+                return cmp != 0 ? cmp : a.getName().compareToIgnoreCase(b.getName());
+            });
             final int failed = failedCount[0];
             main.post(() -> {
                 if (found.isEmpty()) {
@@ -1554,20 +1611,44 @@ public class AlbumUploadView extends FrameLayout {
      * 用户手动改过名字（{@link AlbumDraft.Song#nameEdited}）时不再覆盖。
      */
     private void resolveSongName(final AlbumDraft.Song song) {
-        if (song == null || song.nameEdited || song.file == null) {
+        resolveSongName(song, true);
+    }
+
+    private void resolveSongName(final AlbumDraft.Song song, final boolean allowMetadataPrefill) {
+        if (song == null || song.file == null) {
             return;
         }
+        final Context appCtx = getContext().getApplicationContext();
         metaExecutor.execute(() -> {
-            final String cleaned = AlbumDraft.cleanSongName(readAudioTitle(song.file));
-            if (cleaned.isEmpty() || cleaned.equals(song.name)) {
-                return;
-            }
+            final AudioTagger.ReadResult meta = AudioTagger.read(song.file);
+            final SoundCloudDownloadIndex.TrackEntry indexed =
+                    SoundCloudDownloadIndex.get(appCtx).findByFile(song.file);
+            String rawTitle = !TextUtils.isEmpty(meta.title) ? meta.title
+                    : (indexed != null ? indexed.title : "");
+            final String cleaned = AlbumDraft.cleanSongName(rawTitle);
+            final String metaAlbum = allowMetadataPrefill
+                    ? (!TextUtils.isEmpty(meta.album) ? meta.album
+                    : (indexed != null ? indexed.album : ""))
+                    : "";
+            final String metaRelease = allowMetadataPrefill
+                    ? (!TextUtils.isEmpty(meta.releaseDate) ? meta.releaseDate
+                    : (indexed != null && !TextUtils.isEmpty(indexed.releaseDate)
+                    ? indexed.releaseDate : meta.year))
+                    : "";
+            final String metaSource = allowMetadataPrefill
+                    ? (!TextUtils.isEmpty(meta.setUrl) ? meta.setUrl
+                    : (!TextUtils.isEmpty(meta.sourceUrl) ? meta.sourceUrl
+                    : (indexed != null && !TextUtils.isEmpty(indexed.setUrl)
+                    ? indexed.setUrl : (indexed != null ? indexed.trackUrl : ""))))
+                    : "";
             main.post(() -> {
-                if (song.nameEdited || cleaned.equals(song.name)) {
-                    return;
+                if (!song.nameEdited && !cleaned.isEmpty() && !cleaned.equals(song.name)) {
+                    song.name = cleaned;
+                    adapter.refreshSong(song);
                 }
-                song.name = cleaned;
-                adapter.refreshSong(song);
+                if (allowMetadataPrefill) {
+                    prefillAlbumMetadataIfEmpty(metaAlbum, metaRelease, metaSource);
+                }
             });
         });
     }

@@ -418,7 +418,7 @@ private fun WikiHeaderCard(
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = wiki.displayName(),
-                        style = COUITheme.textStyles.headlineXS,
+                        style = COUITheme.textStyles.headlineXS.copy(fontFamily = ClassicDisplayFontFamily),
                         color = colors.labelPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -426,7 +426,7 @@ private fun WikiHeaderCard(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = wiki.displayArtists(),
-                        style = COUITheme.textStyles.bodyM,
+                        style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
                         color = colors.labelSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -551,7 +551,7 @@ private fun WikiField(label: String, value: String, onClick: (() -> Unit)? = nul
         )
         Text(
             text = shown,
-            style = COUITheme.textStyles.bodyM,
+            style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
             color = if (onClick != null) colors.primary else colors.labelPrimary,
             modifier = Modifier.weight(1f),
         )

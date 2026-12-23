@@ -1,8 +1,11 @@
 package com.auramusic.wiki.classic;
 
+import android.webkit.CookieManager;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -13,7 +16,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * lucida.to 客户端（对齐官方接口技术报告 + Jude-A/lucidadl 的调用方式）。
@@ -39,7 +47,13 @@ final class LucidaClient {
     private static final String[] HOSTS = {"lucida.to", "lucida.su"};
     private static final int CONNECT_TIMEOUT = 15000;
     private static final int READ_TIMEOUT = 60000;
-    private static final long POLL_TIMEOUT_MS = 20 * 60 * 1000L;
+    private static final long POLL_TIMEOUT_MS = 4 * 60 * 1000L;
+    private static final long POLL_STALL_TIMEOUT_MS = 90_000L;
+    private static final int MAX_POLL_CONSECUTIVE_ERRORS = 5;
+    private static final long MIRROR_COOLDOWN_MS = 10 * 60 * 1000L;
+    private static volatile long mirrorUnavailableUntilMs = 0L;
+    private static final Pattern RETRY_AFTER_MARKER = Pattern.compile("\\[retry-after=(\\d+)\\]");
+    private static final Pattern HTTP_CODE_PREFIX = Pattern.compile("(?:HTTP|下载失败 HTTP)\\s+(\\d{3})");
     private static final java.util.regex.Pattern TOKEN_PRIMARY = java.util.regex.Pattern.compile(
             "[\"']?primary[\"']?\\s*:\\s*\"([^\"]+)\"");
     private static final java.util.regex.Pattern TOKEN_SECONDARY = java.util.regex.Pattern.compile(
@@ -49,22 +63,19 @@ final class LucidaClient {
     private static final java.util.regex.Pattern CANONICAL_SC_URL = java.util.regex.Pattern.compile(
             "\"url\"\\s*:\\s*\"(https://soundcloud\\.com/[^\"]+)\"");
 
-    private static final String UA = "Mozilla/5.0 (Linux; Android 14) "
-            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+    private static final String FALLBACK_UA = "Mozilla/5.0 (Linux; Android 14) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
-    /**
-     * 浏览器内请求通道。
-     *
-     * <p>Cloudflare 的 {@code cf_clearance} 与浏览器指纹（UA + TLS/HTTP2 + IP）绑定：
-     * 用 Java 自带 HTTP 栈即使带上通行证，也会被当成另一个客户端判 403。
-     * 因此被拦下时改为把请求交回 WebView 的页面上下文执行，
-     * 与 cloudscraper / nodriver 的思路一致 —— 挑战和业务请求必须出自同一个浏览器。
-     */
     interface Transport {
         String request(String method, String url, String body) throws IOException;
 
+        default String request(String method, String url, String body, boolean isNavigation,
+                               AtomicBoolean cancelled) throws IOException {
+            return request(method, url, body);
+        }
+
         Downloaded download(String url, File dir, Progress progress,
-                            java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException;
+                            AtomicBoolean cancelled) throws IOException;
     }
 
     /** 浏览器通道下载好的临时文件与其 MIME 类型（扩展名由调用方按类型决定） */
@@ -100,36 +111,174 @@ final class LucidaClient {
     }
 
     /**
-     * 是否是 Cloudflare 挑战（403 / 503）。
+     * 是否是 Cloudflare 挑战（403 / 带挑战特征的 503 / cf-mitigated）。
      *
-     * <p>只认「状态码写在消息开头」的两种形态：响应体摘要里恰好出现 "HTTP 403" 时
-     * 不应被误判成挑战（否则普通失败也会去开浏览器通道）。
+     * <p>后端过载时返回的普通 JSON 503 不再误判为浏览器挑战，避免盲目拉起 WebView。
      */
     static boolean isChallenge(Throwable error) {
+        String message = error == null ? "" : error.getMessage();
+        if (message == null || message.isEmpty()) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        boolean hasCfMarker = lower.contains("cf-mitigated")
+                || lower.contains("just a moment")
+                || lower.contains("attention required")
+                || lower.contains("challenges.cloudflare.com")
+                || lower.contains("__cf_chl_")
+                || lower.contains("cf-browser-verification")
+                || lower.contains("enable javascript and cookies");
+        if (hasCfMarker) {
+            return true;
+        }
+        boolean is403 = message.startsWith("HTTP 403") || message.startsWith("下载失败 HTTP 403");
+        if (is403) {
+            boolean looksLikeJsonApiError = lower.contains("{\"success\":false")
+                    || lower.contains("\"error\":");
+            return !looksLikeJsonApiError;
+        }
+        boolean is503 = message.startsWith("HTTP 503") || message.startsWith("下载失败 HTTP 503");
+        if (is503) {
+            boolean looksLikeJsonApiError = lower.contains("{\"success\":false")
+                    || lower.contains("\"error\":");
+            return !looksLikeJsonApiError;
+        }
+        return false;
+    }
+
+    static boolean isRateLimited(Throwable error) {
+        String message = error == null ? "" : error.getMessage();
+        return message != null && (message.startsWith("HTTP 429")
+                || message.startsWith("下载失败 HTTP 429"));
+    }
+
+    static boolean isMirrorDownError(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        String message = error.getMessage();
+        if (message == null) {
+            return false;
+        }
+        Matcher m = HTTP_CODE_PREFIX.matcher(message);
+        if (m.find()) {
+            try {
+                int code = Integer.parseInt(m.group(1));
+                if (code == 502 || code == 504 || (code >= 520 && code <= 526)) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("timed out")
+                || lower.contains("timeout")
+                || lower.contains("超时")
+                || lower.contains("failed to connect")
+                || lower.contains("unable to resolve host")
+                || lower.contains("connection refused")
+                || lower.contains("connection reset");
+    }
+
+    static void resetMirrorCooldown() {
+        mirrorUnavailableUntilMs = 0L;
+    }
+
+    static void markMirrorUnavailable() {
+        mirrorUnavailableUntilMs = System.currentTimeMillis() + MIRROR_COOLDOWN_MS;
+    }
+
+    static boolean isMirrorCoolingDown() {
+        return System.currentTimeMillis() < mirrorUnavailableUntilMs;
+    }
+
+    static long retryAfterMs(Throwable error) {
+        String message = error == null ? "" : error.getMessage();
+        if (message != null) {
+            Matcher m = RETRY_AFTER_MARKER.matcher(message);
+            if (m.find()) {
+                try {
+                    long sec = Long.parseLong(m.group(1));
+                    return Math.max(1000L, Math.min(8000L, sec * 1000L));
+                } catch (Exception ignored) {
+                    // 回退默认等待
+                }
+            }
+        }
+        return 3000L;
+    }
+
+    static boolean isFatalPollError(Throwable error) {
+        if (isChallenge(error)) {
+            return true;
+        }
         String message = error == null ? "" : error.getMessage();
         if (message == null) {
             return false;
         }
-        return message.startsWith("HTTP 403") || message.startsWith("HTTP 503")
-                || message.startsWith("下载失败 HTTP 403")
-                || message.startsWith("下载失败 HTTP 503");
+        return message.startsWith("HTTP 404") || message.startsWith("HTTP 410")
+                || message.startsWith("HTTP 400")
+                || message.contains("已取消")
+                || message.contains("浏览器通道已关闭");
     }
 
-    /**
-     * 模拟站内 fetch 的请求头：Cloudflare 对缺失 Sec-Fetch / Origin 的请求更敏感。
-     *
-     * <p>这只能让「没开挑战」的请求更接近浏览器；一旦站点下发挑战，靠改头是过不去的
-     * （通行证与 TLS 指纹绑定），此时必须切到 {@link LucidaBrowser} 的页面内请求。
-     */
-    private static void applyHeaders(HttpURLConnection conn) {
-        conn.setRequestProperty("User-Agent", UA);
-        conn.setRequestProperty("Referer", BASE + "/");
-        conn.setRequestProperty("Accept", "*/*");
+    private static void applyHeaders(HttpURLConnection conn, String urlStr, boolean isNavigation) {
+        String ua = CronetHttp.defaultUserAgent();
+        conn.setRequestProperty("User-Agent", ua != null && !ua.isEmpty() ? ua : FALLBACK_UA);
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-        conn.setRequestProperty("Origin", BASE);
-        conn.setRequestProperty("Sec-Fetch-Site", "same-origin");
-        conn.setRequestProperty("Sec-Fetch-Mode", "cors");
-        conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+        String baseOrigin = CronetHttp.baseOriginOf(urlStr);
+        if (isNavigation) {
+            conn.setRequestProperty("Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+            conn.setRequestProperty("Sec-Fetch-Site", "none");
+            conn.setRequestProperty("Sec-Fetch-Mode", "navigate");
+            conn.setRequestProperty("Sec-Fetch-User", "?1");
+            conn.setRequestProperty("Sec-Fetch-Dest", "document");
+            conn.setRequestProperty("Upgrade-Insecure-Requests", "1");
+        } else {
+            conn.setRequestProperty("Referer", baseOrigin + "/");
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Origin", baseOrigin);
+            conn.setRequestProperty("Sec-Fetch-Site", CronetHttp.secFetchSiteOf(urlStr, baseOrigin));
+            conn.setRequestProperty("Sec-Fetch-Mode", "cors");
+            conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+        }
+        try {
+            String cookie = CookieManager.getInstance().getCookie(urlStr);
+            if (cookie != null && !cookie.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookie);
+            }
+        } catch (Throwable ignored) {
+            // 单元测试或无 WebView 环境忽略
+        }
+    }
+
+    private static void saveResponseCookies(String urlStr, HttpURLConnection conn) {
+        try {
+            Map<String, List<String>> headers = conn.getHeaderFields();
+            if (headers == null) {
+                return;
+            }
+            CookieManager cm = CookieManager.getInstance();
+            boolean changed = false;
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                if (entry.getKey() != null && "set-cookie".equalsIgnoreCase(entry.getKey())
+                        && entry.getValue() != null) {
+                    for (String val : entry.getValue()) {
+                        if (val != null && !val.isEmpty()) {
+                            cm.setCookie(urlStr, val);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if (changed) {
+                cm.flush();
+            }
+        } catch (Throwable ignored) {
+            // 单元测试或无 WebView 环境忽略
+        }
     }
 
     private LucidaClient() {
@@ -139,6 +288,9 @@ final class LucidaClient {
         void onStatus(String text);
 
         void onPercent(int percent);
+
+        default void onTransfer(long done, long total, long bytesPerSec) {
+        }
     }
 
     static final class Track {
@@ -246,7 +398,7 @@ final class LucidaClient {
     }
 
     /** 规范化 SoundCloud 链接：去移动端子域与无用追踪参数（保留私密曲目 /s-xxx 路径）。 */
-    private static String sanitizeTrackUrl(String raw) {
+    static String sanitizeTrackUrl(String raw) {
         if (raw == null) {
             return "";
         }
@@ -271,11 +423,13 @@ final class LucidaClient {
         String canonicalUrl;
     }
 
-    private static PageSession fetchPageSession(String base, String trackUrl) {
+    private static PageSession fetchPageSession(String base, String trackUrl,
+                                                boolean failFastMirror,
+                                                AtomicBoolean cancelled) throws IOException {
         PageSession session = new PageSession();
         try {
             String url = base + "/?url=" + enc(trackUrl) + "&country=auto";
-            String html = request("GET", url, null);
+            String html = request("GET", url, null, true, cancelled);
             if (html == null || html.isEmpty()) {
                 return session;
             }
@@ -295,6 +449,12 @@ final class LucidaClient {
             if (m4.find()) {
                 session.canonicalUrl = sanitizeTrackUrl(m4.group(1).replace("\\/", "/"));
             }
+        } catch (IOException e) {
+            if ((cancelled != null && cancelled.get()) || isChallenge(e) || isRateLimited(e)
+                    || (failFastMirror && isMirrorDownError(e))) {
+                throw e;
+            }
+            // 普通页面解析异常降级为空令牌，不阻断后续建任务
         } catch (Exception ignored) {
             // 页面令牌提取失败时降级为空令牌，不阻断原有链路
         }
@@ -309,7 +469,7 @@ final class LucidaClient {
      */
     static File download(String pageUrl, String downscale, String account, String title,
                          File dir, Progress progress,
-                         java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
+                         AtomicBoolean cancelled) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("无法创建下载目录");
         }
@@ -318,35 +478,82 @@ final class LucidaClient {
         String server = null;
         String activeHost = HOSTS[0];
         IOException lastError = null;
-        // 若正在使用浏览器通道（绑定 lucida.to 同源），只在主站执行；原生/Cronet 栈则主站 + 备用镜像依次尝试
-        int domainCount = transport() != null ? 1 : BASES.length;
+        IOException firstChallenge = null;
+        boolean usingBrowser = transport() != null;
+        int domainCount = usingBrowser ? 1 : BASES.length;
         for (int d = 0; d < domainCount && handoff == null; d++) {
             if (cancelled != null && cancelled.get()) {
                 throw new IOException("已取消下载");
             }
+            if (d > 0 && isMirrorCoolingDown()) {
+                continue;
+            }
             String base = BASES[d];
             String host = HOSTS[d];
-            PageSession session = fetchPageSession(base, cleanUrl);
+            if (progress != null) {
+                progress.onStatus(d == 0 ? "正在向 lucida 建任务…" : "主站受限，切换备用镜像 lucida.su…");
+            }
+            PageSession session;
+            try {
+                session = fetchPageSession(base, cleanUrl, d > 0, cancelled);
+            } catch (IOException e) {
+                lastError = e;
+                if (d > 0 && isMirrorDownError(e)) {
+                    markMirrorUnavailable();
+                    continue;
+                }
+                if (isChallenge(e)) {
+                    if (usingBrowser) {
+                        throw e;
+                    }
+                    if (firstChallenge == null) {
+                        firstChallenge = e;
+                    }
+                    continue;
+                }
+                if (isRateLimited(e)) {
+                    if (progress != null) {
+                        progress.onStatus("服务限流（429），等待后切换重试…");
+                    }
+                    sleepCancelable(retryAfterMs(e), cancelled);
+                    continue;
+                }
+                if (cancelled != null && cancelled.get()) {
+                    throw e;
+                }
+                session = new PageSession();
+            }
             String effectiveUrl = (session.canonicalUrl != null && !session.canonicalUrl.isEmpty())
                     ? session.canonicalUrl : cleanUrl;
             String effectiveAccount = account;
             if ((effectiveAccount == null || effectiveAccount.isEmpty())
                     && (session.primary == null || session.primary.isEmpty())) {
-                // 未从落地页拿到令牌时，补一次 metadata 解析服务端推荐的 account 与规范链接
                 try {
-                    Track meta = metadataAt(base, effectiveUrl);
+                    Track meta = metadataAt(base, effectiveUrl, cancelled);
                     if (meta.account != null && !meta.account.isEmpty()) {
                         effectiveAccount = meta.account;
                     }
                     if (meta.url != null && !meta.url.isEmpty()) {
                         effectiveUrl = sanitizeTrackUrl(meta.url);
                     }
+                } catch (IOException e) {
+                    if (cancelled != null && cancelled.get()) {
+                        throw e;
+                    }
+                    if (isChallenge(e)) {
+                        lastError = e;
+                        if (usingBrowser) {
+                            throw e;
+                        }
+                        if (firstChallenge == null) {
+                            firstChallenge = e;
+                        }
+                        continue;
+                    }
                 } catch (Exception ignored) {
                     // 元数据可选，失败不阻断直接建任务
                 }
             }
-            // 同一个站点内最多重试 2 次；若遇到服务端明确脚本异常（Cannot read properties of undefined），
-            // 立即跳过重复等待，直接切备用镜像或交给兜底流程
             for (int attempt = 0; attempt < 2 && handoff == null; attempt++) {
                 if (cancelled != null && cancelled.get()) {
                     throw new IOException("已取消下载");
@@ -377,7 +584,8 @@ final class LucidaClient {
                     payload.put("account", accountObj);
 
                     JSONObject root = new JSONObject(
-                            request("POST", loadUrl(base, "/api/fetch/stream/v2"), payload.toString()));
+                            request("POST", loadUrl(base, "/api/fetch/stream/v2"),
+                                    payload.toString(), false, cancelled));
                     String h = root.optString("handoff", "");
                     if (!root.optBoolean("success", false) || h.isEmpty()) {
                         throw new IOException(root.optString("error", "建任务失败（空响应）"));
@@ -388,53 +596,96 @@ final class LucidaClient {
                 } catch (Exception e) {
                     lastError = e instanceof IOException ? (IOException) e
                             : new IOException("建任务失败", e);
+                    if (cancelled != null && cancelled.get()) {
+                        throw new IOException("已取消下载");
+                    }
+                    if (d > 0 && isMirrorDownError(lastError)) {
+                        markMirrorUnavailable();
+                        break;
+                    }
                     if (isChallenge(lastError)) {
-                        // Cloudflare 403/503 立即抛出，交给外层切浏览器通道
-                        throw lastError;
+                        if (usingBrowser) {
+                            throw lastError;
+                        }
+                        if (firstChallenge == null) {
+                            firstChallenge = lastError;
+                        }
+                        break;
+                    }
+                    if (isRateLimited(lastError)) {
+                        if (progress != null) {
+                            progress.onStatus("服务限流（429），稍候重试…");
+                        }
+                        sleepCancelable(retryAfterMs(lastError), cancelled);
+                        continue;
                     }
                     String msg = lastError.getMessage() == null ? "" : lastError.getMessage();
                     if (progress != null) {
-                        progress.onStatus("建任务失败，重试中：" + brief(msg));
+                        progress.onStatus("建任务失败，重试中：" + friendlyError(msg));
                     }
-                    // 服务端自身脚本异常（undefined.name 等）：若已尝试过 auto 且无 account，切 US 再试一次，否则立刻换域
                     if (msg.contains("Cannot read properties of undefined") && attempt == 0
                             && (effectiveAccount == null || effectiveAccount.isEmpty())) {
-                        sleep(800L);
+                        sleepCancelable(800L, cancelled);
                     } else if (msg.contains("Cannot read properties of undefined")) {
                         break;
                     } else {
-                        sleep(1500L * (attempt + 1));
+                        sleepCancelable(1500L * (attempt + 1), cancelled);
                     }
                 }
             }
         }
         if (handoff == null || server == null || server.isEmpty()) {
+            if (firstChallenge != null) {
+                throw firstChallenge;
+            }
             throw lastError == null ? new IOException("建任务失败") : lastError;
         }
 
         String jobUrl = "https://" + server + "." + activeHost + "/api/fetch/request/" + handoff;
-        long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS;
+        long now = System.currentTimeMillis();
+        long deadline = now + POLL_TIMEOUT_MS;
+        long lastProgressAt = now;
         boolean completed = false;
         String lastMessage = "";
+        String lastState = "";
+        int consecutiveErrors = 0;
         while (System.currentTimeMillis() < deadline) {
             if (cancelled != null && cancelled.get()) {
                 throw new IOException("已取消下载");
             }
             JSONObject status;
             try {
-                status = new JSONObject(request("GET", jobUrl, null));
+                status = new JSONObject(request("GET", jobUrl, null, false, cancelled));
+                consecutiveErrors = 0;
             } catch (Exception e) {
-                if (progress != null) {
-                    progress.onStatus("等待服务端处理…（" + brief(e.getMessage()) + "）");
+                IOException io = e instanceof IOException ? (IOException) e
+                        : new IOException("状态解析失败", e);
+                if (isFatalPollError(io)) {
+                    throw io;
                 }
-                sleep(2000);
+                consecutiveErrors++;
+                if (consecutiveErrors >= MAX_POLL_CONSECUTIVE_ERRORS) {
+                    throw new IOException("等待服务端处理失败（连续 " + consecutiveErrors + " 次错误）："
+                            + friendlyError(io.getMessage()), io);
+                }
+                if (progress != null) {
+                    progress.onStatus("等待服务端处理（重试 " + consecutiveErrors + "/"
+                            + MAX_POLL_CONSECUTIVE_ERRORS + "）：" + friendlyError(io.getMessage()));
+                }
+                sleepCancelable(isRateLimited(io) ? retryAfterMs(io) : 2000L, cancelled);
                 continue;
             }
             String state = status.optString("status", "");
-            String message = status.optString("message", "");
-            if (!message.isEmpty() && !message.equals(lastMessage) && progress != null) {
-                lastMessage = message;
-                progress.onStatus(message);
+            String message = status.optString("message", "").replace("{item}", "曲目");
+            if (!message.equals(lastMessage) || !state.equals(lastState)) {
+                lastProgressAt = System.currentTimeMillis();
+                lastState = state;
+                if (!message.isEmpty()) {
+                    lastMessage = message;
+                    if (progress != null) {
+                        progress.onStatus(message);
+                    }
+                }
             }
             if ("completed".equals(state)) {
                 completed = true;
@@ -443,7 +694,10 @@ final class LucidaClient {
             if ("error".equals(state)) {
                 throw new IOException("lucida：" + (message.isEmpty() ? "处理失败" : message));
             }
-            sleep(1000);
+            if (System.currentTimeMillis() - lastProgressAt > POLL_STALL_TIMEOUT_MS) {
+                throw new IOException("服务端处理长时间无进展，请重试");
+            }
+            sleepCancelable(1000L, cancelled);
         }
         if (!completed) {
             throw new IOException("处理超时，请稍后重试");
@@ -482,42 +736,61 @@ final class LucidaClient {
         conn.setConnectTimeout(CONNECT_TIMEOUT);
         conn.setReadTimeout(READ_TIMEOUT);
         conn.setInstanceFollowRedirects(true);
-        applyHeaders(conn);
+        applyHeaders(conn, urlStr, false);
         try {
             int code = conn.getResponseCode();
+            saveResponseCookies(urlStr, conn);
             if (code < 200 || code >= 300) {
                 InputStream err = conn.getErrorStream();
                 String text = err == null ? "" : new String(readAll(err, 4096), StandardCharsets.UTF_8);
-                throw new IOException("下载失败 HTTP " + code + "：" + brief(text));
+                throw new IOException(CronetHttp.formatHttpError("下载失败 HTTP", code,
+                        conn.getHeaderField("cf-mitigated"), conn.getHeaderField("Retry-After"), text));
             }
             String type = conn.getContentType();
             if (!CronetHttp.isDownloadableType(type)) {
                 throw new IOException("服务返回了网页而不是文件");
             }
             String ext = extFor(type);
-            int total = conn.getContentLength();
+            long total = conn.getContentLengthLong();
             File out = new File(dir, safeName(title) + "." + ext);
             // 先写 .part 再改名：下载中断时不会在最终文件名下留下「看起来正常」的残缺音频
             File part = new File(dir, out.getName() + ".part");
             try {
                 try (InputStream in = conn.getInputStream();
-                     OutputStream os = new FileOutputStream(part)) {
+                     OutputStream os = new BufferedOutputStream(new FileOutputStream(part), 65536)) {
                     byte[] buf = new byte[65536];
                     long read = 0;
                     int len;
                     int lastPercent = -1;
+                    long startedAt = System.currentTimeMillis();
+                    long lastTransferMs = 0L;
                     while ((len = in.read(buf)) != -1) {
+                        if (cancelled != null && cancelled.get()) {
+                            throw new IOException("已取消下载");
+                        }
                         os.write(buf, 0, len);
                         read += len;
-                        if (progress != null && total > 0) {
-                            int percent = (int) (read * 100 / total);
-                            if (percent != lastPercent) {
-                                lastPercent = percent;
-                                progress.onPercent(percent);
+                        if (progress != null) {
+                            if (total > 0) {
+                                int percent = (int) Math.min(100L, read * 100 / total);
+                                if (percent != lastPercent) {
+                                    lastPercent = percent;
+                                    progress.onPercent(percent);
+                                }
+                            }
+                            long nowMs = System.currentTimeMillis();
+                            if (nowMs - lastTransferMs >= 250L) {
+                                lastTransferMs = nowMs;
+                                long elapsedMs = Math.max(1L, nowMs - startedAt);
+                                progress.onTransfer(read, total, read * 1000L / elapsedMs);
                             }
                         }
                     }
                     os.flush();
+                    if (progress != null) {
+                        long elapsedMs = Math.max(1L, System.currentTimeMillis() - startedAt);
+                        progress.onTransfer(read, total, read * 1000L / elapsedMs);
+                    }
                 }
                 if (part.length() <= 0) {
                     throw new IOException("下载结果为空");
@@ -572,10 +845,12 @@ final class LucidaClient {
     }
 
     /** 单次元数据拉取（用于建任务前提取推荐 account / 规范 url）。 */
-    private static Track metadataAt(String base, String pageUrl) throws IOException {
+    private static Track metadataAt(String base, String pageUrl,
+                                    AtomicBoolean cancelled) throws IOException {
         String inner = "/api/fetch/metadata?url=" + enc(pageUrl);
         try {
-            JSONObject root = new JSONObject(request("GET", loadUrl(base, inner), null));
+            JSONObject root = new JSONObject(
+                    request("GET", loadUrl(base, inner), null, false, cancelled));
             if (!root.optBoolean("success", false)) {
                 throw new IOException(root.optString("error", "空响应"));
             }
@@ -612,21 +887,27 @@ final class LucidaClient {
     }
 
     private static String request(String method, String urlStr, String body) throws IOException {
+        return request(method, urlStr, body, false, null);
+    }
+
+    private static String request(String method, String urlStr, String body, boolean isNavigation,
+                                  AtomicBoolean cancelled) throws IOException {
+        if (cancelled != null && cancelled.get()) {
+            throw new IOException("已取消下载");
+        }
         Transport bridge = transport();
         if (bridge != null) {
-            return bridge.request(method, urlStr, body);
+            return bridge.request(method, urlStr, body, isNavigation, cancelled);
         }
-        // Cronet 与 WebView 同一套网络栈，指纹对得上，才有机会直接用上 cf_clearance；
-        // 设备没有 Play 服务时 available() 为 false，退回下面的原生栈
         if (CronetHttp.available()) {
-            return CronetHttp.request(method, urlStr, body);
+            return CronetHttp.request(method, urlStr, body, isNavigation, cancelled);
         }
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT);
         conn.setReadTimeout(READ_TIMEOUT);
         conn.setInstanceFollowRedirects(true);
-        applyHeaders(conn);
+        applyHeaders(conn, urlStr, isNavigation);
         if (body != null) {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
@@ -638,11 +919,13 @@ final class LucidaClient {
         }
         try {
             int code = conn.getResponseCode();
+            saveResponseCookies(urlStr, conn);
             InputStream in = code >= 200 && code < 300
                     ? conn.getInputStream() : conn.getErrorStream();
             String text = new String(readAll(in, 2 * 1024 * 1024), StandardCharsets.UTF_8);
             if (code < 200 || code >= 300) {
-                throw new IOException("HTTP " + code + "：" + brief(text));
+                throw new IOException(CronetHttp.formatHttpError("HTTP", code,
+                        conn.getHeaderField("cf-mitigated"), conn.getHeaderField("Retry-After"), text));
             }
             return text;
         } finally {
@@ -676,11 +959,68 @@ final class LucidaClient {
         return one.length() > 160 ? one.substring(0, 160) : one;
     }
 
+    /** 将可能含原始 HTML 错误页（如 Cloudflare 403/522）的异常文本压缩为可读中文摘要。 */
+    static String friendlyError(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "未知错误";
+        }
+        String trimmed = raw.replace('\n', ' ').replace('\r', ' ').trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        boolean hasHtml = lower.contains("<!doctype") || lower.contains("<html")
+                || lower.contains("<head") || lower.contains("<title>");
+        int httpCode = -1;
+        Matcher m = HTTP_CODE_PREFIX.matcher(trimmed);
+        if (m.find()) {
+            try {
+                httpCode = Integer.parseInt(m.group(1));
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        if (lower.contains("just a moment") || lower.contains("cf-browser-verification")
+                || lower.contains("cf-mitigated") || lower.contains("challenges.cloudflare.com")) {
+            return httpCode > 0
+                    ? "Cloudflare 拦截（HTTP " + httpCode + "），需完成浏览器验证或改用直连"
+                    : "Cloudflare 拦截，需完成浏览器验证或改用直连";
+        }
+        if (httpCode >= 520 && httpCode <= 526) {
+            return "lucida 节点连接超时（HTTP " + httpCode + "）";
+        }
+        if (httpCode == 502 || httpCode == 503 || httpCode == 504) {
+            return "lucida 服务暂不可用（HTTP " + httpCode + "）";
+        }
+        if (hasHtml) {
+            return httpCode > 0
+                    ? "服务端返回异常页面（HTTP " + httpCode + "）"
+                    : "服务端返回异常网页";
+        }
+        return trimmed.length() > 120 ? trimmed.substring(0, 120) : trimmed;
+    }
+
     private static void sleep(long ms) {
         try {
             Thread.sleep(ms);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    static void sleepCancelable(long ms, AtomicBoolean cancelled) throws IOException {
+        long deadline = System.currentTimeMillis() + Math.max(0L, ms);
+        while (System.currentTimeMillis() < deadline) {
+            if (cancelled != null && cancelled.get()) {
+                throw new IOException("已取消下载");
+            }
+            long remain = deadline - System.currentTimeMillis();
+            if (remain <= 0L) {
+                break;
+            }
+            try {
+                Thread.sleep(Math.min(150L, remain));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("已取消下载", e);
+            }
         }
     }
 }

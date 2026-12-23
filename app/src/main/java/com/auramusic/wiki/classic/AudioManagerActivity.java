@@ -437,8 +437,10 @@ public class AudioManagerActivity extends BaseActivity {
         }
         executor.execute(() -> {
             int deleted = 0;
+            SoundCloudDownloadIndex index = SoundCloudDownloadIndex.get(getApplicationContext());
             for (File file : files) {
                 if (file.delete()) {
+                    index.removeByFile(file);
                     deleted++;
                 }
             }

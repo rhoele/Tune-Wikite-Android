@@ -17,18 +17,71 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 保活相关的系统设置入口。
+ * 保活与后台权限相关的系统设置入口（双 UI 共用）。
  *
- * <p>普通应用<b>无法程序化</b>把自己加入厂商的自启动白名单——这些开关位于各 ROM 的私有
- * 组件中，没有公开 API。因此这里只做两件事：
+ * <p>普通应用<b>无法程序化</b>把自己加入厂商的自启动或后台白名单，因此这里只提供：
  * <ol>
- *   <li>申请 Android 标准的电池优化豁免（Doze 白名单）；</li>
- *   <li>按当前厂商逐个尝试拉起对应的「自启动 / 后台运行」管理页，找不到则退回应用详情页。</li>
+ *   <li>标准系统入口（通知设置、电池优化豁免、可选精确闹钟、应用详情）的安全跳转；</li>
+ *   <li>经 {@link PackageManager#resolveActivity} 校验为「已导出且无签名权限门控」的
+ *       自启动候选入口探测，失败时返回 {@code false} 由界面提示前往应用详情手动开启。</li>
  * </ol>
  */
 final class KeepAliveHelper {
 
+    /** 自启动跳转候选描述（纯 Java 数据结构，便于单元测试验证过滤与回退策略）。 */
+    static final class AutoStartCandidate {
+        final String pkg;
+        final String cls;
+        final String action;
+
+        private AutoStartCandidate(String pkg, String cls, String action) {
+            this.pkg = pkg;
+            this.cls = cls;
+            this.action = action;
+        }
+
+        static AutoStartCandidate ofComponent(String pkg, String cls) {
+            return new AutoStartCandidate(pkg, cls, null);
+        }
+
+        static AutoStartCandidate ofAction(String action) {
+            return new AutoStartCandidate(null, null, action);
+        }
+
+        Intent toIntent() {
+            return action != null
+                    ? new Intent(action)
+                    : new Intent().setComponent(new ComponentName(pkg, cls));
+        }
+    }
+
+    interface AutoStartLauncher {
+        boolean isLaunchable(AutoStartCandidate candidate);
+        boolean launch(AutoStartCandidate candidate);
+    }
+
     private KeepAliveHelper() {
+    }
+
+    /** 打开系统通知权限设置页，失败时回退到应用详情页。 */
+    static boolean openNotificationSettings(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+            } else {
+                intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+            }
+            activity.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return openAppDetails(activity);
+        }
     }
 
     /** 是否已加入系统电池优化白名单。 */
@@ -42,7 +95,8 @@ final class KeepAliveHelper {
 
     /** 申请电池优化豁免；已被系统拒绝或无可跳转页面时退回应用详情。 */
     static void requestIgnoreBatteryOptimizations(Activity activity) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+        if (activity == null
+                || Build.VERSION.SDK_INT < Build.VERSION_CODES.M
                 || isBatteryOptimizationIgnored(activity)) {
             return;
         }
@@ -55,26 +109,95 @@ final class KeepAliveHelper {
         }
     }
 
+    /** 引导项入口：未豁免时拉起电池优化请求，已豁免或不可用时打开系统应用详情以供核查。 */
+    static boolean openBatteryOptimizationSettings(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isBatteryOptimizationIgnored(activity)) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+                return true;
+            } catch (Exception e) {
+                return openAppDetails(activity);
+            }
+        }
+        return openAppDetails(activity);
+    }
+
+    /** 是否具备精确闹钟权限（Android 12+）。 */
+    static boolean canScheduleExactAlarms(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager)
+                    context.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 打开系统「闹钟和提醒」精确闹钟授权页（Android 12+），不可用时退回应用详情。 */
+    static boolean openExactAlarmSettings(Activity activity) {
+        if (activity == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return openAppDetails(activity);
+    }
+
     /**
      * 尝试打开厂商自启动管理页，成功返回 true。
      *
      * <p>候选 Intent 先经 {@link PackageManager#resolveActivity} 过滤：只接受
      * 「已导出且不要求调用方持有权限」的组件。这样既能跳过被 ROM 设为签名级的页面
-     * （例如 ColorOS 16 的自启动列表要求 {@code oplus.permission.OPLUS_COMPONENT_SAFE}），
+     * （例如 ColorOS 16/17 的自启动列表要求 {@code oplus.permission.OPLUS_COMPONENT_SAFE}），
      * 也能避免盲拉起把用户带到无关页面。Android 11+ 需要在清单里用
      * {@code <queries>} 声明厂商包名，否则解析结果为 null。
      */
     static boolean openAutoStartSettings(Activity activity) {
-        for (Intent intent : autoStartIntents()) {
-            Intent ready = new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (!isLaunchable(activity, ready)) {
+        if (activity == null) {
+            return false;
+        }
+        return tryAutoStartCandidates(autoStartCandidates(), new AutoStartLauncher() {
+            @Override
+            public boolean isLaunchable(AutoStartCandidate candidate) {
+                Intent ready = new Intent(candidate.toIntent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return KeepAliveHelper.isLaunchable(activity, ready);
+            }
+
+            @Override
+            public boolean launch(AutoStartCandidate candidate) {
+                try {
+                    Intent ready = new Intent(candidate.toIntent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(ready);
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+        });
+    }
+
+    static boolean tryAutoStartCandidates(List<AutoStartCandidate> candidates, AutoStartLauncher launcher) {
+        if (candidates == null || launcher == null) {
+            return false;
+        }
+        for (AutoStartCandidate candidate : candidates) {
+            if (candidate == null || !launcher.isLaunchable(candidate)) {
                 continue;
             }
-            try {
-                activity.startActivity(ready);
+            if (launcher.launch(candidate)) {
                 return true;
-            } catch (Exception ignored) {
-                // 解析通过但启动仍失败（个别 ROM 做了运行时校验），继续尝试下一个
             }
         }
         return false;
@@ -91,12 +214,17 @@ final class KeepAliveHelper {
         }
     }
 
-    static void openAppDetails(Activity activity) {
+    static boolean openAppDetails(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
         try {
             Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             intent.setData(Uri.parse("package:" + activity.getPackageName()));
             activity.startActivity(intent);
+            return true;
         } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -226,8 +354,8 @@ final class KeepAliveHelper {
      * 常有多个包名并存，例如 ColorOS 的新旧组件）。列表里的组件不存在时
      * {@code startActivity} 会抛异常，由调用方逐个跳过。
      */
-    private static Intent[] autoStartIntents() {
-        Intent[] colorOs = {
+    static List<AutoStartCandidate> autoStartCandidates() {
+        AutoStartCandidate[] colorOs = {
                 // ColorOS 12+ / OxygenOS 12+（自启动列表页在「电池」应用内）
                 component("com.oplus.battery",
                         "com.oplus.startupapp.view.StartupAppListActivity"),
@@ -251,14 +379,14 @@ final class KeepAliveHelper {
                 component("com.oneplus.security",
                         "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
         };
-        Intent[] miui = {
+        AutoStartCandidate[] miui = {
                 component("com.miui.securitycenter",
                         "com.miui.permcenter.autostart.AutoStartManagementActivity"),
                 component("com.miui.securitycenter",
                         "com.miui.permcenter.autostart.AutoStartDetailActivity"),
                 action("miui.intent.action.OP_AUTO_START"),
         };
-        Intent[] huawei = {
+        AutoStartCandidate[] huawei = {
                 component("com.huawei.systemmanager",
                         "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
                 component("com.huawei.systemmanager",
@@ -266,7 +394,7 @@ final class KeepAliveHelper {
                 component("com.huawei.systemmanager",
                         "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
         };
-        Intent[] vivo = {
+        AutoStartCandidate[] vivo = {
                 component("com.vivo.permissionmanager",
                         "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
                 component("com.iqoo.secure",
@@ -274,15 +402,15 @@ final class KeepAliveHelper {
                 component("com.iqoo.secure",
                         "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
         };
-        Intent[] meizu = {
+        AutoStartCandidate[] meizu = {
                 component("com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity"),
                 component("com.meizu.safe", "com.meizu.safe.SecurityCenterActivity"),
         };
-        Intent[] samsung = {
+        AutoStartCandidate[] samsung = {
                 component("com.samsung.android.lool",
                         "com.samsung.android.sm.ui.battery.BatteryActivity"),
         };
-        Intent[] others = {
+        AutoStartCandidate[] others = {
                 // 华硕
                 component("com.asus.mobilemanager",
                         "com.asus.mobilemanager.autostart.AutoStartActivity"),
@@ -301,7 +429,7 @@ final class KeepAliveHelper {
                         "com.htc.pitroad.landingpage.activity.LandingPageActivity"),
         };
 
-        List<Intent> ordered = new ArrayList<>();
+        List<AutoStartCandidate> ordered = new ArrayList<>();
         if (brandMatches("xiaomi", "redmi", "poco")) {
             addAll(ordered, miui);
         } else if (brandMatches("huawei", "honor")) {
@@ -324,7 +452,7 @@ final class KeepAliveHelper {
         addAll(ordered, meizu);
         addAll(ordered, samsung);
         addAll(ordered, others);
-        return ordered.toArray(new Intent[0]);
+        return Collections.unmodifiableList(ordered);
     }
 
     private static boolean brandMatches(String... keys) {
@@ -338,15 +466,15 @@ final class KeepAliveHelper {
         return false;
     }
 
-    private static void addAll(List<Intent> target, Intent[] intents) {
+    private static void addAll(List<AutoStartCandidate> target, AutoStartCandidate[] intents) {
         Collections.addAll(target, intents);
     }
 
-    private static Intent component(String pkg, String cls) {
-        return new Intent().setComponent(new ComponentName(pkg, cls));
+    private static AutoStartCandidate component(String pkg, String cls) {
+        return AutoStartCandidate.ofComponent(pkg, cls);
     }
 
-    private static Intent action(String action) {
-        return new Intent(action);
+    private static AutoStartCandidate action(String action) {
+        return AutoStartCandidate.ofAction(action);
     }
 }

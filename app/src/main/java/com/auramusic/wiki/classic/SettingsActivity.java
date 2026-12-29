@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
  */
 public class SettingsActivity extends BaseActivity {
 
+    private Md3ListItemView rowUiStyle;
     private Md3ListItemView rowAppearance;
     private Md3ListItemView rowDisplay;
     private Md3ListItemView rowNotification;
@@ -60,6 +61,7 @@ public class SettingsActivity extends BaseActivity {
         setContentView(R.layout.activity_settings);
         bindToolbar(R.string.settings_title);
 
+        rowUiStyle = findViewById(R.id.entry_ui_style);
         rowAppearance = findViewById(R.id.entry_appearance);
         rowDisplay = findViewById(R.id.entry_display);
         rowNotification = findViewById(R.id.entry_notification);
@@ -73,6 +75,12 @@ public class SettingsActivity extends BaseActivity {
             rowAbout.setTrailingValue("v" + BuildConfig.VERSION_NAME);
         }
 
+        if (rowUiStyle != null) {
+            rowUiStyle.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                pickUiStyleFromHome();
+            });
+        }
         openOnClick(R.id.entry_appearance, AppearanceSettingsActivity.class);
         openOnClick(R.id.entry_display, DisplaySettingsActivity.class);
         openOnClick(R.id.entry_contrib, ContributionSettingsActivity.class);
@@ -106,8 +114,66 @@ public class SettingsActivity extends BaseActivity {
         SettingsRows.applyRowStyle(findViewById(R.id.group_download));
         SettingsRows.applyRowStyle(findViewById(R.id.group_account_notify));
         SettingsRows.applyRowStyle(findViewById(R.id.group_other));
+        applyTwoColumnSettingsIfNeeded();
         // 启动时顺带检查下载目录的自动清理条件
         DownloadStore.maybeAutoClean(this);
+    }
+
+    /**
+     * 宽屏 / 横屏（>= 720dp）下将 4 组设置重排为左右 2 列卡片网格（总宽收敛至 1140dp），
+     * 消除单列 840dp 超宽设置行与右侧大面积留白；手机竖屏保持原单列零改动。
+     */
+    private void applyTwoColumnSettingsIfNeeded() {
+        int wDp = WindowLayoutMetrics.screenWidthDp(this);
+        int hDp = WindowLayoutMetrics.screenHeightDp(this);
+        if (!WindowLayoutMetrics.useTwoPane(wDp, hDp)) {
+            return;
+        }
+        MaxWidthLinearLayout container = findViewById(R.id.settings_container);
+        if (container == null || container.getChildCount() < 8) {
+            return;
+        }
+        // 原 8 个直接子视图：(0,1)通用、(2,3)下载与存储、(4,5)账号与提醒、(6,7)其他
+        java.util.List<View> children = new java.util.ArrayList<>(container.getChildCount());
+        for (int i = 0; i < container.getChildCount(); i++) {
+            children.add(container.getChildAt(i));
+        }
+        container.removeAllViews();
+        container.setCustomMaxWidthDp(1140);
+
+        float d = getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout columns = new android.widget.LinearLayout(this);
+        columns.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        columns.setBaselineAligned(false);
+
+        android.widget.LinearLayout leftCol = new android.widget.LinearLayout(this);
+        leftCol.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.widget.LinearLayout rightCol = new android.widget.LinearLayout(this);
+        rightCol.setOrientation(android.widget.LinearLayout.VERTICAL);
+
+        for (int i = 0; i < children.size(); i++) {
+            View child = children.get(i);
+            if (i < 4) {
+                leftCol.addView(child);
+            } else {
+                if (i == 4 && child.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
+                    ((android.view.ViewGroup.MarginLayoutParams) child.getLayoutParams()).topMargin = 0;
+                }
+                rightCol.addView(child);
+            }
+        }
+
+        android.widget.LinearLayout.LayoutParams lLp = new android.widget.LinearLayout.LayoutParams(
+                0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lLp.setMarginEnd(Math.round(12f * d));
+        android.widget.LinearLayout.LayoutParams rLp = new android.widget.LinearLayout.LayoutParams(
+                0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.setMarginStart(Math.round(12f * d));
+        columns.addView(leftCol, lLp);
+        columns.addView(rightCol, rLp);
+        container.addView(columns, new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     @Override
@@ -119,6 +185,20 @@ public class SettingsActivity extends BaseActivity {
             return;
         }
         updateSummaries();
+    }
+
+    private void pickUiStyleFromHome() {
+        String[] items = {
+                getString(R.string.appearance_ui_style_classic),
+                getString(R.string.appearance_ui_style_coui),
+        };
+        int checked = AppearanceManager.isCoui(this) ? 1 : 0;
+        SettingsRows.showSingleChoice(this, R.string.appearance_ui_style, items, checked, which -> {
+            String target = which == 1
+                    ? AppearanceManager.UI_STYLE_COUI
+                    : AppearanceManager.UI_STYLE_CLASSIC;
+            UiSwitchCoordinator.requestSwitchClassic(this, target, this::updateSummaries);
+        });
     }
 
     private void openOnClick(int viewId, Class<?> target) {
@@ -133,6 +213,11 @@ public class SettingsActivity extends BaseActivity {
 
     /** 二级页可能改动状态，回到一级页时重算摘要，保证展示与配置一致。 */
     private void updateSummaries() {
+        if (rowUiStyle != null) {
+            String styleName = getString(
+                    AppearanceManager.uiStyleLabelRes(AppearanceManager.uiStyle(this)));
+            rowUiStyle.setSupporting(getString(R.string.settings_summary_ui_style, styleName));
+        }
         if (rowAppearance != null) {
             String appearance = getString(R.string.settings_summary_appearance,
                     getString(AppearanceManager.themeLabelRes(AppearanceManager.themeMode(this))),
@@ -338,11 +423,10 @@ public class SettingsActivity extends BaseActivity {
                         : getString(R.string.settings_backup_import_ok, res.importedCount);
                 AppearanceManager.applyDefaultNightMode(this);
                 if (AppearanceManager.isCoui(this)) {
-                    Intent toCoui = new Intent(this,
-                            com.auramusic.wiki.classic.coui.CouiMainActivity.class);
-                    toCoui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                    startActivity(toCoui);
-                    finish();
+                    UiSwitchCoordinator.DirtySummary dirty = UiSwitchCoordinator.inspectCurrentDirty(this);
+                    AppearanceManager.setUiStyle(this, AppearanceManager.UI_STYLE_CLASSIC);
+                    UiSwitchCoordinator.executeSwitchFromActivity(
+                            this, AppearanceManager.UI_STYLE_COUI, dirty.hasUnsavedWork(), false, null);
                     return;
                 }
                 Feedback.show(this, msg);

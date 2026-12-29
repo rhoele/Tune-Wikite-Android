@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
@@ -42,7 +43,9 @@ import com.auramusic.wiki.classic.coui.CouiSemanticIcons
 import com.auramusic.wiki.classic.coui.couiOfficialTouchMotion
 import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -122,6 +125,7 @@ internal fun CouiDownloadPage(
     listState: LazyListState,
     snackbarHostState: SnackbarHostState,
     onTransferToAlbum: () -> Unit,
+    secondaryListState: LazyListState = rememberLazyListState(),
 ) {
     val context = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -212,17 +216,12 @@ internal fun CouiDownloadPage(
         !ui.audioDownloading && !ui.coverDownloading
     }
 
-    val wide = com.auramusic.wiki.classic.coui.isWideWindow()
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
-                .couiPageScroll(scope),
-            contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
-            flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
-        ) {
+    val useTwoPane = com.auramusic.wiki.classic.coui.couiUseTwoPane()
+    val useRail = com.auramusic.wiki.classic.coui.couiUseNavigationRail()
+    val extraBottom = if (useRail) 20.dp else 96.dp
+    val panePadding = rememberExtraBottomPadding(scope.contentPadding, extraBottom)
+
+    val dlHeaderAndInfoItems: LazyListScope.() -> Unit = {
         item(key = "dl_header") {
             Column(
                 modifier = Modifier
@@ -511,11 +510,16 @@ internal fun CouiDownloadPage(
                     Spacer(Modifier.height(12.dp))
                     // 上行：固定 104dp 封面 + 标题 / 艺人，绝不让窄右侧列挤压分辨率信息
                     Row(verticalAlignment = Alignment.Top) {
+                        val coverTitle = track?.title?.takeIf { it.isNotBlank() }
+                            ?: playlist?.title?.takeIf { it.isNotBlank() }
                         SoundCloudCover(
                             url = rawCoverUrl,
                             localFile = state.coverFile,
                             size = 104.dp,
                             corner = 18.dp,
+                            contentDescription = coverTitle
+                                ?.let { stringResource(R.string.a11y_song_cover, it) }
+                                ?: stringResource(R.string.a11y_cover_art),
                             onDecoded = { w, h, failed ->
                                 state.reportPreviewResult(rawCoverUrl, w, h, failed)
                             },
@@ -649,6 +653,8 @@ internal fun CouiDownloadPage(
             }
         }
 
+    }
+    val dlTracksPickerItems: LazyListScope.() -> Unit = {
         val currentSetForPicker = ui.playlist
         if (currentSetForPicker != null && currentSetForPicker.tracks.isNotEmpty()) {
             couiSoundCloudTrackPicker(
@@ -683,6 +689,8 @@ internal fun CouiDownloadPage(
                 onShowDetail = { trackNo, trackItem -> detailTrack = trackNo to trackItem },
             )
         }
+    }
+    val dlSettingsAndActionsItems: LazyListScope.() -> Unit = {
         item(key = "dl_settings") {
             DownloadSectionCard(
                 title = stringResource(R.string.sc_format_title),
@@ -803,54 +811,8 @@ internal fun CouiDownloadPage(
         }
 
         item(key = "dl_actions") {
-            val playlist = ui.playlist
-            val statusDotsState = when (ui.taskPhase) {
-                SoundCloudDownloadState.TaskPhase.IDLE -> CouiDotsState.Idle
-                SoundCloudDownloadState.TaskPhase.CONNECTING -> CouiDotsState.Connecting
-                SoundCloudDownloadState.TaskPhase.PARSING -> CouiDotsState.Parsing
-                SoundCloudDownloadState.TaskPhase.RESOLVING -> CouiDotsState.Resolving
-                SoundCloudDownloadState.TaskPhase.READY -> CouiDotsState.Ready
-                SoundCloudDownloadState.TaskPhase.DOWNLOADING_COVER -> CouiDotsState.FetchingCover
-                SoundCloudDownloadState.TaskPhase.VERIFYING_CF -> CouiDotsState.Verifying
-                SoundCloudDownloadState.TaskPhase.DOWNLOADING_AUDIO -> CouiDotsState.Downloading
-                SoundCloudDownloadState.TaskPhase.DECODING -> CouiDotsState.Decoding
-                SoundCloudDownloadState.TaskPhase.TRANSCODING -> CouiDotsState.Transcoding
-                SoundCloudDownloadState.TaskPhase.TAGGING_SAVING -> CouiDotsState.Saving
-                SoundCloudDownloadState.TaskPhase.COMPLETED -> CouiDotsState.Success
-                SoundCloudDownloadState.TaskPhase.PARTIAL -> CouiDotsState.Partial
-                SoundCloudDownloadState.TaskPhase.FAILED -> CouiDotsState.Error
-                SoundCloudDownloadState.TaskPhase.CANCELLED -> CouiDotsState.Cancelled
-            }
-            val audioLabel = if (playlist != null) {
-                val downloadable = maxOf(0, playlist.tracks.size - playlist.previewCount)
-                val selectedList = playlist.tracks.filter { !it.previewOnly && it.url in ui.selectedTrackUrls }
-                val selectedCount = selectedList.size
-                val selectedCached = selectedList.count { it.url in ui.cachedTrackUrls }
-                val isFull = selectedCount == downloadable
-                when {
-                    downloadable == 0 -> stringResource(R.string.sc_action_preview_only)
-                    selectedCount == 0 -> stringResource(R.string.sc_action_select_none)
-                    isFull && selectedCached == 0 -> stringResource(R.string.sc_action_download_all, downloadable)
-                    isFull && selectedCached < downloadable ->
-                        stringResource(R.string.sc_action_resume_set, downloadable - selectedCached)
-                    isFull -> stringResource(R.string.sc_action_redownload_all, downloadable)
-                    selectedCached == 0 -> stringResource(R.string.sc_action_download_selected, selectedCount)
-                    selectedCached < selectedCount ->
-                        stringResource(R.string.sc_action_resume_selected, selectedCount - selectedCached)
-                    else -> stringResource(R.string.sc_action_redownload_selected, selectedCount)
-                }
-            } else if (ui.localAudioCount > 0) {
-                stringResource(R.string.sc_action_redownload_audio)
-            } else {
-                stringResource(R.string.sc_action_download_audio)
-            }
-            val canDownloadAudio = if (playlist != null) {
-                val downloadable = maxOf(0, playlist.tracks.size - playlist.previewCount)
-                val selectedCount = playlist.tracks.count { !it.previewOnly && it.url in ui.selectedTrackUrls }
-                !ui.audioDownloading && !ui.coverDownloading && downloadable > 0 && selectedCount > 0
-            } else {
-                !ui.audioDownloading && !ui.coverDownloading
-            }
+            val audioLabel = sharedAudioLabel
+            val canDownloadAudio = sharedCanDownloadAudio
             val coverLabel = if (ui.localCoverCached) {
                 stringResource(R.string.sc_action_redownload_cover)
             } else {
@@ -1071,6 +1033,8 @@ internal fun CouiDownloadPage(
             }
         }
 
+    }
+    val dlHandoffItems: LazyListScope.() -> Unit = {
         item(key = "dl_handoff") {
             DownloadSectionCard(
                 title = stringResource(R.string.sc_handoff_title),
@@ -1173,6 +1137,74 @@ internal fun CouiDownloadPage(
             }
         }
     }
+
+    if (useTwoPane) {
+        val rightListState = secondaryListState
+        LaunchedEffect(rightListState) {
+            androidx.compose.runtime.snapshotFlow { rightListState.isScrollInProgress }.collect { scrolling ->
+                if (scrolling) focusManager.clearFocus()
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 1180.dp)
+                    .fillMaxSize(),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(0.48f)
+                        .fillMaxHeight()
+                        .couiPageScroll(scope),
+                    contentPadding = panePadding,
+                    flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+                ) {
+                    dlHeaderAndInfoItems()
+                    dlSettingsAndActionsItems()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(vertical = 12.dp)
+                        .width(0.75.dp)
+                        .background(colors.divider),
+                )
+                LazyColumn(
+                    state = rightListState,
+                    modifier = Modifier
+                        .weight(0.52f)
+                        .fillMaxHeight()
+                        .couiPageScroll(scope),
+                    contentPadding = panePadding,
+                    flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+                ) {
+                    dlTracksPickerItems()
+                    dlHandoffItems()
+                }
+            }
+        }
+    } else {
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .let { base ->
+                        val maxW = com.auramusic.wiki.classic.coui.couiContentMaxWidth()
+                        if (maxW != androidx.compose.ui.unit.Dp.Unspecified) base.widthIn(max = maxW) else base
+                    }
+                    .couiPageScroll(scope),
+                contentPadding = panePadding,
+                flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+            ) {
+                dlHeaderAndInfoItems()
+                dlTracksPickerItems()
+                dlSettingsAndActionsItems()
+                dlHandoffItems()
+            }
+        }
     }
 
     val fallbackBlur = com.auramusic.wiki.classic.coui.panelBlur(
@@ -1589,6 +1621,7 @@ private fun SoundCloudCover(
     localFile: java.io.File? = null,
     size: Dp,
     corner: Dp,
+    contentDescription: String? = null,
     onDecoded: (width: Int, height: Int, failed: Boolean) -> Unit = { _, _, _ -> },
 ) {
     var retryTick by remember(url) { mutableIntStateOf(0) }
@@ -1663,14 +1696,18 @@ private fun SoundCloudCover(
             val image = remember(loadedBitmap) { loadedBitmap.asImageBitmap() }
             Image(
                 bitmap = image,
-                contentDescription = null,
+                contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(size),
             )
         } else {
             Icon(
                 imageVector = CouiSemanticIcons.Album,
-                contentDescription = null,
+                contentDescription = if (url.isNotEmpty()) {
+                    stringResource(R.string.a11y_retry_load_cover)
+                } else {
+                    null
+                },
                 tint = colors.labelTertiary,
                 modifier = Modifier.size((size * 0.32f).coerceIn(24.dp, 40.dp)),
             )

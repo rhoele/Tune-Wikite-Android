@@ -73,12 +73,12 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
         }
     }
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.settings_group_notification),
         onBack = onBack,
-        wide = isWideWindow(),
+        maxWidth = 1080.dp,
         snackbarHostState = snackbarHostState,
-    ) {
+        leftContent = {
         item(key = "nt_state") {
             PreferenceCategory(title = stringResource(R.string.settings_notification_section_state))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -112,6 +112,8 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
                 }
             }
         }
+        },
+        rightContent = {
         item(key = "nt_actions") {
             PreferenceCategory(title = stringResource(R.string.settings_notification_section_test))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -153,7 +155,8 @@ private fun CouiNotificationSettingsScreen(onBack: () -> Unit, tick: Int) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 private fun openNotificationSettings(context: android.content.Context) {
@@ -216,10 +219,10 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
         wasLoggedIn = nowLoggedIn
     }
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.settings_group_account),
         onBack = onBack,
-        wide = isWideWindow(),
+        maxWidth = 1080.dp,
         snackbarHostState = snackbarHostState,
         overlays = {
             val blur = panelBlur(MaterialBlurDefaults::dialog)
@@ -259,7 +262,7 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
                 },
             )
         },
-    ) {
+        leftContent = {
         item(key = "ac_state") {
             PreferenceCategory(title = stringResource(R.string.settings_section_account_state))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -307,6 +310,8 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
                 }
             }
         }
+        },
+        rightContent = {
         item(key = "ac_cloud") {
             PreferenceCategory(title = stringResource(R.string.settings_section_account_cloud_credentials))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -331,7 +336,8 @@ private fun CouiAccountSettingsScreen(onBack: () -> Unit, tick: Int) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 private class AccountState(val loggedIn: Boolean, val name: String, val userId: Long)
@@ -356,11 +362,11 @@ private fun CouiAboutSettingsScreen(onBack: () -> Unit) {
             ""
         }
     }
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.settings_group_about),
         onBack = onBack,
-        wide = isWideWindow(),
-    ) {
+        maxWidth = 1080.dp,
+        leftContent = {
         item(key = "about") {
             PreferenceCategory(title = stringResource(R.string.settings_section_about))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -379,6 +385,13 @@ private fun CouiAboutSettingsScreen(onBack: () -> Unit) {
                         )
                     }
                 }
+            }
+        }
+        },
+        rightContent = {
+        item(key = "about_desc") {
+            PreferenceCategory(title = stringResource(R.string.settings_group_about))
+            Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
                         text = stringResource(R.string.settings_about_desc),
@@ -388,7 +401,8 @@ private fun CouiAboutSettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 @Composable

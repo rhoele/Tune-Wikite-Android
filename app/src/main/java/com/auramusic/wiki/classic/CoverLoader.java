@@ -421,6 +421,59 @@ public final class CoverLoader {
      * <p>提前把本页封面拉进磁盘并解码进内存，滚动到该条目时 {@link #load} 直接命中缓存；
      * 与 {@link #load} 共用同一份在途任务，不会重复读盘 / 解码。
      */
+    /**
+     * 在后台线程按有限超时同步获取位图，复用同一三级缓存、域名白名单与在途合并。
+     * 供离线分享 PNG 导出与封面主色提取使用；严禁在主线程调用。
+     */
+    @Nullable
+    public Bitmap loadBitmapBlocking(@Nullable final String url, final int target, final long timeoutMs) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return cachedBitmap(url, target);
+        }
+        final String safeUrl = httpsize(url);
+        if (!isAllowed(safeUrl) || target <= 0) {
+            return null;
+        }
+        final String memKey = memoryKey(safeUrl, target);
+        Bitmap cached = memoryCache.get(memKey);
+        if (cached != null && !cached.isRecycled()) {
+            return cached;
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final Bitmap[] holder = new Bitmap[1];
+        BitmapCallback cb = bmp -> {
+            holder[0] = bmp;
+            latch.countDown();
+        };
+        Inflight job;
+        boolean lead = false;
+        synchronized (inflight) {
+            job = inflight.get(memKey);
+            if (job == null) {
+                job = new Inflight();
+                inflight.put(memKey, job);
+                lead = true;
+            }
+            job.bitmapCallbacks.add(cb);
+        }
+        if (lead) {
+            final Inflight task = job;
+            executor.execute(() -> decodeInto(memKey, safeUrl, target, task));
+        }
+        try {
+            long waitMs = Math.max(200L, Math.min(timeoutMs, 10_000L));
+            latch.await(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        Bitmap result = holder[0];
+        if (result != null && !result.isRecycled()) {
+            return result;
+        }
+        Bitmap retryCached = memoryCache.get(memKey);
+        return (retryCached != null && !retryCached.isRecycled()) ? retryCached : null;
+    }
+
     public void preload(@Nullable final List<String> urls, final int target) {
         if (urls == null || urls.isEmpty()) {
             return;

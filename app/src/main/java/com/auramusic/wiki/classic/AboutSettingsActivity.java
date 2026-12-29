@@ -23,6 +23,7 @@ public class AboutSettingsActivity extends BaseActivity {
 
         // 按「设置项样式」偏好重排：独立卡片模式下版本行单独成卡，分组卡透明化
         SettingsRows.applyRowStyle(findViewById(R.id.group_about));
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1080, 2);
     }
 
     private String versionName() {

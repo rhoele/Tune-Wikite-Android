@@ -67,6 +67,7 @@ public class DisplaySettingsActivity extends BaseActivity {
         SettingsRows.applyRowStyle(findViewById(R.id.group_display_list));
         SettingsRows.applyRowStyle(findViewById(R.id.group_display_cards));
         SettingsRows.applyRowStyle(findViewById(R.id.list_search_layout));
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1140, 2);
     }
 
     private CharSequence searchLayoutValue() {

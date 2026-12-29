@@ -5,7 +5,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,6 +57,7 @@ import com.auramusic.wiki.classic.PageActionKind
 import com.auramusic.wiki.classic.R
 import com.auramusic.wiki.classic.SessionManager
 import com.auramusic.wiki.classic.SettingsBackupManager
+import com.auramusic.wiki.classic.UiSwitchCoordinator
 import com.auramusic.wiki.classic.WikiPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -56,7 +66,12 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardListGroup
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.blur.MaterialBlurDefaults
 import io.github.suqi8.coui.kmp.layout.BottomSheetDefaults
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.layout.DialogDefaults
+import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.MarkPreference
 import io.github.suqi8.coui.kmp.preference.PreferenceCategory
@@ -71,7 +86,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 @Composable
 fun CouiSettingsScreen(
     onBack: () -> Unit,
-    onSwitchToClassic: () -> Unit,
+    onSwitchToClassic: (saveDraft: Boolean, discardUnsaved: Boolean, onFailed: () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val refreshTheme = LocalCouiThemeRefresh.current
@@ -82,6 +97,8 @@ fun CouiSettingsScreen(
     var showBackupSheet by remember { mutableStateOf(false) }
     var backupBannerText by remember { mutableStateOf<String?>(null) }
     var backupBannerError by remember { mutableStateOf(false) }
+    var switchConfirmDirty by remember { mutableStateOf<UiSwitchCoordinator.DirtySummary?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -139,7 +156,9 @@ fun CouiSettingsScreen(
                 if (res.importedCount > 0) {
                     AppearanceManager.applyDefaultNightMode(context)
                     if (!AppearanceManager.isCoui(context)) {
-                        onSwitchToClassic()
+                        val dirty = UiSwitchCoordinator.inspectCurrentDirty(context)
+                        AppearanceManager.setUiStyle(context, AppearanceManager.UI_STYLE_COUI)
+                        onSwitchToClassic(dirty.hasUnsavedWork(), false) { coui = true }
                         return@onSuccess
                     }
                     resumeTick++
@@ -207,12 +226,8 @@ fun CouiSettingsScreen(
         }
     }
 
-    CouiPage(
-        title = stringResource(R.string.settings_title),
-        onBack = onBack,
-        topBarStyle = CouiTopBarStyle.SettingsHome,
-        wide = isWideWindow(),
-        overlays = {
+    val useTwoCol = couiUseTwoPane()
+    val settingsOverlays: @Composable () -> Unit = {
             CouiBottomSheet(
                 show = showBackupSheet,
                 title = stringResource(R.string.settings_group_backup),
@@ -269,8 +284,69 @@ fun CouiSettingsScreen(
                     )
                 }
             }
-        },
-    ) {
+            val pendingDirty = switchConfirmDirty
+            val dialogBlur = panelBlur(MaterialBlurDefaults::dialog)
+            OverlayDialog(
+                show = pendingDirty != null,
+                title = stringResource(R.string.ui_switch_unsaved_title),
+                summary = if (pendingDirty != null) UiSwitchCoordinator.buildConfirmMessage(context, pendingDirty) else "",
+                backgroundModifier = dialogBlur?.backgroundModifier ?: Modifier,
+                backgroundColor = dialogBlur?.backgroundColor ?: DialogDefaults.backgroundColor(),
+                materialStroke = dialogBlur != null,
+                onDismissRequest = { switchConfirmDirty = null; coui = true },
+                content = {
+                    DialogButtonBar(
+                        positive = DialogButtonBarAction(
+                            text = stringResource(R.string.ui_switch_save_and_switch),
+                            onClick = {
+                                switchConfirmDirty = null
+                                coui = false
+                                onSwitchToClassic(true, false) { coui = true }
+                            },
+                        ),
+                        neutral = DialogButtonBarAction(
+                            text = stringResource(R.string.ui_switch_discard_entry),
+                            onClick = {
+                                switchConfirmDirty = null
+                                showDiscardConfirm = true
+                            },
+                        ),
+                        negative = DialogButtonBarAction(
+                            text = stringResource(R.string.ui_switch_stay),
+                            onClick = { switchConfirmDirty = null; coui = true },
+                        ),
+                    )
+                },
+            )
+            OverlayDialog(
+                show = showDiscardConfirm,
+                title = stringResource(R.string.ui_switch_discard_confirm_title),
+                summary = stringResource(R.string.ui_switch_discard_confirm_msg),
+                backgroundModifier = dialogBlur?.backgroundModifier ?: Modifier,
+                backgroundColor = dialogBlur?.backgroundColor ?: DialogDefaults.backgroundColor(),
+                materialStroke = dialogBlur != null,
+                onDismissRequest = { showDiscardConfirm = false; coui = true },
+                content = {
+                    DialogButtonBar(
+                        negative = DialogButtonBarAction(
+                            text = stringResource(R.string.ui_switch_stay),
+                            onClick = { showDiscardConfirm = false; coui = true },
+                        ),
+                        positive = null,
+                        neutral = DialogButtonBarAction(
+                            text = stringResource(R.string.ui_switch_discard_and_switch),
+                            onClick = {
+                                showDiscardConfirm = false
+                                coui = false
+                                onSwitchToClassic(false, true) { coui = true }
+                            },
+                        ),
+                    )
+                },
+            )
+    }
+
+    val leftSettingsGroups: LazyListScope.() -> Unit = {
         item(key = "ui_style") {
             PreferenceCategory(title = stringResource(R.string.appearance_ui_style))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -282,8 +358,13 @@ fun CouiSettingsScreen(
                             checked = !coui,
                             onClick = {
                                 if (coui) {
-                                    coui = false
-                                    onSwitchToClassic()
+                                    val dirty = UiSwitchCoordinator.inspectCurrentDirty(context)
+                                    if (dirty.hasUnsavedWork()) {
+                                        switchConfirmDirty = dirty
+                                    } else {
+                                        coui = false
+                                        onSwitchToClassic(false, false) { coui = true }
+                                    }
                                 }
                             },
                         )
@@ -351,6 +432,9 @@ fun CouiSettingsScreen(
             }
         }
 
+    }
+
+    val rightSettingsGroups: LazyListScope.() -> Unit = {
         item(key = "group_business") {
             PreferenceCategory(title = stringResource(R.string.coui_settings_section_more))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -483,6 +567,66 @@ fun CouiSettingsScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (useTwoCol) {
+        val leftListState = rememberLazyListState()
+        val rightListState = rememberLazyListState()
+        CouiPageScaffold(
+            title = stringResource(R.string.settings_title),
+            onBack = onBack,
+            topBarStyle = CouiTopBarStyle.SettingsHome,
+            wide = true,
+            listState = leftListState,
+            secondaryListState = rightListState,
+        ) { scope ->
+            Box(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = 1140.dp)
+                        .fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LazyColumn(
+                        state = leftListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .couiPageScroll(scope),
+                        contentPadding = scope.contentPadding,
+                        flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+                    ) {
+                        leftSettingsGroups()
+                        item(key = "settings_left_tail") { Spacer(Modifier.height(24.dp)) }
+                    }
+                    LazyColumn(
+                        state = rightListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .couiPageScroll(scope),
+                        contentPadding = scope.contentPadding,
+                        flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+                    ) {
+                        rightSettingsGroups()
+                        item(key = "settings_right_tail") { Spacer(Modifier.height(24.dp)) }
+                    }
+                }
+                settingsOverlays()
+            }
+        }
+    } else {
+        CouiPage(
+            title = stringResource(R.string.settings_title),
+            onBack = onBack,
+            topBarStyle = CouiTopBarStyle.SettingsHome,
+            wide = isWideWindow(),
+            overlays = settingsOverlays,
+        ) {
+            leftSettingsGroups()
+            rightSettingsGroups()
         }
     }
 }

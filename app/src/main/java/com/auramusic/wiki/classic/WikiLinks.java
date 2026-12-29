@@ -31,6 +31,8 @@ import androidx.annotation.Nullable;
 public final class WikiLinks {
 
     private static final String PREFIX = "https://music.163.com";
+    /** 网易云音乐 Android 包名：优先唤起官方 App，未安装时自动回退浏览器。 */
+    public static final String NETEASE_APP_PACKAGE = "com.netease.cloudmusic";
 
     private WikiLinks() {
     }
@@ -148,6 +150,48 @@ public final class WikiLinks {
             case NetEaseWikiClient.TYPE_LYRIC_TRANSLATION:
             default:
                 return "orpheus://song/" + id;
+        }
+    }
+
+    /**
+     * 优先用网易云音乐 App（{@code orpheus://}）打开贡献目标；未安装或无法解析时自动回退至浏览器外链。
+     *
+     * <p>对于刚审核通过但尚未解析出真实新专辑 ID 的补充专辑，若调用方为 Activity，先异步解析新专辑 ID
+     * 再直达 {@code orpheus://album/<id>}，与主列表「在网易云 App 打开」保持一致体验。
+     */
+    public static void openPreferNetEaseApp(@Nullable Context context, @Nullable Contribution item) {
+        if (context == null || item == null) {
+            return;
+        }
+        if (context instanceof android.app.Activity && AlbumTargetResolver.needsAsyncAlbumLookup(item)) {
+            final android.app.Activity activity = (android.app.Activity) context;
+            AlbumTargetResolver.prefetchAlbumIdAsync(activity, item, resolvedId -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                launchPreferNetEaseAppNow(activity, item);
+            });
+            return;
+        }
+        launchPreferNetEaseAppNow(context, item);
+    }
+
+    private static void launchPreferNetEaseAppNow(Context context, Contribution item) {
+        String scheme = appSchemeUrl(item);
+        if (scheme != null) {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(scheme));
+            intent.setPackage(NETEASE_APP_PACKAGE);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                context.startActivity(intent);
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // 未安装网易云音乐或系统限制直接唤起，静默回退至浏览器外链
+            }
+        }
+        String url = urlFor(item);
+        if (url != null) {
+            open(context, url);
         }
     }
 

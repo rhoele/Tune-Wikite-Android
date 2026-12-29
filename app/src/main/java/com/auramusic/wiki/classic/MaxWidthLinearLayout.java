@@ -5,18 +5,19 @@ import android.util.AttributeSet;
 import android.widget.LinearLayout;
 
 /**
- * 内容最大宽度容器。
+ * 响应式内容最大宽度容器（Classic 端通用基座）。
  *
- * <p>大屏（平板 / 折叠屏展开态）上如果让表单和列表铺满整屏，行长会超过可读范围，
- * 卡片也会被拉成一条极宽的横条。这里把测量宽度收敛到 {@code content_max_width}
- * （手机 640dp / sw600dp 840dp），配合父容器的 {@code layout_gravity=center_horizontal}
- * 实现「内容居中、两侧留白」。
- *
- * <p>手机竖屏宽度小于该阈值，测量规格不会改变，因此对现有手机布局零影响。
+ * <p>基于共享 {@link WindowLayoutMetrics} 在每次 {@link #onMeasure} 中动态按可用宽度收敛：
+ * <ul>
+ *   <li>手机竖屏（{@code < 600dp}）：测量规格原样透传，对已有手机竖屏布局零影响；</li>
+ *   <li>中等窗口 / 平板竖屏（{@code 600–839dp}）：收敛至 720dp（网格模式 960dp / 640dp）；</li>
+ *   <li>平板横屏 / 宽屏手机横屏（{@code >= 840dp}）：收敛至 840dp（网格模式 960dp）。</li>
+ * </ul>
  */
 public class MaxWidthLinearLayout extends LinearLayout {
 
-    private final int maxWidth;
+    private boolean gridMode = false;
+    private int customMaxWidthDp = 0;
 
     public MaxWidthLinearLayout(Context context) {
         this(context, null);
@@ -28,15 +29,41 @@ public class MaxWidthLinearLayout extends LinearLayout {
 
     public MaxWidthLinearLayout(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
-        maxWidth = getResources().getDimensionPixelSize(R.dimen.content_max_width);
+    }
+
+    public void setGridMode(boolean gridMode) {
+        if (this.gridMode != gridMode) {
+            this.gridMode = gridMode;
+            requestLayout();
+        }
+    }
+
+    public void setCustomMaxWidthDp(int maxWidthDp) {
+        int safe = Math.max(0, maxWidthDp);
+        if (this.customMaxWidthDp != safe) {
+            this.customMaxWidthDp = safe;
+            requestLayout();
+        }
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int mode = MeasureSpec.getMode(widthMeasureSpec);
         int size = MeasureSpec.getSize(widthMeasureSpec);
-        if (mode != MeasureSpec.UNSPECIFIED && maxWidth > 0 && size > maxWidth) {
-            widthMeasureSpec = MeasureSpec.makeMeasureSpec(maxWidth, MeasureSpec.EXACTLY);
+        if (mode != MeasureSpec.UNSPECIFIED && size > 0) {
+            float density = getResources().getDisplayMetrics().density;
+            int availDp = Math.round(size / Math.max(1f, density));
+            int limitDp = customMaxWidthDp > 0
+                    ? customMaxWidthDp
+                    : (gridMode
+                            ? WindowLayoutMetrics.gridMaxWidthDp(availDp)
+                            : WindowLayoutMetrics.contentMaxWidthDp(availDp));
+            if (limitDp > 0) {
+                int maxPx = Math.round(limitDp * density);
+                if (size > maxPx) {
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(maxPx, MeasureSpec.EXACTLY);
+                }
+            }
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }

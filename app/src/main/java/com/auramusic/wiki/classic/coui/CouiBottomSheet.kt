@@ -117,7 +117,7 @@ fun CouiBottomSheet(
     backgroundColor: Color = BottomSheetDefaults.backgroundColor(),
     enableWindowDim: Boolean = true,
     cornerRadius: Dp = BottomSheetDefaults.cornerRadius,
-    sheetMaxWidth: Dp = 640.dp,
+    sheetMaxWidth: Dp = couiResponsiveSheetMaxWidth(),
     onDismissRequest: (() -> Unit)? = null,
     onDismissFinished: (() -> Unit)? = null,
     showDragHandle: Boolean = true,

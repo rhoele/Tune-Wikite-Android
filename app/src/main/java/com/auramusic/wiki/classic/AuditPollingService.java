@@ -132,16 +132,55 @@ public class AuditPollingService extends Service {
         final Context app = context.getApplicationContext();
         new Thread(() -> {
             try {
-                runOnce(app);
+                runOnce(app, "前台即时");
             } catch (Throwable e) {
                 Log.w(TAG, "即时检查失败", e);
             }
         }, "wiki-audit-now").start();
     }
 
+    static android.os.PowerManager.WakeLock acquireShortWakeLock(Context context, String tag, long timeoutMs) {
+        if (context == null) return null;
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return null;
+            android.os.PowerManager.WakeLock wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, tag);
+            wl.setReferenceCounted(false);
+            wl.acquire(timeoutMs);
+            return wl;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static void releaseWakeLock(@Nullable android.os.PowerManager.WakeLock wl) {
+        if (wl == null) return;
+        try {
+            if (wl.isHeld()) wl.release();
+        } catch (Throwable ignored) {
+        }
+    }
+
     static boolean ranRecently(long windowMs) {
         long done = lastCompletedElapsed;
-        return done > 0L && (SystemClock.elapsedRealtime() - done) < windowMs;
+        long now = SystemClock.elapsedRealtime();
+        return done > 0L && now >= done && (now - done) < windowMs;
+    }
+
+    /**
+     * 锁内防重判定：避免闹钟（离线调度）与 Job（保活任务）并发通过外层节流后，
+     * 在串行锁释放瞬间连续发起两轮完全重复的后台网络请求。
+     */
+    static boolean shouldSkipOverlappingTrigger(String source,
+                                                long completedElapsed,
+                                                long nowElapsed,
+                                                long throttleMs) {
+        if (!"离线调度".equals(source) && !"保活任务".equals(source)) {
+            return false;
+        }
+        return completedElapsed > 0L
+                && nowElapsed >= completedElapsed
+                && (nowElapsed - completedElapsed) < throttleMs;
     }
 
     /** 配置变更后原地重载，消除 stopService + startForegroundService 的异步竞态。 */
@@ -153,7 +192,7 @@ public class AuditPollingService extends Service {
             stop(context);
             return;
         }
-        AuditAlarmReceiver.schedule(context);
+        AuditAlarmReceiver.schedule(context, true);
         KeepAliveScheduler.schedule(context);
         AuditPollingService running = activeInstance;
         if (running != null && running.isRunning) {
@@ -260,10 +299,18 @@ public class AuditPollingService extends Service {
                 long intervalMs = intervalMinutes * 60_000L;
                 long startedElapsed = SystemClock.elapsedRealtime();
                 boolean ok = false;
+                android.os.PowerManager.WakeLock wl = null;
                 try {
-                    ok = runOnce(this);
+                    wl = acquireShortWakeLock(this, "TuneWikite:AuditPoll", 45_000L);
+                    ok = runOnce(this, "前台服务");
                 } catch (Exception e) {
                     Log.w(TAG, "本轮轮询失败", e);
+                } finally {
+                    releaseWakeLock(wl);
+                }
+                if (ok && !credentialInvalid) {
+                    // 每轮成功后同步续订精确闹钟，确保息屏 CPU suspend 时闹钟按设定周期准时唤醒
+                    AuditAlarmReceiver.schedule(this, true);
                 }
                 if (credentialInvalid) {
                     Log.w(TAG, "登录已失效，停止后台轮询，等待用户重新登录");
@@ -369,9 +416,27 @@ public class AuditPollingService extends Service {
      *
      * @return 本轮是否至少有一类请求成功（供调用方决定失败后快速重试）
      */
-    static synchronized boolean runOnce(Context context) {
+    static boolean runOnce(Context context) {
+        return runOnce(context, "后台轮询");
+    }
+
+    static boolean runOnce(Context context, String source) {
+        return runOnce(context, source, null);
+    }
+
+    static synchronized boolean runOnce(Context context, String source,
+                                        @Nullable Http.CancelToken cancelToken) {
         if (!WikiPrefs.hasCookie(context)) {
             return false;
+        }
+        if (cancelToken != null && cancelToken.isCancelled()) {
+            Log.i(TAG, "审核轮询已取消，提前结束本轮");
+            return false;
+        }
+        if (shouldSkipOverlappingTrigger(
+                source, lastCompletedElapsed, SystemClock.elapsedRealtime(), CHECK_THROTTLE_MS)) {
+            Log.d(TAG, "刚完成一轮审核检查，跳过重叠后台触发 source=" + source);
+            return true;
         }
         credentialInvalid = false;
         lastCheckAt = System.currentTimeMillis();
@@ -390,11 +455,20 @@ public class AuditPollingService extends Service {
         List<Contribution> all = new ArrayList<>();
         boolean anySuccess = false;
         for (int type : TYPES_TO_CHECK) {
+            if (cancelToken != null && cancelToken.isCancelled()) {
+                Log.i(TAG, "审核轮询已取消，提前结束本轮");
+                return false;
+            }
             try {
                 all.addAll(NetEaseWikiClient.fetchContributions(context, type, 1,
-                        POLL_PAGE_SIZE, null));
+                        POLL_PAGE_SIZE, cancelToken));
                 anySuccess = true;
             } catch (WikiException e) {
+                if (e.getKind() == WikiException.Kind.CANCELLED
+                        || (cancelToken != null && cancelToken.isCancelled())) {
+                    Log.i(TAG, "审核轮询已取消，提前结束本轮");
+                    return false;
+                }
                 if (e.getKind() == WikiException.Kind.NO_CREDENTIAL) {
                     // 凭据失效：停止本轮轮询，避免持续无效请求
                     Log.w(TAG, "凭据失效，本轮轮询中止");
@@ -404,6 +478,10 @@ public class AuditPollingService extends Service {
                 Log.w(TAG, "拉取贡献列表失败 type=" + type + "：" + e.getMessage());
             } catch (Exception e) {
                 Log.w(TAG, "拉取贡献列表异常 type=" + type, e);
+            }
+            if (cancelToken != null && cancelToken.isCancelled()) {
+                Log.i(TAG, "审核轮询已取消，提前结束本轮");
+                return false;
             }
         }
 
@@ -446,6 +524,7 @@ public class AuditPollingService extends Service {
         if (anySuccess) {
             lastCompletedElapsed = SystemClock.elapsedRealtime();
         }
+        WikiPrefs.recordAuditCheck(context, source, anySuccess);
         sp.edit().putStringSet(WikiPrefs.KEY_DONE_IDS, updatedDoneIds).commit();
         return anySuccess;
     }

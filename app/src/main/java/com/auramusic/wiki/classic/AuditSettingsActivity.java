@@ -30,7 +30,10 @@ public class AuditSettingsActivity extends BaseActivity {
     private Slider sliderInterval;
     private TextView tvIntervalValue;
     private TextView tvIntervalCost;
+    private TextView tvLastCheck;
     private Md3ListItemView rowBatteryOpt;
+    private Md3ListItemView rowAuditNotify;
+    private Md3ListItemView rowExactAlarm;
 
     /** 初始化回填期间抑制监听回调，避免把回填当成用户操作 */
     private boolean binding;
@@ -76,15 +79,35 @@ public class AuditSettingsActivity extends BaseActivity {
 
         setupIntervalSlider();
 
-        // 后台保活：电池优化豁免 + 厂商自启动入口（布局中已是标准列表行）
+        tvLastCheck = findViewById(R.id.tv_audit_last_check);
         rowBatteryOpt = findViewById(R.id.row_battery_opt);
-        rowBatteryOpt.setTrailingValue(batteryOptValue().value());
-        rowBatteryOpt.setOnClickListener(v -> {
-            HapticsManager.tap(v);
-            KeepAliveHelper.requestIgnoreBatteryOptimizations(this);
-        });
+        rowAuditNotify = findViewById(R.id.row_audit_notify);
+        rowExactAlarm = findViewById(R.id.row_exact_alarm);
+        if (rowExactAlarm != null) {
+            rowExactAlarm.setSupportingMultiline(4);
+            rowExactAlarm.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                KeepAliveHelper.openExactAlarmSettings(this);
+            });
+        }
+        if (rowBatteryOpt != null) {
+            rowBatteryOpt.setSupportingMultiline(4);
+            rowBatteryOpt.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                KeepAliveHelper.openBatteryOptimizationSettings(this);
+            });
+        }
+        if (rowAuditNotify != null) {
+            rowAuditNotify.setSupportingMultiline(4);
+            rowAuditNotify.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                KeepAliveHelper.openNotificationSettings(this);
+            });
+        }
+        refreshSystemHints();
 
         Md3ListItemView rowOem = findViewById(R.id.row_oem_autostart);
+        rowOem.setSupportingMultiline(4);
         rowOem.setTrailingValue(getString(R.string.settings_oem_action));
         // 把识别到的系统写进说明，用户能直接看到当前是 ColorOS 还是 OxygenOS
         rowOem.setSupporting(getString(R.string.settings_oem_autostart_desc_os,
@@ -100,13 +123,14 @@ public class AuditSettingsActivity extends BaseActivity {
         refreshAuditRowSupporting();
         SettingsRows.applyRowStyle(findViewById(R.id.group_audit_switch));
         SettingsRows.applyRowStyle(findViewById(R.id.group_keep_alive));
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1140, 4);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         // 用户可能刚从系统设置返回，刷新豁免状态
-        rowBatteryOpt.setTrailingValue(batteryOptValue().value());
+        refreshSystemHints();
         // 开关状态以配置为准，避免在其它入口改动后本页显示不同步
         binding = true;
         if (switchAudit != null) {
@@ -119,9 +143,7 @@ public class AuditSettingsActivity extends BaseActivity {
     }
 
     /**
-     * 厂商把自启动列表页设为私有时（如 ColorOS 16 / OxygenOS 16 要求签名级权限），
-     * 第三方应用无法直接拉起。此时说明手动路径，并提供跳转到应用详情的入口，
-     * 而不是无声地把用户带到无关页面。
+     * 厂商把自启动列表设为受保护页面时，展示简明手动引导并提供一键跳转应用详情。
      */
     private void showAutoStartGuide() {
         new MaterialAlertDialogBuilder(this)
@@ -141,6 +163,7 @@ public class AuditSettingsActivity extends BaseActivity {
         if (row == null) {
             return;
         }
+        row.setSupportingMultiline(4);
         // 登录态不同，说明文字不同：未登录时提示先登录，已登录时说明提醒范围
         row.setSupporting(getString(SessionManager.isLoggedIn(this)
                 ? R.string.settings_bg_audit_desc
@@ -151,6 +174,53 @@ public class AuditSettingsActivity extends BaseActivity {
         return () -> getString(KeepAliveHelper.isBatteryOptimizationIgnored(this)
                 ? R.string.settings_battery_opt_yes
                 : R.string.settings_battery_opt_no);
+    }
+
+    private boolean notificationsEnabled() {
+        try {
+            return androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private void refreshSystemHints() {
+        boolean notifyOn = notificationsEnabled();
+        boolean exactAllowed = KeepAliveHelper.canScheduleExactAlarms(this);
+        if (AuditAlarmReceiver.shouldResyncExactAlarmMode(
+                exactAllowed,
+                WikiPrefs.lastAlarmExact(this),
+                WikiPrefs.backgroundAuditEnabled(this),
+                WikiPrefs.hasCookie(this))) {
+            AuditAlarmReceiver.schedule(this, true);
+        }
+        if (rowBatteryOpt != null) {
+            rowBatteryOpt.setTrailingValue(batteryOptValue().value());
+        }
+        if (rowAuditNotify != null) {
+            rowAuditNotify.setTrailingValue(getString(
+                    notifyOn ? R.string.settings_audit_notify_on : R.string.settings_audit_notify_off));
+        }
+        if (rowExactAlarm != null) {
+            rowExactAlarm.setTrailingValue(getString(
+                    exactAllowed ? R.string.settings_exact_alarm_yes : R.string.settings_exact_alarm_no));
+        }
+        refreshLastCheckLabel();
+    }
+
+    private void refreshLastCheckLabel() {
+        if (tvLastCheck == null) return;
+        long at = WikiPrefs.lastAuditCheckAt(this);
+        if (at <= 0L) {
+            tvLastCheck.setText(R.string.settings_audit_last_check_never);
+            return;
+        }
+        String timeStr = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                .format(new java.util.Date(at));
+        String src = WikiPrefs.lastAuditCheckSource(this);
+        if (src.isEmpty()) src = "后台轮询";
+        tvLastCheck.setText(getString(R.string.settings_audit_last_check,
+                timeStr, src, getString(WikiPrefs.lastAlarmExact(this) ? R.string.settings_audit_mode_exact : R.string.settings_audit_mode_best_effort)));
     }
 
     /** 从列表行里取出尾部开关（Stage 2 起开关由 Md3ListItemView 统一承载）。 */

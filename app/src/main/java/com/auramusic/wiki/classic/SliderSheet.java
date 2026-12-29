@@ -140,6 +140,7 @@ final class SliderSheet {
         }
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        SheetChrome.applyBottomInset(root, 20);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);

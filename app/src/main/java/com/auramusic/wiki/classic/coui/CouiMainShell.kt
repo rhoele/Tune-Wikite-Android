@@ -1,4 +1,4 @@
-﻿package com.auramusic.wiki.classic.coui
+package com.auramusic.wiki.classic.coui
 
 import android.Manifest
 import android.app.Activity
@@ -10,6 +10,7 @@ import android.os.Bundle
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
@@ -71,36 +72,58 @@ import com.auramusic.wiki.classic.CouiWikiPage
 import com.auramusic.wiki.classic.CoverCropActivity
 import com.auramusic.wiki.classic.FcmManager
 import com.auramusic.wiki.classic.Feedback
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.auramusic.wiki.classic.MainActivity
+import com.auramusic.wiki.classic.MainShellBackPolicy
 import com.auramusic.wiki.classic.NotificationHelper
 import com.auramusic.wiki.classic.R
 import com.auramusic.wiki.classic.SoundCloudDownloadState
+import com.auramusic.wiki.classic.UiSwitchCoordinator
+import com.auramusic.wiki.classic.UiSwitchDraftStore
 import com.auramusic.wiki.classic.WikiQueryStateHolder
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBar
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBarItem
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
-import io.github.suqi8.coui.kmp.basic.EmptyState
 import io.github.suqi8.coui.kmp.basic.SnackbarHostState
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Download
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.UploadCloud
-import io.github.suqi8.coui.kmp.icon.extended.UploadCloud
 import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Community
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.utils.CouiHapticEffect
+import io.github.suqi8.coui.kmp.utils.rememberCouiHaptic
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 
 /** COUI 主界面的四个导航目的地。id 稳定，不随显示文案变化。 */
@@ -121,8 +144,14 @@ class CouiMainActivity : CouiActivity() {
     private val repository = ContributionRepository()
     private val contributionHolder by lazy { ContributionUiStateHolder(repository) }
     private val wikiHolder by lazy { WikiQueryStateHolder() }
-    private val downloadState by lazy { SoundCloudDownloadState(this, this) }
-    private val uploadState by lazy { AlbumUploadState(this, this) }
+    private val downloadStateLazy = lazy { SoundCloudDownloadState(this, this) }
+    private val uploadStateLazy = lazy { AlbumUploadState(this, this) }
+    private val downloadState: SoundCloudDownloadState by downloadStateLazy
+    private val uploadState: AlbumUploadState by uploadStateLazy
+    private var uiSwitchShell: UiSwitchCoordinator.LiveShell? = null
+    private var activeTabId: String = CouiTab.Wiki.id
+    private var initialSwitchTabId: String? = null
+    private var pendingRestoreNotice by mutableStateOf<String?>(null)
 
     /** 选择封面原图后进入原版裁剪页；仅在用户确认裁剪（RESULT_OK）时回填并上传。 */
     private val coverCrop = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -183,8 +212,11 @@ class CouiMainActivity : CouiActivity() {
     private var resumeInboxTick by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        UiSwitchCoordinator.recoverIncompleteSwitchIfNeeded(this, intent)
         // 防止「收到 COUI 通知后切回原版，再点击旧通知」残留 COUI 外壳：透传全部 extras 直达原版主界面
-        if (!AppearanceManager.isCoui(this)) {
+        if (!AppearanceManager.isCoui(this) &&
+            !UiSwitchCoordinator.isActiveSwitchTarget(this, intent, AppearanceManager.UI_STYLE_COUI)
+        ) {
             super.onCreate(savedInstanceState)
             val forward = Intent(this, MainActivity::class.java).apply {
                 intent?.extras?.let { putExtras(it) }
@@ -196,8 +228,30 @@ class CouiMainActivity : CouiActivity() {
         }
         appliedRevision = AppearanceManager.revision(this)
         appliedThemeMode = AppearanceManager.themeMode(this)
+        val resolvedStartTab = UiSwitchCoordinator.resolveLaunchLogicalTab(
+            intent?.getStringExtra(UiSwitchCoordinator.EXTRA_SWITCH_TAB),
+            intent?.getStringExtra(MainActivity.EXTRA_SONG_QUERY),
+            intent?.getStringExtra(MainActivity.EXTRA_FOCUS_KEY),
+            intent?.getStringExtra(MainActivity.EXTRA_FOCUS_ALBUM),
+            intent?.hasExtra(MainActivity.EXTRA_DESTINATION) == true,
+            intent?.getIntExtra(MainActivity.EXTRA_DESTINATION, MainActivity.DEST_WIKI)
+                ?: MainActivity.DEST_WIKI,
+            com.auramusic.wiki.classic.WikiPrefs.lastLogicalTab(this),
+        )
+        initialSwitchTabId = resolvedStartTab
+        activeTabId = resolvedStartTab
+        registerUiSwitchLiveShell()
+        if (!restoreWorkspaceDraftAndCommitSwitch(intent)) {
+            super.onCreate(savedInstanceState)
+            return
+        }
         super.onCreate(savedInstanceState)
         pendingRouteIntent = intent
+        if (savedInstanceState != null) {
+            wikiHolder.restoreState(this, savedInstanceState)
+        } else if (intent?.getStringExtra(MainActivity.EXTRA_SONG_QUERY).isNullOrBlank()) {
+            wikiHolder.restoreLastQuery(this)
+        }
         // 完整对齐原版 MainActivity 通知与后台服务生命周期
         NotificationHelper.ensureChannels(this)
         requestNotificationPermission()
@@ -244,6 +298,13 @@ class CouiMainActivity : CouiActivity() {
             wikiHolder = wikiHolder,
             downloadState = downloadState,
             uploadState = uploadState,
+            initialTabId = initialSwitchTabId,
+            pendingNotice = pendingRestoreNotice,
+            onConsumeNotice = { pendingRestoreNotice = null },
+            onActiveTabChanged = {
+                activeTabId = it
+                com.auramusic.wiki.classic.WikiPrefs.setLastLogicalTab(this, it)
+            },
             pendingIntent = pendingRouteIntent,
             resumeInboxTick = resumeInboxTick,
             onConsumeIntent = { pendingRouteIntent = null },
@@ -263,10 +324,24 @@ class CouiMainActivity : CouiActivity() {
         )
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        wikiHolder.saveState(outState)
+        val shell = uiSwitchShell
+        if (shell != null) {
+            val dirty = shell.inspectDirty()
+            if (dirty.hasAlbumDraft || dirty.hasSoundCloudDraft) {
+                UiSwitchDraftStore.save(this, shell.captureDraft())
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // 界面风格可能在设置页被切回原版：COUI 外壳不能继续存活，否则返回栈里会残留旧界面。
-        if (!AppearanceManager.isCoui(this)) {
+        if (!AppearanceManager.isCoui(this) &&
+            !UiSwitchCoordinator.isActiveSwitchTarget(this, intent, AppearanceManager.UI_STYLE_COUI)
+        ) {
             val forward = Intent(this, MainActivity::class.java).apply {
                 pendingRouteIntent?.extras?.let { putExtras(it) }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -293,21 +368,107 @@ class CouiMainActivity : CouiActivity() {
     }
 
     override fun onDestroy() {
+        uiSwitchShell?.let {
+            UiSwitchCoordinator.unregisterLiveShell(it)
+            uiSwitchShell = null
+        }
         repository.cancel()
         wikiHolder.cancel()
-        downloadState.cancel()
-        uploadState.cancel()
+        if (downloadStateLazy.isInitialized()) downloadState.cancel()
+        if (uploadStateLazy.isInitialized()) uploadState.cancel()
         super.onDestroy()
     }
 
-    /** 切回原版：写回界面风格后回到原版主界面（清空整个 COUI 任务栈）。 */
+    private fun registerUiSwitchLiveShell() {
+        val shell = object : UiSwitchCoordinator.LiveShell {
+            override fun inspectDirty(): UiSwitchCoordinator.DirtySummary {
+                val albumDirty = uploadStateLazy.isInitialized() && uploadState.hasUnsavedDraft()
+                val scDirty = downloadStateLazy.isInitialized() && downloadState.hasUnsavedDraft()
+                val activeUp = uploadStateLazy.isInitialized() && uploadState.hasActiveUpload()
+                val activeDown = downloadStateLazy.isInitialized() && downloadState.hasActiveDownload()
+                return UiSwitchCoordinator.DirtySummary(
+                    albumDirty,
+                    scDirty,
+                    activeUp,
+                    activeDown,
+                    activeTabId,
+                )
+            }
+
+            override fun captureDraft(): UiSwitchDraftStore.WorkspaceDraft {
+                val draft = UiSwitchDraftStore.WorkspaceDraft()
+                draft.logicalTab = activeTabId
+                if (uploadStateLazy.isInitialized()) {
+                    draft.album = uploadState.captureDraft()
+                }
+                if (downloadStateLazy.isInitialized()) {
+                    draft.soundCloud = downloadState.captureDraft()
+                }
+                return draft
+            }
+
+            override fun discardUnsavedDrafts() {
+                if (uploadStateLazy.isInitialized()) {
+                    uploadState.discardLocalDraft()
+                }
+                if (downloadStateLazy.isInitialized()) {
+                    downloadState.discardLocalDraft()
+                }
+                UiSwitchDraftStore.clear(this@CouiMainActivity)
+            }
+
+            override fun finishAfterSwitchCommitted() {
+                if (!isFinishing && !isDestroyed) {
+                    finish()
+                }
+            }
+        }
+        uiSwitchShell = shell
+        UiSwitchCoordinator.registerLiveShell(shell)
+    }
+
+    private fun restoreWorkspaceDraftAndCommitSwitch(incoming: Intent?): Boolean {
+        val txId = incoming?.getStringExtra(UiSwitchCoordinator.EXTRA_SWITCH_TX_ID)
+        if (incoming != null && txId != null) {
+            incoming.removeExtra(UiSwitchCoordinator.EXTRA_SWITCH_TX_ID)
+            incoming.removeExtra(UiSwitchCoordinator.EXTRA_SWITCH_TAB)
+        }
+        return try {
+            val loaded = UiSwitchDraftStore.load(this)
+            if (loaded.parseFailed) {
+                pendingRestoreNotice = getString(R.string.ui_switch_restore_failed)
+            } else if (loaded.draft != null && loaded.draft.hasContent()) {
+                val stats = UiSwitchDraftStore.RestoreStats()
+                if (loaded.draft.album != null && loaded.draft.album!!.hasContent()) {
+                    uploadState.restoreDraft(loaded.draft.album, stats)
+                }
+                if (loaded.draft.soundCloud != null && loaded.draft.soundCloud!!.hasContent()) {
+                    downloadState.restoreDraft(loaded.draft.soundCloud, stats)
+                }
+                UiSwitchDraftStore.clear(this)
+                val missing = stats.missingAlbumCovers + stats.missingAlbumAudios + stats.missingSoundCloudFiles
+                if (missing > 0) {
+                    pendingRestoreNotice = getString(R.string.ui_switch_restored_missing_media, missing)
+                } else if (txId != null && (stats.albumRestored || stats.soundCloudRestored)) {
+                    pendingRestoreNotice = getString(R.string.ui_switch_restored)
+                }
+            }
+            if (txId != null) {
+                UiSwitchCoordinator.commitSwitch(this, txId)
+            }
+            true
+        } catch (_: Throwable) {
+            if (txId != null && UiSwitchCoordinator.rollbackFailedTargetInit(this, txId)) {
+                return false
+            }
+            pendingRestoreNotice = getString(R.string.ui_switch_restore_failed)
+            true
+        }
+    }
+
+    /** 切回原版：统一走安全事务切换，不直接强杀未保存草稿。 */
     private fun switchToClassic() {
-        AppearanceManager.setUiStyle(this, AppearanceManager.UI_STYLE_CLASSIC)
-        startActivity(
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        )
-        finish()
+        UiSwitchCoordinator.requestSwitchClassic(this, AppearanceManager.UI_STYLE_CLASSIC, null)
     }
 }
 
@@ -317,6 +478,10 @@ internal fun CouiMainShell(
     wikiHolder: WikiQueryStateHolder,
     downloadState: SoundCloudDownloadState,
     uploadState: AlbumUploadState,
+    initialTabId: String? = null,
+    pendingNotice: String? = null,
+    onConsumeNotice: () -> Unit = {},
+    onActiveTabChanged: (String) -> Unit = {},
     pendingIntent: Intent?,
     resumeInboxTick: Int,
     onConsumeIntent: () -> Unit,
@@ -330,8 +495,9 @@ internal fun CouiMainShell(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    var tabId by rememberSaveable { mutableStateOf(CouiTab.Contribute.id) }
-    val tab = CouiTab.entries.firstOrNull { it.id == tabId } ?: CouiTab.Contribute
+    var tabId by rememberSaveable { mutableStateOf(initialTabId ?: CouiTab.Wiki.id) }
+    LaunchedEffect(tabId) { onActiveTabChanged(tabId) }
+    val tab = CouiTab.entries.firstOrNull { it.id == tabId } ?: CouiTab.Wiki
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val showShellMessage: (String) -> Unit = remember(snackbarHostState, coroutineScope) {
@@ -346,21 +512,45 @@ internal fun CouiMainShell(
         }
     }
     // 实时监听 AuditInbox 未读审核消息：驱动顶栏铃铛红点角标与未读消息抽屉
+    LaunchedEffect(pendingNotice) {
+        val msg = pendingNotice
+        if (!msg.isNullOrBlank()) {
+            onConsumeNotice()
+            showShellMessage(msg)
+        }
+    }
     var inboxVersion by remember { mutableIntStateOf(0) }
     var showAuditInbox by remember { mutableStateOf(false) }
     // 一次性 v1.3.0 更新亮点抽屉（首次进入时展示一次，与原版共用 WhatsNewCatalog 状态）
     var showWhatsNew by rememberSaveable {
         mutableStateOf(com.auramusic.wiki.classic.WhatsNewCatalog.shouldShow(context))
     }
-    // 方向 3：跨 Tab 音频预览提升至主壳层，最小化后切换至百科/下载/上传页仍可悬浮听歌并一键展开
-    var shellAudioRequest by remember { mutableStateOf<AudioPreviewRequest?>(null) }
-    var shellAudioMinimized by remember { mutableStateOf(false) }
+    // 方向 3 + 旋转保活：横竖屏切换重建时自动衔接仍在播放的音频预览请求，杜绝「声音继续播但悬浮球消失」的幽灵放音
+    var shellAudioRequest by remember {
+        mutableStateOf<AudioPreviewRequest?>(
+            com.auramusic.wiki.classic.CouiAudioSessionMirror.restoreIfActive(context),
+        )
+    }
+    var shellAudioMinimized by rememberSaveable {
+        mutableStateOf(com.auramusic.wiki.classic.CouiAudioSessionMirror.minimized)
+    }
+    LaunchedEffect(shellAudioRequest, shellAudioMinimized) {
+        com.auramusic.wiki.classic.CouiAudioSessionMirror.sync(shellAudioRequest, shellAudioMinimized)
+    }
     DisposableEffect(Unit) {
         val unregister = CouiSettingsBridge.addInboxListener { inboxVersion++ }
         onDispose { unregister() }
     }
     val inboxEntries = remember(inboxVersion, resumeInboxTick) { CouiSettingsBridge.inboxEntries(context) }
     val unreadCount = inboxEntries.size
+    var homeCampaignDismissTick by remember { mutableIntStateOf(0) }
+    val homeCampaignBanner = remember(resumeInboxTick, homeCampaignDismissTick, tab) {
+        if (tab == CouiTab.Wiki || tab == CouiTab.Contribute) {
+            com.auramusic.wiki.classic.AnnualHomeCampaignPolicy.resolveForContext(context)
+        } else {
+            null
+        }
+    }
     // 注：Feedback.attachHost 已下沉至 CouiPageScaffold 统一管理（主壳层 + 全部子页共享同一宿主栈）
     // 已访问过的 Tab 保持组合树存活，避免每次切页冷重建整页导致 250–450ms 停顿
     val visitedTabs = remember { mutableStateListOf(tab) }
@@ -368,6 +558,19 @@ internal fun CouiMainShell(
         if (tab !in visitedTabs) visitedTabs.add(tab)
         if (tab == CouiTab.Upload) uploadState.consumeTransferStash()
     }
+    // D2 / F-04：统一主壳返回策略——顶层覆盖层优先自行消费，非「歌曲百科」顶层 Tab 返回先回百科，百科根页放行系统返回与 Predictive Back
+    val hasShellOverlay = showAuditInbox || showWhatsNew || (shellAudioRequest != null && !shellAudioMinimized)
+    val tabBackState = rememberNavigationEventState(NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = tabBackState,
+        isBackEnabled = MainShellBackPolicy.shouldInterceptTabBack(tab.id, hasShellOverlay),
+        onBackCompleted = {
+            if (tab != CouiTab.Wiki) {
+                if (CouiTab.Wiki !in visitedTabs) visitedTabs.add(CouiTab.Wiki)
+                tabId = CouiTab.Wiki.id
+            }
+        },
+    )
     // 消费来自系统审核通知、FCM 推送与「未通过原因」长按跳转的 Intent（幂等，只执行一次）
     LaunchedEffect(pendingIntent) {
         val incoming = pendingIntent ?: return@LaunchedEffect
@@ -426,9 +629,13 @@ internal fun CouiMainShell(
     // 列表滚动位置提升到外壳层：切换目的地再切回来时回到原位置，
     // 而不是重新从顶部开始（saveable 同时覆盖 Activity 重建）。
     val contributionListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val contributionLeftListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val wikiListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val wikiLeftListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val downloadListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val downloadRightListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val uploadListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val uploadRightListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val contribChrome = remember { ContributionChromeState() }
     // 每个 Tab 拥有独立的顶栏折叠与光晕状态，彻底杜绝贡献页下滑后切到其他页顶栏卡死在小标题态
     val contributeScrollBehavior = io.github.suqi8.coui.kmp.basic.COUIScrollBehavior()
@@ -447,6 +654,12 @@ internal fun CouiMainShell(
         CouiTab.Download -> downloadListState
         CouiTab.Upload -> uploadListState
     }
+    val activeSecondaryListState = when (tab) {
+        CouiTab.Contribute -> contributionLeftListState
+        CouiTab.Wiki -> wikiLeftListState
+        CouiTab.Download -> downloadRightListState
+        CouiTab.Upload -> uploadRightListState
+    }
     var navBarHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val audioShellState = com.auramusic.wiki.classic.rememberCouiAudioShellState(
@@ -454,13 +667,54 @@ internal fun CouiMainShell(
         minimized = shellAudioMinimized,
     )
 
+    val useRail = couiUseNavigationRail()
+    LaunchedEffect(useRail) {
+        if (useRail) navBarHeightPx = 0
+    }
+    val onSelectTab: (CouiTab) -> Unit = { item ->
+        if (item.id == tab.id) {
+            val targetList = when (item) {
+                CouiTab.Contribute -> contributionListState
+                CouiTab.Wiki -> wikiListState
+                CouiTab.Download -> downloadListState
+                CouiTab.Upload -> uploadListState
+            }
+            val targetBehavior = when (item) {
+                CouiTab.Contribute -> contributeScrollBehavior
+                CouiTab.Wiki -> wikiScrollBehavior
+                CouiTab.Download -> downloadScrollBehavior
+                CouiTab.Upload -> uploadScrollBehavior
+            }
+            if (item == CouiTab.Contribute) contribChrome.statusRowCollapsed = false
+            val targetSecondary = when (item) {
+                CouiTab.Contribute -> contributionLeftListState
+                CouiTab.Wiki -> wikiLeftListState
+                CouiTab.Download -> downloadRightListState
+                CouiTab.Upload -> uploadRightListState
+            }
+            targetBehavior.state.heightOffset = 0f
+            targetBehavior.state.contentOffset = 0f
+            coroutineScope.launch { targetList.animateScrollToItem(0) }
+            if (targetSecondary != null) { coroutineScope.launch { targetSecondary.animateScrollToItem(0) } }
+        } else {
+            if (item !in visitedTabs) visitedTabs.add(item)
+            tabId = item.id
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (useRail) {
+            CouiMainNavigationRail(selectedTab = tab, onSelectTab = onSelectTab)
+        }
     CouiPageScaffold(
         title = stringResource(tab.labelRes),
+        modifier = Modifier.weight(1f).fillMaxHeight(),
         wide = isWideWindow(),
+        consumeStartInset = useRail,
         snackbarHostState = snackbarHostState,
         scrollBehavior = activeScrollBehavior,
         listState = activeListState,
+        secondaryListState = activeSecondaryListState,
         // 延迟到 Snackbar 活跃时才读取 statusRowCollapsed / navBarHeightPx，杜绝滚动期整页重组
         snackbarBottomClearance = {
             val pagerVisible = tab == CouiTab.Contribute &&
@@ -528,6 +782,18 @@ internal fun CouiMainShell(
         },
         // 顶栏下方仅承载全局上传进度条，保持原版「通道/账号/搜索 → 筛选标签 → 贡献卡片」顺序
         topBarBottomContent = {
+            if (!uploadState.uploadActive) {
+                com.auramusic.wiki.classic.CouiAnnualHomeCampaignStrip(
+                    banner = homeCampaignBanner,
+                    onOpen = { b ->
+                        com.auramusic.wiki.classic.AnnualHomeCampaignPolicy.openTargetReport(context, b)
+                    },
+                    onDismiss = { b ->
+                        com.auramusic.wiki.classic.AnnualHomeCampaignPolicy.dismiss(context, b)
+                        homeCampaignDismissTick++
+                    },
+                )
+            }
             if (uploadState.uploadActive) {
                 CouiSmoothLinearProgress(
                     progress = uploadState.uploadPercent / 100f,
@@ -558,10 +824,10 @@ internal fun CouiMainShell(
         },
         topOverlay = { topInsetPx ->
             if (tab == CouiTab.Contribute) {
-                val wideOverlay = isWideWindow()
+                val overlayGridMaxW = couiGridMaxWidth()
                 val safeHorizontal = androidx.compose.foundation.layout.WindowInsets.displayCutout
                     .union(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                    .only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal)
+                    .only(if (useRail) WindowInsetsSides.End else WindowInsetsSides.Horizontal)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -580,8 +846,11 @@ internal fun CouiMainShell(
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     Box(
-                        modifier = if (wideOverlay) Modifier.widthIn(max = 960.dp).fillMaxWidth()
-                        else Modifier.fillMaxWidth(),
+                        modifier = if (overlayGridMaxW != androidx.compose.ui.unit.Dp.Unspecified) {
+                            Modifier.widthIn(max = overlayGridMaxW).fillMaxWidth()
+                        } else {
+                            Modifier.fillMaxWidth()
+                        },
                     ) {
                     ContributionFilterBar(
                         selectedType = holder.type,
@@ -611,59 +880,40 @@ internal fun CouiMainShell(
         // 保持 COUI 原生悬浮底栏 + 居中紧凑官方 FloatingToolbar 分页胶囊（常驻组合树，滚动收起跳过模糊采样）；
         // 页码抽屉提升至 CouiContributionPage 内渲染，避免在 floatingToolbar 槽位里发生坐标错位。
         floatingToolbar = {
-            val bottomOffset = with(density) { (navBarHeightPx.toDp() - 4.dp).coerceAtLeast(0.dp) }
+            val bottomOffset = if (useRail) 10.dp else with(density) { (navBarHeightPx.toDp() - 4.dp).coerceAtLeast(0.dp) }
             val pagerPresent = tab == CouiTab.Contribute &&
                 (holder.items.isNotEmpty() || (holder.loading && holder.totalPages > 1)) &&
                 !holder.notLoggedIn
+            val pagerStartOffset = if (tab == CouiTab.Contribute) contribChrome.twoPaneLeftOffsetDp else 0.dp
             CouiContributionPager(
                 holder = holder,
                 present = pagerPresent,
                 visible = !contribChrome.statusRowCollapsed,
                 onOpenPagePicker = { contribChrome.showPagePicker = true },
-                modifier = Modifier.padding(bottom = bottomOffset),
+                modifier = Modifier
+                    .then(if (pagerStartOffset > 0.dp) Modifier.padding(start = pagerStartOffset) else Modifier)
+                    .then(if (useRail) Modifier.navigationBarsPadding() else Modifier)
+                    .padding(bottom = bottomOffset),
             )
         },
         bottomBar = {
-            Box(
-                modifier = Modifier.onSizeChanged { size ->
-                    if (size.height != navBarHeightPx) {
-                        navBarHeightPx = size.height
-                    }
-                },
-            ) {
-                FloatingNavigationBar {
-                    CouiTab.entries.forEach { item ->
-                        FloatingNavigationBarItem(
-                            selected = item.id == tab.id,
-                            onClick = {
-                                if (item.id == tab.id) {
-                                    // 再次点击当前已选中的底栏标签：快速平滑回顶并恢复大标题与副标签栏
-                                    val targetList = when (item) {
-                                        CouiTab.Contribute -> contributionListState
-                                        CouiTab.Wiki -> wikiListState
-                                        CouiTab.Download -> downloadListState
-                                        CouiTab.Upload -> uploadListState
-                                    }
-                                    val targetBehavior = when (item) {
-                                        CouiTab.Contribute -> contributeScrollBehavior
-                                        CouiTab.Wiki -> wikiScrollBehavior
-                                        CouiTab.Download -> downloadScrollBehavior
-                                        CouiTab.Upload -> uploadScrollBehavior
-                                    }
-                                    if (item == CouiTab.Contribute) {
-                                        contribChrome.statusRowCollapsed = false
-                                    }
-                                    targetBehavior.state.heightOffset = 0f
-                                    targetBehavior.state.contentOffset = 0f
-                                    coroutineScope.launch { targetList.animateScrollToItem(0) }
-                                } else {
-                                    if (item !in visitedTabs) visitedTabs.add(item)
-                                    tabId = item.id
-                                }
-                            },
-                            icon = item.icon,
-                            label = stringResource(item.labelRes),
-                        )
+            if (!useRail) {
+                Box(
+                    modifier = Modifier.onSizeChanged { size ->
+                        if (size.height != navBarHeightPx) {
+                            navBarHeightPx = size.height
+                        }
+                    },
+                ) {
+                    FloatingNavigationBar {
+                        CouiTab.entries.forEach { item ->
+                            FloatingNavigationBarItem(
+                                selected = item.id == tab.id,
+                                onClick = { onSelectTab(item) },
+                                icon = item.icon,
+                                label = stringResource(item.labelRes),
+                            )
+                        }
                     }
                 }
             }
@@ -828,6 +1078,7 @@ internal fun CouiMainShell(
                                 scope = pageScope,
                                 holder = holder,
                                 listState = contributionListState,
+                                leftListState = contributionLeftListState,
                                 snackbarHostState = snackbarHostState,
                                 chromeState = contribChrome,
                                 onOpenAudioPreview = { req ->
@@ -835,7 +1086,7 @@ internal fun CouiMainShell(
                                     shellAudioMinimized = false
                                 },
                             )
-                            CouiTab.Wiki -> CouiWikiPage(pageScope, wikiHolder, wikiListState, snackbarHostState)
+                            CouiTab.Wiki -> CouiWikiPage(pageScope, wikiHolder, wikiListState, snackbarHostState, secondaryListState = wikiLeftListState)
                             CouiTab.Download -> CouiDownloadPage(
                                 scope = pageScope,
                                 state = downloadState,
@@ -846,11 +1097,13 @@ internal fun CouiMainShell(
                                     if (CouiTab.Upload !in visitedTabs) visitedTabs.add(CouiTab.Upload)
                                     tabId = CouiTab.Upload.id
                                 },
+                                secondaryListState = downloadRightListState,
                             )
                             CouiTab.Upload -> CouiUploadPage(
                                 scope = pageScope,
                                 state = uploadState,
                                 listState = uploadListState,
+                                secondaryListState = uploadRightListState,
                                 snackbarHostState = snackbarHostState,
                                 onPickCoverGallery = onPickCoverGallery,
                                 onPickCoverStorage = onPickCoverStorage,
@@ -864,6 +1117,7 @@ internal fun CouiMainShell(
             }
         }
     }
+    }
     // 将音频预览最小化悬浮球与形变层置于 Scaffold 之外的根 Box 顶层（zIndex 30f），
     // 彻底避免被 Scaffold 内 topBar 文字、圆形按钮与 bottomBar 导航栏遮挡。
     if (shellAudioRequest != null) {
@@ -872,41 +1126,135 @@ internal fun CouiMainShell(
                 .fillMaxSize()
                 .zIndex(30f),
         ) {
+            val contribPagerVisible = tab == CouiTab.Contribute &&
+                (holder.items.isNotEmpty() || (holder.loading && holder.totalPages > 1)) &&
+                !holder.notLoggedIn &&
+                !contribChrome.statusRowCollapsed
+            val pagerClearancePx = if (contribPagerVisible) with(density) { 54.dp.toPx() } else 0f
             com.auramusic.wiki.classic.CouiShellAudioFloatingOverlay(
                 shellState = audioShellState,
                 onExpand = { shellAudioMinimized = false },
                 onDismissAudio = {
+                    com.auramusic.wiki.classic.CouiAudioSessionMirror.clear()
                     shellAudioRequest = null
                     shellAudioMinimized = false
                 },
-                bottomClearancePx = navBarHeightPx.toFloat(),
+                bottomClearancePx = navBarHeightPx.toFloat() + pagerClearancePx,
             )
         }
     }
     }
 }
 
-/** 未迁移板块的明确占位：不是演示数据，也不冒充已经完成。 */
 @Composable
-private fun CouiUnmigratedPage(
-    scope: CouiPageContentScope,
-    tab: CouiTab,
-    onSwitchToClassic: () -> Unit,
-    activity: Activity?,
+private fun CouiMainNavigationRail(
+    selectedTab: CouiTab,
+    onSelectTab: (CouiTab) -> Unit,
 ) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        EmptyState(
-            title = stringResource(R.string.coui_unmigrated_title, stringResource(tab.labelRes)),
-            subtitle = stringResource(R.string.coui_unmigrated_desc),
-            actionText = stringResource(R.string.coui_switch_to_classic),
-            onActionClick = onSwitchToClassic,
+    val colors = COUITheme.colorScheme
+    val motionEnabled = LocalCouiMotionScale.current > AppearanceManager.MOTION_OFF + 0.01f
+    val blurOn = LocalCouiBlurEnabled.current
+    val blurStrength = LocalCouiBlurStrengthScale.current
+    val context = LocalContext.current
+    val rawHaptic = rememberCouiHaptic()
+    val haptic: (CouiHapticEffect) -> Unit = remember(context, rawHaptic) {
+        { effect ->
+            if (com.auramusic.wiki.classic.HapticsManager.sceneEnabled(
+                    context,
+                    com.auramusic.wiki.classic.WikiPrefs.KEY_HAPTIC_SCENE_NAV,
+                )
+            ) {
+                rawHaptic(effect)
+            }
+        }
+    }
+    val railSafeStart = WindowInsets.displayCutout
+        .union(WindowInsets.navigationBars)
+        .only(WindowInsetsSides.Start)
+
+    val capsuleShape = RoundedCornerShape(28.dp)
+    val capsuleAlpha = when {
+        !blurOn -> 1f
+        colors.isDark -> (0.86f + 0.04f * (blurStrength - 1f)).coerceIn(0.80f, 0.94f)
+        else -> (0.93f + 0.03f * (blurStrength - 1f)).coerceIn(0.88f, 0.98f)
+    }
+    val capsuleBg = colors.cardBackground.copy(alpha = capsuleAlpha)
+    val rimColor = if (colors.isDark) {
+        Color.White.copy(alpha = if (blurOn) 0.14f else 0.08f)
+    } else {
+        colors.divider.copy(alpha = if (blurOn) 0.78f else 0.52f)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .background(colors.backgroundWithCard)
+            .windowInsetsPadding(railSafeStart)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val railWidthDp = com.auramusic.wiki.classic.WindowLayoutMetrics.navRailCapsuleWidthDp(LocalDensity.current.fontScale).dp
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    top = scope.contentPadding.calculateTopPadding() + 48.dp,
-                    start = 24.dp,
-                    end = 24.dp,
-                ),
-        )
+                .width(railWidthDp)
+                .couiCapsuleTouchMotion(enabled = motionEnabled)
+                .background(capsuleBg, capsuleShape)
+                .border(0.75.dp, rimColor, capsuleShape)
+                .clip(capsuleShape)
+                .padding(vertical = 10.dp, horizontal = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        ) {
+            CouiTab.entries.forEach { item ->
+                val selected = item.id == selectedTab.id
+                val itemTint by animateColorAsState(
+                    targetValue = if (selected) colors.primary else colors.labelSecondary,
+                    animationSpec = tween(if (motionEnabled) 180 else 0),
+                    label = "railTint_${item.id}",
+                )
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) {
+                        colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(if (motionEnabled) 180 else 0),
+                    label = "railPill_${item.id}",
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .couiOfficialTouchMotion(enabled = motionEnabled, pressScaleEnabled = true, claimDrag = false)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(pillBg)
+                        .clickable {
+                            haptic(CouiHapticEffect.Switch)
+                            onSelectTab(item)
+                        }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = stringResource(item.labelRes),
+                        tint = itemTint,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    io.github.suqi8.coui.kmp.basic.Text(
+                        text = stringResource(item.labelRes),
+                        style = COUITheme.textStyles.caption.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = itemTint,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }

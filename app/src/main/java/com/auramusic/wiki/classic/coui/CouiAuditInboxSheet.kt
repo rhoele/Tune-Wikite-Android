@@ -56,10 +56,13 @@ internal fun CouiAuditInboxSheet(
 ) {
     val colors = COUITheme.colorScheme
     val inboxTitle = stringResource(R.string.msg_title)
+    val wideInbox = couiUseTwoPaneSheet()
+    val compactInboxLand = isCompactLandscape()
     CouiBottomSheet(
         show = show,
         onDismissRequest = onDismiss,
         title = inboxTitle,
+        sheetMaxWidth = if (wideInbox) couiTwoPaneSheetMaxWidth() else couiResponsiveSheetMaxWidth(),
         showDragHandle = true,
         enablePullUp = false,
         backgroundColor = colors.backgroundElevatedWithCard,
@@ -86,7 +89,9 @@ internal fun CouiAuditInboxSheet(
                 )
             }
         } else {
-            val listMaxHeight = (entries.size * 72 + 40).coerceIn(160, 360).dp
+            val maxInboxH = if (wideInbox) (if (compactInboxLand) 260.dp else 480.dp) else 360.dp
+            val rowEst = if (wideInbox) ((entries.size + 1) / 2) * 72 + 32 else entries.size * 72 + 40
+            val listMaxHeight = rowEst.coerceIn(160, maxInboxH.value.toInt()).dp
             val inboxListState = androidx.compose.foundation.lazy.rememberLazyListState()
             Column(
                 modifier = Modifier
@@ -105,20 +110,42 @@ internal fun CouiAuditInboxSheet(
                         vertical = 4.dp,
                     ),
                 ) {
-                    itemsIndexed(
-                        items = entries,
-                        key = { idx, item -> "${item.key}#$idx" },
-                    ) { index, entry ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                color = colors.divider,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
+                    if (wideInbox && entries.size >= 2) {
+                        val pairs = entries.chunked(2)
+                        itemsIndexed(
+                            items = pairs,
+                            key = { idx, pair -> "${pair.first().key}#p$idx" },
+                        ) { rowIdx, pair ->
+                            if (rowIdx > 0) {
+                                HorizontalDivider(color = colors.divider, modifier = Modifier.padding(horizontal = 8.dp))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    AuditInboxRow(entry = pair[0], onClick = { onSelectEntry(pair[0]) })
+                                }
+                                Box(Modifier.weight(1f)) {
+                                    pair.getOrNull(1)?.let { second ->
+                                        AuditInboxRow(entry = second, onClick = { onSelectEntry(second) })
+                                    }
+                                }
+                            }
                         }
-                        AuditInboxRow(
-                            entry = entry,
-                            onClick = { onSelectEntry(entry) },
-                        )
+                    } else {
+                        itemsIndexed(
+                            items = entries,
+                            key = { idx, item -> "${item.key}#$idx" },
+                        ) { index, entry ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    color = colors.divider,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                            AuditInboxRow(entry = entry, onClick = { onSelectEntry(entry) })
+                        }
                     }
                 }
                 HorizontalDivider(color = colors.divider)
@@ -178,6 +205,7 @@ private fun AuditInboxRow(
                         style = COUITheme.textStyles.bodyXS,
                         color = fg,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 val meta = buildString {

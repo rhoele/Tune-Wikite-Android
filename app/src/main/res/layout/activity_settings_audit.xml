@@ -129,13 +129,23 @@
                         app:labelBehavior="floating" />
 
                     <TextView
+                        android:id="@+id/tv_interval_cost"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:textAppearance="?attr/textAppearanceLabelMedium"
+                        android:textColor="?attr/colorPrimary" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:lineSpacingExtra="2dp"
                         android:text="@string/settings_audit_interval_slider_desc"
                         android:textAppearance="@style/TextAppearance.ClassicWiki.Supporting" />
 
                     <TextView
-                        android:id="@+id/tv_interval_cost"
+                        android:id="@+id/tv_audit_last_check"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="@dimen/spacing_xs"
@@ -180,6 +190,35 @@
                         app:md3TrailingMode="value" />
 
                     <com.google.android.material.divider.MaterialDivider
+                        android:id="@+id/div_audit_notify"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <com.auramusic.wiki.classic.Md3ListItemView
+                        android:id="@+id/row_audit_notify"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:md3IconTileColor="primary"
+                        app:md3LeadingIcon="@drawable/ic_notifications"
+                        app:md3Supporting="@string/settings_audit_notify_desc"
+                        app:md3Title="@string/settings_audit_notify_title"
+                        app:md3TrailingMode="value" />
+
+                    <com.google.android.material.divider.MaterialDivider
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <com.auramusic.wiki.classic.Md3ListItemView
+                        android:id="@+id/row_exact_alarm"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:md3IconTileColor="secondary"
+                        app:md3LeadingIcon="@drawable/ic_schedule"
+                        app:md3Supporting="@string/settings_exact_alarm_desc"
+                        app:md3Title="@string/settings_exact_alarm_title"
+                        app:md3TrailingMode="value" />
+
+                    <com.google.android.material.divider.MaterialDivider
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content" />
 
@@ -201,7 +240,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_xs"
-                android:layout_marginTop="@dimen/spacing_sm"
+                android:layout_marginTop="@dimen/spacing_md"
+                android:lineSpacingExtra="2dp"
                 android:text="@string/settings_keep_alive_hint"
                 android:textAppearance="@style/TextAppearance.ClassicWiki.Supporting" />
 

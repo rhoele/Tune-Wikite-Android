@@ -7,6 +7,13 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <!-- 独立 Compose 视觉实验室：仅存在于 debug 构建，Release APK 完全不包含 -->
+        <activity
+            android:name=".AnnualVisualLabActivity"
+            android:exported="true"
+            android:label="Tune Wikite Visual Lab (Debug)"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+    </application>
 
 </manifest>

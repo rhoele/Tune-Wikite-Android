@@ -87,6 +87,7 @@
     <string name="contrib_uid_none">UID -</string>
     <string name="contrib_stats">贡献 %1$d · 云贝 %2$d</string>
     <string name="contrib_stats_loading">统计加载中…</string>
+    <string name="contrib_filter_type">贡献分类</string>
     <string name="contrib_filter_status">审核状态</string>
     <string name="contrib_link_copied">已复制该条目的分享链接</string>
 
@@ -223,7 +224,7 @@
     <string name="settings_section_audit">审核变动自动通知提醒</string>
     <string name="settings_bg_audit">开启后台自动监听</string>
     <string name="settings_bg_audit_need_login">未登录时后台监听不会启动，请先登录账号。</string>
-    <string name="settings_bg_audit_desc">通过本机后台轮询提醒审核结果（远程推送暂未启用）</string>
+    <string name="settings_bg_audit_desc">后台审核提醒以约 15–30 分钟为目标检查间隔，实际提醒时间可能受到系统省电和后台运行限制影响，无法保证准点送达。</string>
 
     <!-- 设置：账号与凭据 -->
     <string name="settings_section_account">账号与凭据</string>
@@ -455,9 +456,7 @@
     <string name="coui_prev_page">上一页</string>
     <string name="coui_next_page">下一页</string>
     <string name="coui_page_info">第 %1$d / %2$d 页 · 共 %3$d 条</string>
-    <string name="coui_unmigrated_title">「%1$s」尚未迁移到 COUI</string>
-    <string name="coui_unmigrated_desc">该板块目前仍使用原版界面，功能与原版完全一致；可切回原版继续使用，COUI 页面会在后续版本补齐。</string>
-    <string name="coui_switch_to_classic">切换到原版界面</string>
+
     <string name="appearance_coui_follow_material">跟随 Material 配色</string>
     <string name="appearance_coui_follow_material_desc">开启后 COUI 使用上方取色设置；关闭则使用 COUI 自带的蓝灰预设配色</string>
     <string name="appearance_coui_preset_label">COUI 预设 · 晴空蓝</string>
@@ -583,7 +582,7 @@
     <string name="appearance_option_nav_desc">悬浮胶囊或贴底通栏。</string>
     <string name="settings_audit_interval_title">轮询检查周期</string>
     <string name="settings_audit_interval_desc">后台自动检查审核结果的时间间隔。</string>
-    <string name="settings_audit_interval_slider_desc">拖动调整，间隔越短越及时，但耗电与请求量也越高。推荐 5–15 分钟。</string>
+    <string name="settings_audit_interval_slider_desc">后台检查目标间隔（推荐 15–30 分钟）；实际送达仍受系统省电与网络影响。</string>
     <string name="settings_interval_minutes">%1$d 分钟</string>
     <string name="settings_audit_interval_cost">约每 12 小时 %1$d 次请求</string>
     <string name="settings_notification_section_state">通知状态</string>
@@ -592,16 +591,51 @@
     <!-- 后台保活（前台服务 / 持久化任务 / 厂商白名单） -->
     <string name="settings_section_keep_alive">后台保活</string>
     <string name="settings_battery_opt_title">电池优化豁免</string>
-    <string name="settings_battery_opt_desc">加入系统电池优化白名单，避免深度休眠时后台监听被冻结。</string>
+    <string name="settings_battery_opt_desc">加入系统电池优化白名单，减少深度休眠拦截。</string>
     <string name="settings_battery_opt_yes">已豁免</string>
-    <string name="settings_battery_opt_no">未豁免，点击申请</string>
-    <string name="settings_oem_autostart_title">厂商自启动管理</string>
-    <string name="settings_oem_autostart_desc">在系统的自启动列表里允许本应用，否则重启后无法恢复监听。</string>
-    <string name="settings_oem_autostart_desc_os">当前系统：%1$s。在系统的自启动列表里允许本应用，否则重启后无法恢复监听。</string>
+    <string name="settings_battery_opt_no">去申请</string>
+    <string name="settings_exact_alarm_title">精确闹钟（可选）</string>
+    <string name="settings_exact_alarm_desc">按需开启，减少系统大幅延迟后台唤醒。</string>
+    <string name="settings_exact_alarm_yes">已允许</string>
+    <string name="settings_exact_alarm_no">去设置</string>
+    <string name="settings_audit_last_check">上次检查：%1$s（%2$s · %3$s）</string>
+    <string name="settings_audit_mode_best_effort">常规调度</string>
+    <string name="settings_audit_mode_exact">精确唤醒</string>
+    <string name="settings_audit_notify_title">系统通知权限</string>
+    <string name="settings_audit_notify_desc">开启后可在后台弹出审核结果通知。</string>
+    <string name="settings_audit_notify_on">已开启</string>
+    <string name="settings_audit_notify_off">去开启</string>
+    <string name="settings_summary_ui_style">当前：%1$s · 与深浅色模式独立</string>
+    <string name="settings_audit_last_check_never">尚未完成本机审核检查</string>
+
+    <!-- 双 UI 切换数据安全保护（F-06） -->
+    <string name="ui_switch_unsaved_title">存在未提交的工作区内容</string>
+    <string name="ui_switch_unsaved_msg">检测到当前有尚未提交的内容（%1$s）。建议先保存草稿再切换界面风格，切入新界面后将自动恢复。</string>
+    <string name="ui_switch_item_album">专辑上传表单</string>
+    <string name="ui_switch_item_soundcloud">声云选曲/解析结果</string>
+    <string name="ui_switch_item_active_tasks">进行中的上传/下载任务</string>
+    <string name="ui_switch_save_and_switch">保存草稿并切换</string>
+    <string name="ui_switch_stay">暂不切换</string>
+    <string name="ui_switch_discard_entry">放弃内容并切换…</string>
+    <string name="ui_switch_discard_confirm_title">确认放弃未保存内容？</string>
+    <string name="ui_switch_discard_confirm_msg">放弃后将清空当前未提交的专辑上传表单与声云选曲状态并立即切换界面，已落盘的本地下载文件不受影响。</string>
+    <string name="ui_switch_discard_and_switch">确认放弃并切换</string>
+    <string name="ui_switch_save_failed">草稿保存失败，已取消界面切换并保留当前页面内容</string>
+    <string name="ui_switch_launch_failed">目标界面启动失败，已自动回退到原界面并保留当前内容</string>
+    <string name="ui_switch_restored">已自动恢复切换前的未提交草稿</string>
+    <string name="ui_switch_restored_missing_media">已恢复文本与元数据草稿，有 %1$d 个本地媒体文件已失效，请重新选择</string>
+    <string name="ui_switch_restore_failed">草稿恢复异常，已保留原草稿文件以免数据丢失</string>
+    <string name="ui_switch_draft_missing_audio">原音频文件已失效，请重新选择音频</string>
+    <string name="ui_switch_draft_interrupted_upload">切换前尚未完成上传，点击重试上传</string>
+    <string name="ui_switch_draft_missing_cover">原封面文件已失效，请重新选择封面</string>
+    <string name="ui_switch_draft_cover_reupload">封面已恢复，切换前尚未完成上传，请点击重试或重新选择</string>
+    <string name="settings_oem_autostart_title">自启动与后台运行</string>
+    <string name="settings_oem_autostart_desc">开启自启动并允许完全后台行为，避免息屏后被系统冻结。</string>
+    <string name="settings_oem_autostart_desc_os">当前系统：%1$s。开启自启动并允许完全后台行为，避免息屏冻结。</string>
     <string name="settings_oem_action">去设置</string>
-    <string name="settings_oem_autostart_guide">当前系统（%1$s）把自启动列表页设为了系统私有页面，应用无法直接打开。请在系统设置的「应用管理 / 应用信息」中找到本应用，手动允许自启动与后台运行。</string>
+    <string name="settings_oem_autostart_guide">当前系统（%1$s）未开放直接跳转自启动页。请点下方「打开应用详情」，在「耗电管理」中开启「允许完全后台行为」与「允许自启动」（入口名称因系统版本而异）。</string>
     <string name="settings_oem_autostart_open_details">打开应用详情</string>
-    <string name="settings_keep_alive_hint">保活由三层机制共同保障：前台服务、离线闹钟、系统持久化任务。厂商自启动开关是唯一需要你手动确认的项；「强行停止」后任何方案都会失效，需重新打开应用。</string>
+    <string name="settings_keep_alive_hint">以上权限按需开启，不强制且不影响正常使用；开启自启动与允许后台行为可明显减少息屏冻结延迟。</string>
 
     <!-- ============ 底部导航：声云下载 / 专辑上传 ============ -->
     <string name="nav_download">声云下载</string>
@@ -1378,4 +1412,116 @@
     <string name="whats_new_action_try_coui">体验 COUI 17</string>
     <string name="whats_new_action_keep_classic">保持原版</string>
     <string name="whats_new_action_done">开始使用</string>
+
+    <!-- 无障碍语义标签（TalkBack） -->
+    <string name="a11y_cover_art">封面图片</string>
+    <string name="a11y_song_cover">《%1$s》封面</string>
+    <string name="a11y_retry_load_cover">重新加载封面</string>
+    <string name="a11y_album_cover_preview">专辑封面预览</string>
+    <string name="a11y_album_cover_empty">尚未选择专辑封面</string>
+    <string name="a11y_remove_artist">移除艺人 %1$s</string>
+    <string name="a11y_stepper_decrease">减少%1$s</string>
+    <string name="a11y_stepper_increase">增加%1$s</string>
+
+    <!-- ============ M2 批量收藏：新建歌单 / 收藏队列与记录 / 逐曲重试 ============ -->
+    <string name="m2_create_playlist_action">新建歌单</string>
+    <string name="m2_create_playlist_title">新建歌单</string>
+    <string name="m2_create_playlist_name_label">歌单名称</string>
+    <string name="m2_create_playlist_name_hint">输入新歌单名称（最多 40 字）</string>
+    <string name="m2_create_playlist_private">仅自己可见（私密歌单）</string>
+    <string name="m2_create_playlist_private_desc">仅自己可查看与编辑，不会公开展示</string>
+    <string name="m2_create_playlist_confirm">创建</string>
+    <string name="m2_create_playlist_creating">正在创建歌单…</string>
+    <string name="m2_create_playlist_created">已创建歌单《%1$s》</string>
+    <string name="m2_create_playlist_failed">创建歌单失败：%1$s</string>
+    <string name="m2_create_playlist_empty_name">请输入歌单名称</string>
+    <string name="m2_create_playlist_name_too_long">歌单名称不能超过 %1$d 字</string>
+
+    <string name="m2_settings_queue_title">收藏队列与记录</string>
+    <string name="m2_settings_queue_desc">查看批量加入歌单进度、失败原因并重试</string>
+    <string name="m2_settings_queue_summary_idle">暂无任务</string>
+    <string name="m2_settings_queue_summary_actionable">%1$d 待处理</string>
+    <string name="m2_settings_queue_summary_running">执行中</string>
+
+    <string name="m2_queue_title">收藏队列与记录</string>
+    <string name="m2_queue_subtitle">按账号隔离保存最近 30 条记录，退出重进不丢失</string>
+    <string name="m2_queue_empty_title">暂无收藏记录</string>
+    <string name="m2_queue_empty_desc">将单曲或专辑加入歌单后，执行进度、成功汇总与失败重试入口都会记录在这里。</string>
+    <string name="m2_queue_running_banner">正在执行收藏任务，请稍候…</string>
+    <string name="m2_queue_clear_completed">清理已完成</string>
+    <string name="m2_queue_cleared_completed">已清理 %1$d 条已完成记录</string>
+    <string name="m2_queue_no_completed">没有可清理的已完成记录</string>
+    <string name="m2_queue_delete_batch">删除记录</string>
+    <string name="m2_queue_deleted_batch">已删除该条记录</string>
+
+    <string name="m2_status_pending">等待中</string>
+    <string name="m2_status_running">进行中</string>
+    <string name="m2_status_interrupted">待继续</string>
+    <string name="m2_status_completed">已完成</string>
+    <string name="m2_status_partial_failed">部分失败</string>
+    <string name="m2_status_failed">失败</string>
+
+    <string name="m2_item_status_pending">待写入</string>
+    <string name="m2_item_status_added">已加入</string>
+    <string name="m2_item_status_duplicate">已存在</string>
+    <string name="m2_item_status_failed">失败</string>
+
+    <string name="m2_batch_targets_single">目标歌单：《%1$s》</string>
+    <string name="m2_batch_targets_multi">目标歌单：%1$s 等 %2$d 个</string>
+    <string name="m2_batch_counts">新增 %1$d · 已存在 %2$d · 失败 %3$d</string>
+    <string name="m2_batch_counts_with_pending">新增 %1$d · 已存在 %2$d · 失败 %3$d · 待继续 %4$d</string>
+    <string name="m2_batch_expand_items">展开明细（%1$d 项）</string>
+    <string name="m2_batch_collapse_items">收起明细</string>
+    <string name="m2_action_resume_batch">继续写入</string>
+    <string name="m2_action_retry_batch">重试全部失败</string>
+    <string name="m2_action_retry_item">重试</string>
+    <string name="m2_default_target_name">批量收藏</string>
+    <string name="m2_default_track_name">曲目 #%1$d</string>
+
+    <string name="m2_action_view_retry">查看/重试</string>
+    <string name="m2_retrying">正在重试收藏…</string>
+    <string name="m2_retry_nothing_pending">该记录已全部完成，无需重试</string>
+    <string name="m2_retry_done_added">重试成功，新增 %1$d 首</string>
+    <string name="m2_retry_done_added_and_dup">重试完成：新增 %1$d 首，%2$d 首已存在</string>
+    <string name="m2_retry_done_all_exist">重试完成，%1$d 首均已在歌单中</string>
+    <string name="m2_retry_partial">重试完成：成功 %1$d 首，仍有 %2$d 首未完成</string>
+    <string name="m2_retry_failed">重试失败：%1$s</string>
+
+    <!-- 2026 云小编年度共建报告（Cloud Editor Wrapped） -->
+    <string name="annual_report_entry_badge">2026 年度记忆</string>
+    <string name="annual_report_entry_title">2026 年度共建报告</string>
+    <string name="annual_report_entry_desc">回顾这一年的曲库贡献、审核成果与成长里程碑，生成专属分享卡</string>
+    <string name="annual_report_entry_action">开启报告</string>
+    <string name="annual_report_loading_cache">正在检查本地年度快照…</string>
+    <string name="annual_report_loading_contrib">正在汇集 %1$d 年曲库贡献记录（已扫描 %2$d 条）…</string>
+    <string name="annual_report_loading_points">正在核对 %1$d 年积分流水…</string>
+    <string name="annual_report_loading_aggregate">正在编织你的年度共建故事…</string>
+    <string name="annual_report_error_title">未能生成年度报告</string>
+    <string name="annual_report_use_cache">查看上次缓存</string>
+    <string name="annual_report_close">关闭年度报告</string>
+    <string name="annual_report_play">继续自动播放</string>
+    <string name="annual_report_pause">暂停自动播放</string>
+    <string name="annual_report_regenerate">重新生成报告</string>
+    <string name="annual_report_final_edition">2026 终版报告</string>
+    <string name="annual_report_until_time">统计截至 %1$s</string>
+    <string name="annual_report_format_story">9:16 故事卡</string>
+    <string name="annual_report_format_square">1:1 总结卡</string>
+    <string name="annual_report_show_nickname">分享图显示昵称</string>
+    <string name="annual_report_privacy_note">默认隐藏昵称，绝不包含账号 ID、Cookie、积分余额或未验证排名</string>
+    <string name="annual_report_share_btn">分享图片</string>
+    <string name="annual_report_save_btn">保存图片</string>
+    <string name="annual_report_exporting">正在后台生成高清分享图…</string>
+    <string name="annual_report_export_failed">分享图生成失败：%1$s</string>
+    <string name="annual_report_saved_gallery">已保存到相册 Pictures/TuneWikite</string>
+    <string name="annual_report_saved_gallery_multi">已保存 %1$d 张分享卡到相册 Pictures/TuneWikite</string>
+    <string name="annual_report_orchestrate_modules">编排年度故事模块</string>
+    <string name="annual_report_saved_file">已保存年度报告图片</string>
+    <string name="annual_report_save_failed">保存图片失败：%1$s</string>
+    <string name="annual_report_share_confirm_title">确认分享年度报告</string>
+    <string name="annual_report_share_confirm_msg">将生成 %1$s PNG 图片并调用系统分享面板。图片仅包含你在本页确认的年度统计摘要，不含敏感账号数据。</string>
+    <string name="annual_report_share_confirm_go">确认分享</string>
+    <string name="annual_report_tap_hint">轻点左右切换 · 长按暂停 · 左右滑动翻页</string>
+    <string name="annual_report_csv_saved">已安全导出 %1$d 条年度贡献明细 CSV</string>
+    <string name="annual_report_csv_failed">导出 CSV 失败：%1$s</string>
+    <string name="annual_report_csv_no_details">本地明细索引尚未生成，请先刷新年度报告</string>
 </resources>

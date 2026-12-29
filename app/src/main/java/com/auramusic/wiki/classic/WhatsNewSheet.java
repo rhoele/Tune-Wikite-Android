@@ -126,6 +126,7 @@ final class WhatsNewSheet {
         BottomSheetDialog dialog = new BottomSheetDialog(activity);
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        SheetChrome.applyBottomInset(root, 16);
         dialog.getBehavior().setSkipCollapsed(true);
         dialog.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED);
 
@@ -148,16 +149,14 @@ final class WhatsNewSheet {
             primary.setOnClickListener(v -> {
                 HapticsManager.confirm(v);
                 WhatsNewCatalog.markSeen(activity);
-                AppearanceManager.setUiStyle(activity, AppearanceManager.UI_STYLE_COUI);
                 dialog.dismiss();
-                Intent toCoui = new Intent(activity,
-                        com.auramusic.wiki.classic.coui.CouiMainActivity.class);
-                toCoui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                activity.startActivity(toCoui);
-                activity.finish();
+                UiSwitchCoordinator.requestSwitchClassic(
+                        activity, AppearanceManager.UI_STYLE_COUI, null);
             });
         }
 
         dialog.show();
+        androidx.core.widget.NestedScrollView sv = root.findViewById(R.id.sv_whats_new);
+        SheetChrome.fitScrollHeightReserving(activity, root, sv, list, 0.85f, 0);
     }
 }

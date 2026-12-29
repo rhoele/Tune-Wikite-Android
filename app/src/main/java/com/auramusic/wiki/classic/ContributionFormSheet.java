@@ -59,33 +59,78 @@ final class ContributionFormSheet {
 
         SheetChrome.addDragHandle(activity, root);
 
+        int wDp = WindowLayoutMetrics.screenWidthDp(activity);
+        int hDp = WindowLayoutMetrics.screenHeightDp(activity);
+        boolean compactLand = WindowLayoutMetrics.isCompactLandscape(wDp, hDp);
+        boolean twoPane = WindowLayoutMetrics.useTwoPaneSheet(wDp, hDp);
+
         NestedScrollView scroll = new NestedScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 240)));
 
-        // 底部操作区固定在抽屉底部：不再跟着表单一起滚到底才能看到
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        actionsLp.topMargin = dp(activity, 4);
-        root.addView(actions, actionsLp);
 
-        buildHeader(activity, body, item);
-        buildBasicSection(activity, body, item);
-        buildContentSection(activity, body, item, dialog);
-        buildActions(activity, actions, dialog, item);
+        if (twoPane) {
+            int paneH = dp(activity, WindowLayoutMetrics.twoPaneSheetContentHeightDp(hDp, 96, 24, compactLand, 520));
+            LinearLayout twoPaneRow = new LinearLayout(activity);
+            twoPaneRow.setOrientation(LinearLayout.HORIZONTAL);
+            root.addView(twoPaneRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, paneH));
+
+            LinearLayout leftCol = new LinearLayout(activity);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.setPadding(0, 0, dp(activity, 12), 0);
+            NestedScrollView leftScroll = new NestedScrollView(activity);
+            leftScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            LinearLayout leftBody = new LinearLayout(activity);
+            leftBody.setOrientation(LinearLayout.VERTICAL);
+            leftScroll.addView(leftBody);
+            leftCol.addView(leftScroll, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            actionsLp.topMargin = dp(activity, 6);
+            leftCol.addView(actions, actionsLp);
+            twoPaneRow.addView(leftCol, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 0.43f));
+
+            View vDiv = new View(activity);
+            vDiv.setBackgroundColor(MaterialColors.getColor(
+                    vDiv, com.google.android.material.R.attr.colorOutlineVariant));
+            twoPaneRow.addView(vDiv, new LinearLayout.LayoutParams(
+                    Math.max(1, dp(activity, 1)), LinearLayout.LayoutParams.MATCH_PARENT));
+
+            scroll.setPadding(dp(activity, 12), 0, 0, 0);
+            twoPaneRow.addView(scroll, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 0.57f));
+
+            buildHeader(activity, leftBody, item);
+            buildBasicSection(activity, leftBody, item);
+            buildContentSection(activity, body, item, dialog);
+            buildActions(activity, actions, dialog, item);
+        } else {
+            root.addView(scroll, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 240)));
+            LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            actionsLp.topMargin = dp(activity, 4);
+            root.addView(actions, actionsLp);
+            buildHeader(activity, body, item);
+            buildBasicSection(activity, body, item);
+            buildContentSection(activity, body, item, dialog);
+            buildActions(activity, actions, dialog, item);
+        }
 
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
+        if (twoPane) {
+            behavior.setMaxWidth(dp(activity, WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp)));
+        }
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
-        // 键盘 / 手势条 Insets：底部按钮至少留出安全距离
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             int nav = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom;
@@ -93,10 +138,10 @@ final class ContributionFormSheet {
             return insets;
         });
         dialog.show();
-        // 后台静默预热已通过补充专辑的真实专辑 ID，保证后续播放/加歌单/外链秒开直达
         AlbumTargetResolver.prefetchAlbumIdAsync(activity, item, null);
-        // 滚动区 = 屏幕可用高度 - 顶部与底部固定区域，长表单也不会把按钮顶出抽屉
-        SheetChrome.fitScrollHeightReserving(activity, root, scroll, body, 0.92f, 200);
+        if (!twoPane) {
+            SheetChrome.fitScrollHeightReserving(activity, root, scroll, body, 0.92f, 200);
+        }
     }
 
     // ------------------------------------------------------------------

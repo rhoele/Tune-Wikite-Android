@@ -124,7 +124,7 @@ public final class SessionManager {
     }
 
     /**
-     * 清理账号维度的本地数据（审核收件箱、未通过原因归档、轮询去重集合）。
+     * 清理账号维度的本地数据（审核收件箱、批量收藏队列、未通过原因归档、轮询去重集合）。
      *
      * <p>只在「用户主动退出登录 / 切换账号」时调用。登录失效（401）同样会走
      * {@link #clear}，但那种情况下清空归档会让用户无故丢失历史记录，故不在这里触发。
@@ -132,7 +132,9 @@ public final class SessionManager {
     public static void clearAccountData(Context context) {
         try {
             AuditInbox.clearAll(context);
+            CollectionBatchStore.clearAll(context);
             RejectArchive.clearAll(context);
+            AnnualReportRepository.clearAll(context);
             MusicApiClient.clearAlbumSubscribedCache();
             prefs(context).edit().remove(WikiPrefs.KEY_DONE_IDS).apply();
         } catch (Exception ignored) {

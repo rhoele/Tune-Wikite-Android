@@ -21,6 +21,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,13 +57,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.auramusic.wiki.classic.coui.LocalPageBackdrop
 import com.auramusic.wiki.classic.coui.couiOfficialTouchMotion
+import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.ExpandMore
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -476,6 +481,7 @@ private fun CouiStatusSubTabChip(
     unselectedStyle: TextStyle,
     selectedBaseStyle: TextStyle,
     onClick: () -> Unit,
+    compact: Boolean = false,
 ) {
     val isDark = colors.isDark
     val accent = if (selected) statusAccentColor(status, colors) else Color.Unspecified
@@ -503,7 +509,7 @@ private fun CouiStatusSubTabChip(
 
     Row(
         modifier = Modifier
-            .height(34.dp)
+            .height(if (compact) 30.dp else 34.dp)
             .background(containerColor, CircleShape)
             .border(width = borderWidth, color = borderColor, shape = CircleShape)
             .clip(CircleShape)
@@ -512,7 +518,7 @@ private fun CouiStatusSubTabChip(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = if (compact) 10.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -593,6 +599,165 @@ private fun CompactActiveStatusPill(
             tint = accent,
             modifier = Modifier.size(14.dp),
         )
+    }
+}
+
+/**
+ * 宽屏 / 横屏双栏控制区专用的「贡献分类 + 审核状态」流式筛选卡片：
+ * 将全部 8 项贡献分类与 6 项审核状态一次性平铺呈现，免去窄栏内二次横向滑动，
+ * 且严格复用与单栏一致的语义色与触感反馈。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ContributionTwoPaneFilterCard(
+    selectedType: Int,
+    selectedStatus: Int?,
+    onSelectType: (Int) -> Unit,
+    onSelectStatus: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val colors = COUITheme.colorScheme
+    val textStyles = COUITheme.textStyles
+    val isDark = colors.isDark
+    val rawHaptic = rememberCouiHaptic()
+    val triggerSwitchHaptic = remember(context, rawHaptic) {
+        {
+            if (HapticsManager.sceneEnabled(context, WikiPrefs.KEY_HAPTIC_SCENE_NAV)) {
+                rawHaptic(CouiHapticEffect.Switch)
+            }
+        }
+    }
+
+    val solidSurface = remember(colors.background, colors.cardBackground, colors.backgroundElevatedWithCard, isDark) {
+        if (isDark) {
+            colors.backgroundElevatedWithCard.compositeOver(colors.background)
+        } else {
+            colors.cardBackground.compositeOver(colors.background)
+        }
+    }
+    val unselectedBg = remember(colors.container4, solidSurface, isDark) {
+        colors.container4.copy(alpha = if (isDark) 0.42f else 0.56f).compositeOver(solidSurface)
+    }
+    val unselectedBorder = remember(colors.divider, isDark) {
+        if (isDark) Color.White.copy(alpha = 0.08f) else colors.divider.copy(alpha = 0.45f)
+    }
+    val sectionStyle = remember(textStyles.bodyXS, colors.labelSecondary) {
+        textStyles.bodyXS.copy(fontWeight = FontWeight.SemiBold, color = colors.labelSecondary)
+    }
+    val chipUnselectedStyle = remember(textStyles.bodyXS, colors.labelSecondary) {
+        textStyles.bodyXS.copy(fontWeight = FontWeight.Medium, color = colors.labelSecondary)
+    }
+    val chipSelectedBaseStyle = remember(textStyles.bodyXS) {
+        textStyles.bodyXS.copy(fontWeight = FontWeight.SemiBold)
+    }
+    val typeSelectedBg = remember(colors.primary, solidSurface, isDark) {
+        colors.primary.copy(alpha = if (isDark) 0.24f else 0.14f).compositeOver(solidSurface)
+    }
+    val typeSelectedBorder = remember(colors.primary, isDark) {
+        colors.primary.copy(alpha = if (isDark) 0.56f else 0.38f)
+    }
+    val typeSelectedStyle = remember(chipSelectedBaseStyle, colors.primary) {
+        chipSelectedBaseStyle.copy(color = colors.primary)
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                text = stringResource(R.string.contrib_filter_type),
+                style = sectionStyle,
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (index in NetEaseWikiClient.TYPE_VALUES.indices) {
+                    val typeVal = NetEaseWikiClient.TYPE_VALUES[index]
+                    val selected = selectedType == typeVal
+                    Row(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .background(if (selected) typeSelectedBg else unselectedBg, CircleShape)
+                            .border(
+                                width = if (selected) 1.dp else 0.75.dp,
+                                color = if (selected) typeSelectedBorder else unselectedBorder,
+                                shape = CircleShape,
+                            )
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    triggerSwitchHaptic()
+                                    onSelectType(typeVal)
+                                },
+                            )
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        BasicText(
+                            text = NetEaseWikiClient.TYPE_LABELS[index],
+                            style = if (selected) typeSelectedStyle else chipUnselectedStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(
+                        if (isDark) Color.White.copy(alpha = 0.10f) else colors.divider.copy(alpha = 0.48f),
+                    ),
+            )
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = stringResource(R.string.contrib_filter_status),
+                style = sectionStyle,
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (index in NetEaseWikiClient.STATUS_VALUES.indices) {
+                    val statusVal = NetEaseWikiClient.STATUS_VALUES[index]
+                    val selected = selectedStatus == statusVal
+                    CouiStatusSubTabChip(
+                        label = NetEaseWikiClient.STATUS_LABELS[index],
+                        status = statusVal,
+                        selected = selected,
+                        pinned = false,
+                        colors = colors,
+                        solidSurface = solidSurface,
+                        unselectedBg = unselectedBg,
+                        unselectedBorder = unselectedBorder,
+                        unselectedStyle = chipUnselectedStyle,
+                        selectedBaseStyle = chipSelectedBaseStyle,
+                        compact = true,
+                        onClick = {
+                            triggerSwitchHaptic()
+                            onSelectStatus(statusVal)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

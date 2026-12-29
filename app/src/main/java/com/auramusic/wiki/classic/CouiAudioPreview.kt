@@ -33,12 +33,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -365,9 +369,16 @@ internal fun CouiAudioPreviewSheet(
         }
     }
 
+    val useTwoPaneSheet = com.auramusic.wiki.classic.coui.couiUseTwoPaneSheet()
+    val audioSheetMaxW = if (useTwoPaneSheet) {
+        com.auramusic.wiki.classic.coui.couiTwoPaneSheetMaxWidth()
+    } else {
+        com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
+    }
     CouiBottomSheet(
         show = show,
         title = stringResource(R.string.audio_title),
+        sheetMaxWidth = audioSheetMaxW,
         startAction = if (onMinimize != null) {
             {
                 CouiCircleIconButton(
@@ -424,18 +435,7 @@ internal fun CouiAudioPreviewSheet(
         }
         val compactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
         val sheetScroll = androidx.compose.foundation.rememberScrollState()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned { colCoords ->
-                    sheetColumnCoords = colCoords
-                    emitCoverBottomOffset()
-                }
-                .navigationBarsPadding()
-                .then(if (compactLand) Modifier.verticalScroll(sheetScroll) else Modifier)
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 16.dp),
-        ) {
+        val playerPaneContent: @Composable ColumnScope.() -> Unit = {
             // 最小化与关闭圆钮移至抽屉顶栏 startAction/endAction，释放完整行宽供长曲名与艺人名完整展示
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CouiCoverThumb(
@@ -443,6 +443,9 @@ internal fun CouiAudioPreviewSheet(
                     size = 64.dp,
                     corner = 16.dp,
                     preloadedBitmap = sharedCoverBitmap,
+                    contentDescription = current?.name?.takeIf { it.isNotBlank() }
+                        ?.let { stringResource(R.string.a11y_song_cover, it) }
+                        ?: stringResource(R.string.a11y_cover_art),
                     modifier = Modifier
                         .onGloballyPositioned { coords ->
                             // r57：统一使用 positionOnScreen 坐标系与跨窗顶层形变层像素级对齐；
@@ -886,7 +889,8 @@ internal fun CouiAudioPreviewSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+        }
+        val queuePaneContent: @Composable ColumnScope.(Boolean) -> Unit = { fullPaneHeight ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -921,15 +925,7 @@ internal fun CouiAudioPreviewSheet(
                     )
                 }
             }
-            val queueListState = rememberLazyListState()
-            LazyColumn(
-                state = queueListState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = if (compactLand) 156.dp else 240.dp)
-                    .couiSheetFadingEdges(queueListState),
-            ) {
-                itemsIndexed(queue) { index, track ->
+            val queueRowContent: @Composable (Int, AudioPreviewController.Track) -> Unit = { index, track ->
                     if (index > 0) HorizontalDivider(color = colors.divider)
                     val selected = index == controller.index()
                     val checked = selectedIndices.contains(index)
@@ -1024,6 +1020,95 @@ internal fun CouiAudioPreviewSheet(
                         }
                     }
                 }
+            if (fullPaneHeight) {
+                val queueListState = rememberLazyListState()
+                LazyColumn(
+                    state = queueListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .couiSheetFadingEdges(queueListState),
+                ) {
+                    itemsIndexed(queue) { index, track ->
+                        queueRowContent(index, track)
+                    }
+                }
+            } else if (compactLand) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    queue.forEachIndexed { index, track ->
+                        queueRowContent(index, track)
+                    }
+                }
+            } else {
+                val queueListState = rememberLazyListState()
+                LazyColumn(
+                    state = queueListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .couiSheetFadingEdges(queueListState),
+                ) {
+                    itemsIndexed(queue) { index, track ->
+                        queueRowContent(index, track)
+                    }
+                }
+            }
+        }
+
+        if (useTwoPaneSheet) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { colCoords ->
+                        sheetColumnCoords = colCoords
+                        emitCoverBottomOffset()
+                    }
+                    .navigationBarsPadding()
+                    .height(com.auramusic.wiki.classic.coui.couiTwoPaneSheetContentHeight(104.dp, 24.dp, 460.dp))
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp),
+            ) {
+                val leftW = com.auramusic.wiki.classic.coui.couiAudioSheetLeftWeight(audioSheetMaxW)
+                Column(
+                    modifier = Modifier
+                        .weight(leftW)
+                        .fillMaxHeight()
+                        .verticalScroll(sheetScroll)
+                        .padding(end = 12.dp),
+                ) {
+                    playerPaneContent()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(0.75.dp)
+                        .background(colors.divider),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight((1f - leftW).coerceAtLeast(0.45f))
+                        .fillMaxHeight()
+                        .padding(start = 12.dp),
+                ) {
+                    queuePaneContent(true)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { colCoords ->
+                        sheetColumnCoords = colCoords
+                        emitCoverBottomOffset()
+                    }
+                    .navigationBarsPadding()
+                    .then(if (compactLand) Modifier.verticalScroll(sheetScroll) else Modifier)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 16.dp),
+            ) {
+                playerPaneContent()
+                Spacer(Modifier.height(14.dp))
+                queuePaneContent(false)
             }
         }
     }
@@ -1266,6 +1351,10 @@ internal fun CouiFloatingAudioMiniCover(
     val duration = controller.durationMs().coerceAtLeast(0)
     val position = controller.positionMs().coerceAtLeast(0)
     val progress = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val layoutDir = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val safeBars = WindowInsets.displayCutout.union(WindowInsets.navigationBars).asPaddingValues()
+    val safeLeftPx = with(density) { safeBars.calculateLeftPadding(layoutDir).toPx() }
+    val safeRightPx = with(density) { safeBars.calculateRightPadding(layoutDir).toPx() }
     val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
     val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
     val interactiveNow = visible && !morphing
@@ -1305,28 +1394,58 @@ internal fun CouiFloatingAudioMiniCover(
         val containerPx = with(density) { outerDp.toPx() }
         val marginPx = with(density) { marginDp.toPx() }
         val padPx = with(density) { 5.dp.toPx() }
-        val leftX = marginPx
-        val rightX = (maxW - containerPx - marginPx).coerceAtLeast(leftX)
-        val minY = (statusTopPx + with(density) { 10.dp.toPx() }).coerceAtLeast(marginPx)
         val extraBottomPx = bottomClearancePx.coerceAtLeast(0f)
-        val maxY = (maxH - containerPx - navBottomPx - extraBottomPx - with(density) { 10.dp.toPx() }).coerceAtLeast(minY)
+        val dockBounds = WindowLayoutMetrics.computeFloatingDockPosition(
+            maxW,
+            maxH,
+            containerPx,
+            marginPx,
+            safeLeftPx,
+            safeRightPx,
+            statusTopPx,
+            navBottomPx,
+            extraBottomPx,
+            WikiPrefs.miniPlayerOnRight(context),
+            WikiPrefs.miniPlayerYFraction(context),
+            0f,
+            0f,
+            false,
+            false,
+        )
+        val leftX = dockBounds[2]
+        val rightX = dockBounds[3]
+        val minY = dockBounds[4]
+        val maxY = dockBounds[5]
 
         var initialized by remember { mutableStateOf(false) }
-        val offsetX = remember { Animatable(rightX) }
-        val offsetY = remember { Animatable((maxH * 0.68f).coerceIn(minY, maxY)) }
+        var lastWindowW by remember { mutableFloatStateOf(0f) }
+        val offsetX = remember { Animatable(dockBounds[0]) }
+        val offsetY = remember { Animatable(dockBounds[1]) }
 
-        LaunchedEffect(maxW, maxH, minY, maxY) {
+        LaunchedEffect(maxW, maxH, safeLeftPx, safeRightPx, minY, maxY) {
             if (maxW > 0f && maxH > 0f) {
-                if (!initialized) {
-                    val onRight = WikiPrefs.miniPlayerOnRight(context)
-                    val yFrac = WikiPrefs.miniPlayerYFraction(context)
-                    offsetX.snapTo(if (onRight) rightX else leftX)
-                    offsetY.snapTo((maxH * yFrac).coerceIn(minY, maxY))
-                    initialized = true
-                } else {
-                    offsetX.snapTo(offsetX.value.coerceIn(leftX, rightX))
-                    offsetY.snapTo(offsetY.value.coerceIn(minY, maxY))
-                }
+                val widthChanged = initialized && kotlin.math.abs(maxW - lastWindowW) > 24f
+                val target = WindowLayoutMetrics.computeFloatingDockPosition(
+                    maxW,
+                    maxH,
+                    containerPx,
+                    marginPx,
+                    safeLeftPx,
+                    safeRightPx,
+                    statusTopPx,
+                    navBottomPx,
+                    extraBottomPx,
+                    WikiPrefs.miniPlayerOnRight(context),
+                    WikiPrefs.miniPlayerYFraction(context),
+                    offsetX.value,
+                    offsetY.value,
+                    initialized,
+                    widthChanged,
+                )
+                offsetX.snapTo(target[0])
+                offsetY.snapTo(target[1])
+                initialized = true
+                lastWindowW = maxW
                 onDockBoundsChanged?.invoke(
                     Offset(offsetX.value + padPx, offsetY.value + padPx),
                     bubblePx,
@@ -1852,6 +1971,40 @@ internal fun audioRequestLayoutSignature(request: AudioPreviewRequest?): String 
 }
 
 @androidx.compose.runtime.Stable
+/**
+ * 进程级 COUI 音频会话镜像：在横竖屏旋转 / 窗口尺寸变更导致 Activity 重建时保留活跃请求与最小化态，
+ * 避免单例播放器继续出声而界面上的悬浮球/抽屉丢失。
+ */
+internal object CouiAudioSessionMirror {
+    @Volatile
+    var request: AudioPreviewRequest? = null
+        private set
+
+    @Volatile
+    var minimized: Boolean = false
+        private set
+
+    fun sync(req: AudioPreviewRequest?, min: Boolean) {
+        request = req
+        minimized = if (req == null) false else min
+    }
+
+    fun restoreIfActive(context: android.content.Context): AudioPreviewRequest? {
+        val req = request ?: return null
+        val ctrl = AudioPreviewController.get(context)
+        if (ctrl.current() == null && ctrl.queue().isEmpty()) {
+            clear()
+            return null
+        }
+        return req
+    }
+
+    fun clear() {
+        request = null
+        minimized = false
+    }
+}
+
 internal class CouiAudioShellState(
     audioRequest: AudioPreviewRequest?,
     minimized: Boolean,

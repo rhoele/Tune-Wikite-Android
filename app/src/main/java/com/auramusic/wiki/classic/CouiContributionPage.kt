@@ -25,7 +25,9 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,7 +44,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -77,6 +81,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -86,6 +91,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
@@ -926,6 +933,8 @@ class ContributionChromeState {
     var isFilterPinned by mutableStateOf(false)
     var statusRowCollapsed by mutableStateOf(false)
     var showPagePicker by mutableStateOf(false)
+    /** 宽屏双栏左控栏宽度：供外层 CouiMainShell 将悬浮分页胶囊严格居中在右侧卡片区正下方。 */
+    var twoPaneLeftOffsetDp by mutableStateOf(0.dp)
     // 吸顶筛选栏两层的稳态测量高度，供 UnifiedTopAppBarGlow 按离散档位更新高度，避免副标签栏动画期间逐帧重建 Vulkan 模糊层
     var pinnedPrimaryHeightPx by mutableIntStateOf(0)
     var pinnedStatusHeightPx by mutableIntStateOf(0)
@@ -948,6 +957,7 @@ internal fun CouiContributionPage(
     scope: CouiPageContentScope,
     holder: ContributionUiStateHolder,
     listState: LazyListState,
+    leftListState: LazyListState = rememberLazyListState(),
     snackbarHostState: io.github.suqi8.coui.kmp.basic.SnackbarHostState,
     chromeState: ContributionChromeState = remember { ContributionChromeState() },
     onOpenAudioPreview: ((AudioPreviewRequest) -> Unit)? = null,
@@ -955,10 +965,20 @@ internal fun CouiContributionPage(
     val context = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
+    val useTwoPane = com.auramusic.wiki.classic.coui.couiUseTwoPane()
+    var twoPaneRightTwoCol by remember { mutableStateOf(false) }
+    LaunchedEffect(useTwoPane) {
+        if (useTwoPane) {
+            chromeState.isFilterPinned = false
+        } else {
+            chromeState.twoPaneLeftOffsetDp = 0.dp
+            twoPaneRightTwoCol = false
+        }
+    }
     LaunchedEffect(Unit) { holder.ensureLoaded(context) }
     // 使用 snapshotFlow 监听滚动起止，杜绝组合期读取 isScrollInProgress 导致每次起滑/停滑触发整页重组
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+    LaunchedEffect(listState, leftListState) {
+        snapshotFlow { listState.isScrollInProgress || leftListState.isScrollInProgress }.collect { scrolling ->
             if (scrolling) focusManager.clearFocus()
         }
     }
@@ -1227,21 +1247,26 @@ internal fun CouiContributionPage(
 
     // 定位跳转：一次性消费 focusTargetKey；远距离先预跳到目标附近再短距顺滑滚入，
     // 彻底消除跨十余张卡片触发大面积封面解码与模糊重建掉帧，且滚动静止后再播脉冲强调。
+    val isWideContrib = com.auramusic.wiki.classic.coui.couiContributionColumns() >= 2
     val focusDensity = androidx.compose.ui.platform.LocalDensity.current
-    LaunchedEffect(holder.focusTargetToken, holder.items) {
+    LaunchedEffect(holder.focusTargetToken, holder.items, useTwoPane, isWideContrib, twoPaneRightTwoCol) {
         val targetKey = holder.focusTargetKey ?: return@LaunchedEffect
         val itemIdx = holder.items.indexOfFirst { it.stableKey() == targetKey }
         if (itemIdx >= 0) {
             val consumedKey = holder.consumeFocusTarget() ?: return@LaunchedEffect
-            val lazyIdx = filterHeaderIndex + 1 + itemIdx
-            val safeTopOffsetPx = with(focusDensity) { 104.dp.roundToPx() }
+            val activeTwoCol = if (useTwoPane) twoPaneRightTwoCol else isWideContrib
+            val rowIdx = if (activeTwoCol) itemIdx / 2 else itemIdx
+            val totalRows = if (activeTwoCol) (holder.items.size + 1) / 2 else holder.items.size
+            val lazyIdx = if (useTwoPane) rowIdx else filterHeaderIndex + 1 + rowIdx
+            val maxIdx = (if (useTwoPane) totalRows - 1 else filterHeaderIndex + totalRows).coerceAtLeast(0)
+            val safeTopOffsetPx = with(focusDensity) { (if (useTwoPane) 16.dp else 104.dp).roundToPx() }
             chromeState.statusRowCollapsed = false
             val currentFirst = listState.firstVisibleItemIndex
             if (abs(lazyIdx - currentFirst) > 5) {
                 val jumpIdx = if (lazyIdx > currentFirst) {
                     (lazyIdx - 3).coerceAtLeast(0)
                 } else {
-                    (lazyIdx + 3).coerceAtMost((filterHeaderIndex + holder.items.size).coerceAtLeast(0))
+                    (lazyIdx + 3).coerceAtMost(maxIdx)
                 }
                 listState.scrollToItem(index = jumpIdx, scrollOffset = 0)
             }
@@ -1254,7 +1279,7 @@ internal fun CouiContributionPage(
     val chipsShowPx = with(density) { 36.dp.toPx() }
     val itemStepPx = with(density) { 48.dp.toPx() }
     val topExtraPadPx = with(density) { 12.dp.roundToPx() }
-    LaunchedEffect(listState, filterHeaderIndex, chipsHidePx, chipsShowPx, topExtraPadPx) {
+    LaunchedEffect(listState, useTwoPane, filterHeaderIndex, chipsHidePx, chipsShowPx, topExtraPadPx) {
         var prevIndex = listState.firstVisibleItemIndex
         var prevOffset = listState.firstVisibleItemScrollOffset
         var accumDown = 0f
@@ -1262,8 +1287,9 @@ internal fun CouiContributionPage(
         snapshotFlow {
             val firstIdx = listState.firstVisibleItemIndex
             val firstOff = listState.firstVisibleItemScrollOffset
-            // 已滚过筛选栏后无需每帧扫描 visibleItemsInfo，降低滚动期间主线程分配与遍历开销
-            val pinned = if (firstIdx > filterHeaderIndex) {
+            val pinned = if (useTwoPane) {
+                false
+            } else if (firstIdx > filterHeaderIndex) {
                 true
             } else {
                 val headerItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "filter_header" }
@@ -1280,7 +1306,8 @@ internal fun CouiContributionPage(
             if (chromeState.isFilterPinned != pinned) {
                 chromeState.isFilterPinned = pinned
             }
-            if (!pinned) {
+            val allowAutoHide = if (useTwoPane) (idx > 0 || off > topExtraPadPx) else pinned
+            if (!allowAutoHide) {
                 if (chromeState.statusRowCollapsed) chromeState.statusRowCollapsed = false
                 accumDown = 0f
                 accumUp = 0f
@@ -1314,100 +1341,7 @@ internal fun CouiContributionPage(
     // 原版用 SwipeRefreshLayout 下拉刷新：这里用 COUI 的 PullToRefresh 还原同一手势，
     // 拖动反馈 / 刷新进度 / 完成后收起都由组件负责，不再在顶栏额外放刷新按钮。
     // 页面选择器已提升至 CouiMainShell 的 bottomBar（layerBackdrop 外），获取真实 COUI 17 模糊材质。
-    Box(Modifier.fillMaxSize()) {
-        val pullState = rememberPullToRefreshState()
-        val listContentAlpha = animateFloatAsState(
-            targetValue = if (holder.loading && !holder.refreshing && holder.items.isNotEmpty()) 0.62f else 1f,
-            animationSpec = tween(durationMillis = 180),
-            label = "contribListAlpha",
-        )
-        val isWideContrib = com.auramusic.wiki.classic.coui.isWideWindow()
-        PullToRefresh(
-            isRefreshing = holder.refreshing,
-            onRefresh = { holder.refresh(context) },
-            modifier = Modifier.fillMaxSize(),
-            pullToRefreshState = pullState,
-        ) {
-            Box(Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .then(if (isWideContrib) Modifier.widthIn(max = 960.dp) else Modifier)
-                    .couiPageScroll(scope)
-                    .graphicsLayer { alpha = listContentAlpha.value },
-                // 页面选择器悬浮在底栏之上，额外留出它的 50dp + 8dp 间距 + 14dp 呼吸感，
-                // 保证最后一张卡片不会被选择器或底栏遮挡；使用懒读 PaddingValues 避免滚动时每帧整页重组。
-                contentPadding = rememberExtraBottomPadding(scope.contentPadding, 72.dp),
-                flingBehavior = rememberCOUIFlingBehavior(),
-            ) {
-        if (showTransport) {
-            item(key = "transport") {
-                TransportCard(holder, context)
-            }
-        }
-
-        if (showAccount) {
-            item(key = "account") {
-                AccountCard(
-                    holder = holder,
-                    onAction = {
-                        context.startActivity(android.content.Intent(context, LoginActivity::class.java))
-                    },
-                    onLogoutRequest = { confirmLogout = true },
-                )
-            }
-        }
-
-        if (showSearch) {
-            item(key = "search") {
-                if (compactSearch) {
-                    CompactSearchRow(
-                        holder = holder,
-                        onPickDate = {
-                            pendingFrom = holder.dateFrom
-                            datePickValue = dateValueOf(holder.dateFrom)
-                            datePickStage = 1
-                        },
-                        onSearch = { holder.applySearch(context) },
-                        onReset = { holder.resetSearch(context) },
-                    )
-                } else {
-                    SearchCard(
-                        holder = holder,
-                        onPickDate = {
-                            pendingFrom = holder.dateFrom
-                            datePickValue = dateValueOf(holder.dateFrom)
-                            datePickStage = 1
-                        },
-                        onSearch = { holder.applySearch(context) },
-                        onReset = { holder.resetSearch(context) },
-                    )
-                }
-            }
-        }
-
-        item(key = "filter_header") {
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    // 吸顶后由最顶层 topOverlay（位于 TopAppBarGlow 之上、layerBackdrop 之外）接管，
-                    // 此处隐去避免重影，同时保持列表项高度稳定不跳动。
-                    alpha = if (chromeState.isFilterPinned) 0f else 1f
-                },
-            ) {
-                ContributionFilterBar(
-                    selectedType = holder.type,
-                    selectedStatus = holder.status,
-                    showStatusRow = true,
-                    pinned = false,
-                    typeScrollState = chromeState.inlineTypeScrollState,
-                    statusScrollState = chromeState.inlineStatusScrollState,
-                    onSelectType = { holder.selectType(context, it) },
-                    onSelectStatus = { holder.selectStatus(context, it) },
-                )
-            }
-        }
-
+    val renderContributionFeed: LazyListScope.(Boolean) -> Unit = { twoColCards ->
         when {
             holder.notLoggedIn -> item(key = "not_logged_in") {
                 EmptyState(
@@ -1464,11 +1398,11 @@ internal fun CouiContributionPage(
                 EmptyState(
                     title = stringResource(
                         if (searchingEmpty) R.string.contrib_search_empty_title
-                        else R.string.contrib_empty_title
+                        else R.string.contrib_empty_title,
                     ),
                     subtitle = stringResource(
                         if (searchingEmpty) R.string.contrib_search_empty_desc
-                        else R.string.contrib_empty_desc
+                        else R.string.contrib_empty_desc,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1476,7 +1410,7 @@ internal fun CouiContributionPage(
                 )
             }
 
-            else -> if (!isWideContrib) {
+            else -> if (!twoColCards) {
                 itemsIndexed(
                     stableItems,
                     // key 里带上条目自身真实类型：不同筛选条件下同一记录不会被复用成旧类型的卡片
@@ -1518,7 +1452,7 @@ internal fun CouiContributionPage(
                             .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
-                        Box(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).clipToBounds()) {
                             val leftKey = left.stableKey
                             val leftPulsing = holder.pulseKey == leftKey
                             ContributionCard(
@@ -1539,7 +1473,7 @@ internal fun CouiContributionPage(
                                 onOpenComment = onOpenCommentCard,
                             )
                         }
-                        Box(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).clipToBounds()) {
                             if (right != null) {
                                 val rightKey = right.stableKey
                                 val rightPulsing = holder.pulseKey == rightKey
@@ -1566,8 +1500,222 @@ internal fun CouiContributionPage(
                 }
             }
         }
-        }
-        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        val pullState = rememberPullToRefreshState()
+        val listContentAlpha = animateFloatAsState(
+            targetValue = if (holder.loading && !holder.refreshing && holder.items.isNotEmpty()) 0.62f else 1f,
+            animationSpec = tween(durationMillis = 180),
+            label = "contribListAlpha",
+        )
+        if (useTwoPane) {
+            val leftPanePadding = remember(scope.contentPadding) {
+                SplitPaneContentPadding(scope.contentPadding, keepStart = true, keepEnd = false, extraBottom = 16.dp)
+            }
+            val rightPanePadding = remember(scope.contentPadding) {
+                SplitPaneContentPadding(scope.contentPadding, keepStart = false, keepEnd = true, extraBottom = 72.dp)
+            }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val rowMaxW = minOf(maxWidth, 1240.dp)
+                val leftW = com.auramusic.wiki.classic.coui.couiContribTwoPaneLeftWidth(rowMaxW.value.toInt())
+                val rightW = (rowMaxW - leftW).coerceAtLeast(240.dp)
+                val rightTwoCol = rightW >= 600.dp
+                LaunchedEffect(leftW, rightTwoCol) {
+                    chromeState.twoPaneLeftOffsetDp = leftW
+                    twoPaneRightTwoCol = rightTwoCol
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = 1240.dp)
+                        .fillMaxSize(),
+                ) {
+                    LazyColumn(
+                        state = leftListState,
+                        modifier = Modifier
+                            .width(leftW)
+                            .fillMaxHeight()
+                            .couiPageScroll(scope),
+                        contentPadding = leftPanePadding,
+                        flingBehavior = rememberCOUIFlingBehavior(),
+                    ) {
+                        if (showTransport) {
+                            item(key = "transport_2p") {
+                                TransportCard(holder, context, compactPane = true)
+                            }
+                        }
+                        if (showAccount) {
+                            item(key = "account_2p") {
+                                AccountCard(
+                                    holder = holder,
+                                    onAction = {
+                                        context.startActivity(android.content.Intent(context, LoginActivity::class.java))
+                                    },
+                                    onLogoutRequest = { confirmLogout = true },
+                                    compactPane = true,
+                                )
+                            }
+                        }
+                        if (showSearch) {
+                            item(key = "search_2p") {
+                                if (compactSearch) {
+                                    CompactSearchRow(
+                                        holder = holder,
+                                        onPickDate = {
+                                            pendingFrom = holder.dateFrom
+                                            datePickValue = dateValueOf(holder.dateFrom)
+                                            datePickStage = 1
+                                        },
+                                        onSearch = { holder.applySearch(context) },
+                                        onReset = { holder.resetSearch(context) },
+                                        compactPane = true,
+                                    )
+                                } else {
+                                    SearchCard(
+                                        holder = holder,
+                                        onPickDate = {
+                                            pendingFrom = holder.dateFrom
+                                            datePickValue = dateValueOf(holder.dateFrom)
+                                            datePickStage = 1
+                                        },
+                                        onSearch = { holder.applySearch(context) },
+                                        onReset = { holder.resetSearch(context) },
+                                        compactPane = true,
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "filter_2p") {
+                            ContributionTwoPaneFilterCard(
+                                selectedType = holder.type,
+                                selectedStatus = holder.status,
+                                onSelectType = { holder.selectType(context, it) },
+                                onSelectStatus = { holder.selectStatus(context, it) },
+                            )
+                        }
+                    }
+
+                    PullToRefresh(
+                        isRefreshing = holder.refreshing,
+                        onRefresh = { holder.refresh(context) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        pullToRefreshState = pullState,
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .couiPageScroll(scope)
+                                .graphicsLayer { alpha = listContentAlpha.value },
+                            contentPadding = rightPanePadding,
+                            flingBehavior = rememberCOUIFlingBehavior(),
+                        ) {
+                            renderContributionFeed(rightTwoCol)
+                        }
+                    }
+                }
+            }
+        } else {
+            val contribMaxW = com.auramusic.wiki.classic.coui.couiGridMaxWidth()
+            PullToRefresh(
+                isRefreshing = holder.refreshing,
+                onRefresh = { holder.refresh(context) },
+                modifier = Modifier.fillMaxSize(),
+                pullToRefreshState = pullState,
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .then(
+                                if (contribMaxW != androidx.compose.ui.unit.Dp.Unspecified) {
+                                    Modifier.widthIn(max = contribMaxW)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .couiPageScroll(scope)
+                            .graphicsLayer { alpha = listContentAlpha.value },
+                        // 页面选择器悬浮在底栏之上，额外留出它的 50dp + 8dp 间距 + 14dp 呼吸感，
+                        // 保证最后一张卡片不会被选择器或底栏遮挡；使用懒读 PaddingValues 避免滚动时每帧整页重组。
+                        contentPadding = rememberExtraBottomPadding(scope.contentPadding, 72.dp),
+                        flingBehavior = rememberCOUIFlingBehavior(),
+                    ) {
+                        if (showTransport) {
+                            item(key = "transport") {
+                                TransportCard(holder, context)
+                            }
+                        }
+
+                        if (showAccount) {
+                            item(key = "account") {
+                                AccountCard(
+                                    holder = holder,
+                                    onAction = {
+                                        context.startActivity(android.content.Intent(context, LoginActivity::class.java))
+                                    },
+                                    onLogoutRequest = { confirmLogout = true },
+                                )
+                            }
+                        }
+
+                        if (showSearch) {
+                            item(key = "search") {
+                                if (compactSearch) {
+                                    CompactSearchRow(
+                                        holder = holder,
+                                        onPickDate = {
+                                            pendingFrom = holder.dateFrom
+                                            datePickValue = dateValueOf(holder.dateFrom)
+                                            datePickStage = 1
+                                        },
+                                        onSearch = { holder.applySearch(context) },
+                                        onReset = { holder.resetSearch(context) },
+                                    )
+                                } else {
+                                    SearchCard(
+                                        holder = holder,
+                                        onPickDate = {
+                                            pendingFrom = holder.dateFrom
+                                            datePickValue = dateValueOf(holder.dateFrom)
+                                            datePickStage = 1
+                                        },
+                                        onSearch = { holder.applySearch(context) },
+                                        onReset = { holder.resetSearch(context) },
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "filter_header") {
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    // 吸顶后由最顶层 topOverlay（位于 TopAppBarGlow 之上、layerBackdrop 之外）接管，
+                                    // 此处隐去避免重影，同时保持列表项高度稳定不跳动。
+                                    alpha = if (chromeState.isFilterPinned) 0f else 1f
+                                },
+                            ) {
+                                ContributionFilterBar(
+                                    selectedType = holder.type,
+                                    selectedStatus = holder.status,
+                                    showStatusRow = true,
+                                    pinned = false,
+                                    typeScrollState = chromeState.inlineTypeScrollState,
+                                    statusScrollState = chromeState.inlineStatusScrollState,
+                                    onSelectType = { holder.selectType(context, it) },
+                                    onSelectStatus = { holder.selectStatus(context, it) },
+                                )
+                            }
+                        }
+
+                        renderContributionFeed(isWideContrib)
+                    }
+                }
+            }
         }
     }
 
@@ -1697,10 +1845,11 @@ internal fun CouiContributionPage(
         ) {
             items(holder.totalPages) { index ->
                 val pageNo = index + 1
-                val selected = pageNo == holder.page
+                val isPageSelected = pageNo == holder.page
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { this.selected = isPageSelected }
                         .clickable {
                             chromeState.showPagePicker = false
                             holder.goToPage(context, pageNo)
@@ -1711,10 +1860,10 @@ internal fun CouiContributionPage(
                     Text(
                         text = context.getString(R.string.contrib_page_current, pageNo),
                         style = COUITheme.textStyles.bodyL,
-                        color = if (selected) pickerColors.primary else pickerColors.labelPrimary,
+                        color = if (isPageSelected) pickerColors.primary else pickerColors.labelPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    if (selected) {
+                    if (isPageSelected) {
                         Icon(
                             imageVector = COUIIcons.Ok,
                             contentDescription = null,
@@ -1871,16 +2020,42 @@ internal fun CouiContributionPage(
     }
 }
 
+@Stable
+private class SplitPaneContentPadding(
+    private val base: PaddingValues,
+    private val keepStart: Boolean,
+    private val keepEnd: Boolean,
+    private val extraBottom: Dp,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = when (layoutDirection) {
+        LayoutDirection.Ltr -> if (keepStart) base.calculateLeftPadding(layoutDirection) else 0.dp
+        LayoutDirection.Rtl -> if (keepEnd) base.calculateLeftPadding(layoutDirection) else 0.dp
+    }
+
+    override fun calculateTopPadding(): Dp = base.calculateTopPadding()
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = when (layoutDirection) {
+        LayoutDirection.Ltr -> if (keepEnd) base.calculateRightPadding(layoutDirection) else 0.dp
+        LayoutDirection.Rtl -> if (keepStart) base.calculateRightPadding(layoutDirection) else 0.dp
+    }
+
+    override fun calculateBottomPadding(): Dp = base.calculateBottomPadding() + extraBottom
+}
+
 /** 接口通道（原版：自动 / App eapi / 网页 weapi 单选）。 */
 @Composable
-private fun TransportCard(holder: ContributionUiStateHolder, context: Context) {
+private fun TransportCard(
+    holder: ContributionUiStateHolder,
+    context: Context,
+    compactPane: Boolean = false,
+) {
     Column {
         PreferenceCategory(title = stringResource(R.string.contrib_transport_title))
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 12.dp),
+                .padding(horizontal = if (compactPane) 12.dp else 16.dp)
+                .padding(bottom = if (compactPane) 8.dp else 12.dp),
         ) {
             CardListGroup {
                 TransportMode.values().forEach { mode ->
@@ -1908,37 +2083,41 @@ private fun AccountCard(
     holder: ContributionUiStateHolder,
     onAction: () -> Unit,
     onLogoutRequest: () -> Unit,
+    compactPane: Boolean = false,
 ) {
+    val avatarSize = if (compactPane) 40.dp else 48.dp
     Column {
-        Text(
-            text = stringResource(R.string.contrib_account_title),
-            style = COUITheme.textStyles.headlineXS,
-            color = COUITheme.colorScheme.labelPrimary,
-            modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp),
-        )
+        if (!compactPane) {
+            Text(
+                text = stringResource(R.string.contrib_account_title),
+                style = COUITheme.textStyles.headlineXS,
+                color = COUITheme.colorScheme.labelPrimary,
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp),
+            )
+        }
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 12.dp),
+                .padding(horizontal = if (compactPane) 12.dp else 16.dp)
+                .padding(bottom = if (compactPane) 8.dp else 12.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(if (compactPane) 12.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (holder.loggedIn && holder.accountAvatar.isNotEmpty()) {
-                    CouiCoverThumb(url = holder.accountAvatar, size = 48.dp, corner = 24.dp)
+                    CouiCoverThumb(url = holder.accountAvatar, size = avatarSize, corner = avatarSize / 2)
                 } else {
                     Icon(
                         imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Account,
                         contentDescription = null,
                         tint = COUITheme.colorScheme.labelTertiary,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(avatarSize),
                     )
                 }
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(if (compactPane) 10.dp else 16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = holder.accountName.ifBlank {
@@ -1947,8 +2126,10 @@ private fun AccountCard(
                                 else R.string.login_not_logged_in,
                             )
                         },
-                        style = COUITheme.textStyles.bodyL,
+                        style = if (compactPane) COUITheme.textStyles.bodyM else COUITheme.textStyles.bodyL,
                         color = COUITheme.colorScheme.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -1957,19 +2138,23 @@ private fun AccountCard(
                         } else {
                             stringResource(R.string.contrib_uid_none)
                         },
-                        style = COUITheme.textStyles.bodyS,
+                        style = if (compactPane) COUITheme.textStyles.bodyXS else COUITheme.textStyles.bodyS,
                         color = COUITheme.colorScheme.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     holder.statsText?.let { stats ->
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = stats,
-                            style = COUITheme.textStyles.bodyS,
+                            style = if (compactPane) COUITheme.textStyles.bodyXS else COUITheme.textStyles.bodyS,
                             color = COUITheme.colorScheme.labelTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(if (compactPane) 6.dp else 8.dp))
                 PageActionButton(
                     text = stringResource(
                         if (holder.loggedIn) R.string.login_logout else R.string.login_cookie_submit,
@@ -1990,15 +2175,19 @@ private fun CompactSearchRow(
     onPickDate: () -> Unit,
     onSearch: () -> Unit,
     onReset: () -> Unit,
+    compactPane: Boolean = false,
 ) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val btnSize = if (compactPane) 36.dp else 42.dp
+    val iconSize = if (compactPane) 18.dp else 20.dp
+    val gap = if (compactPane) 6.dp else 8.dp
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 4.dp),
+            .padding(horizontal = if (compactPane) 12.dp else 16.dp)
+            .padding(bottom = if (compactPane) 8.dp else 4.dp),
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(if (compactPane) 10.dp else 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CouiRectTextField(
                     value = holder.keyword,
@@ -2033,10 +2222,10 @@ private fun CompactSearchRow(
                         onSearch()
                     }),
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(gap))
                 CouiCircleIconButton(
                     onClick = onPickDate,
-                    size = 42.dp,
+                    size = btnSize,
                     tonal = holder.dateFrom <= 0,
                     containerColor = if (holder.dateFrom > 0) {
                         COUITheme.colorScheme.primary.copy(alpha = 0.16f)
@@ -2053,13 +2242,13 @@ private fun CompactSearchRow(
                         } else {
                             COUITheme.colorScheme.labelSecondary
                         },
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(gap))
                 CouiCircleIconButton(
                     onClick = onSearch,
-                    size = 42.dp,
+                    size = btnSize,
                     containerColor = COUITheme.colorScheme.primary,
                     contentDescription = stringResource(R.string.contrib_search_apply),
                 ) {
@@ -2067,7 +2256,7 @@ private fun CompactSearchRow(
                         imageVector = COUIIcons.Search,
                         contentDescription = null,
                         tint = COUITheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
             }
@@ -2090,15 +2279,16 @@ private fun SearchCard(
     onPickDate: () -> Unit,
     onSearch: () -> Unit,
     onReset: () -> Unit,
+    compactPane: Boolean = false,
 ) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 4.dp),
+            .padding(horizontal = if (compactPane) 12.dp else 16.dp)
+            .padding(bottom = if (compactPane) 8.dp else 4.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(if (compactPane) 12.dp else 16.dp)) {
             Text(
                 text = stringResource(R.string.contrib_search_title),
                 style = COUITheme.textStyles.headlineXS,

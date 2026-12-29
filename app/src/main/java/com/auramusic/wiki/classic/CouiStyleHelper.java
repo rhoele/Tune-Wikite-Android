@@ -428,6 +428,8 @@ public final class CouiStyleHelper {
                                               @Nullable View root) {
         // r41 #3：无论 Classic 还是 COUI 风格，一律开启 Material 1.13 原生退场与预测性返回缩放跟手动画
         dialog.setDismissWithAnimation(true);
+        // 大屏/横屏抽屉统一限宽居中，避免在平板或横屏上拉满全屏
+        SheetChrome.applyResponsiveWidth(dialog);
         Context context = dialog.getContext();
         if (root == null || !AppearanceManager.isCoui(context)) {
             return;

@@ -1226,6 +1226,7 @@ internal class AlbumUploadState(
         coverVersion++
         invalidField = ""
         submitResetToken++
+        UiSwitchDraftStore.clear(context)
         refreshUploadAggregate()
         notifyChanged()
     }
@@ -1409,5 +1410,181 @@ internal class AlbumUploadState(
     private fun messageOf(e: Exception): String {
         val message = e.message
         return if (message.isNullOrEmpty()) e.javaClass.simpleName else message
+    }
+
+    // ------------------------------------------------------------------
+    // 跨 UI 切换草稿快照与安全恢复（F-06）
+    // ------------------------------------------------------------------
+
+    fun hasActiveUpload(): Boolean {
+        return submitting || coverUploading || activeUploadCancels.isNotEmpty() || songs.any { it.uploading() }
+    }
+
+    fun hasUnsavedDraft(): Boolean = captureDraft().hasContent()
+
+    fun captureDraft(): UiSwitchDraftStore.AlbumFormDraft {
+        val d = UiSwitchDraftStore.AlbumFormDraft()
+        d.targetArtist = targetArtist
+        d.albumArtists.addAll(albumArtists)
+        d.removedAlbumArtists.addAll(removedAlbumArtists)
+        d.targetSuggestions.addAll(targetSuggestions)
+        d.albumName = albumName.trim()
+        d.subtitle = subtitle.trim()
+        d.transName = transName.trim()
+        d.albumType = albumType.ifBlank { AlbumDraft.ALBUM_TYPES[0] }
+        d.company = company.trim()
+        d.publishTime = publishTime
+        d.languages.addAll(languages)
+        d.tags.addAll(tags)
+        d.source = source.trim()
+        d.intro = intro.trim()
+        d.agreement = agreement
+        d.coverRawPath = coverRawFile?.absolutePath.orEmpty()
+        d.coverSquarePath = coverSquareFile?.absolutePath.orEmpty()
+        d.coverRawNos = coverRawNos
+        d.coverSquareNos = coverNos
+        for (s in songs) {
+            val sd = UiSwitchDraftStore.SongDraft()
+            sd.name = s.name.orEmpty()
+            sd.subtitle = s.subtitle.orEmpty()
+            sd.transName = s.transName.orEmpty()
+            sd.nameEdited = s.nameEdited
+            sd.disc = s.disc
+            sd.track = s.track
+            sd.filePath = s.file?.absolutePath.orEmpty()
+            sd.mime = s.mime.orEmpty().ifEmpty { "audio/mp4" }
+            sd.artists.addAll(s.artists)
+            sd.removedArtists.addAll(s.removedArtists)
+            sd.language = s.language.orEmpty()
+            sd.tags.addAll(s.tags)
+            sd.nosFile = s.nosFile
+            sd.uploadError = s.uploadError.orEmpty()
+            d.songs.add(sd)
+        }
+        return d
+    }
+
+    fun restoreDraft(
+        d: UiSwitchDraftStore.AlbumFormDraft?,
+        stats: UiSwitchDraftStore.RestoreStats,
+    ): Boolean {
+        if (d == null || !d.hasContent()) return false
+        activeUploadCancels.values.forEach { it.set(true) }
+        activeUploadCancels.clear()
+        targetArtist = d.targetArtist
+        albumArtists = ArrayList(d.albumArtists)
+        removedAlbumArtists = ArrayList(d.removedAlbumArtists)
+        targetSuggestions = ArrayList(d.targetSuggestions)
+        albumName = d.albumName
+        subtitle = d.subtitle
+        transName = d.transName
+        albumType = d.albumType.ifBlank { AlbumDraft.ALBUM_TYPES[0] }
+        company = d.company
+        publishTime = d.publishTime
+        languages.clear()
+        languages.addAll(d.languages)
+        tags.clear()
+        tags.addAll(d.tags)
+        source = d.source
+        intro = d.intro
+        agreement = d.agreement
+
+        coverToken++
+        coverUploading = false
+        coverRawNos = d.coverRawNos
+        coverNos = d.coverSquareNos
+        val raw = d.coverRawPath.takeIf { it.isNotEmpty() }?.let { File(it) }
+        val sq = d.coverSquarePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+        val rawExists = raw != null && raw.isFile
+        val sqExists = sq != null && sq.isFile
+        coverRawFile = if (rawExists) raw else null
+        coverSquareFile = if (sqExists) sq else null
+        val hadCoverPath = d.coverRawPath.isNotEmpty() || d.coverSquarePath.isNotEmpty()
+        coverError = when {
+            coverNos != null -> ""
+            hadCoverPath && !rawExists && !sqExists -> {
+                stats.missingAlbumCovers++
+                context.getString(R.string.ui_switch_draft_missing_cover)
+            }
+            rawExists || sqExists -> context.getString(R.string.ui_switch_draft_cover_reupload)
+            else -> ""
+        }
+        coverVersion++
+
+        val restoredSongs = ArrayList<AlbumDraft.Song>(d.songs.size)
+        for (sd in d.songs) {
+            val s = AlbumDraft.Song()
+            s.name = sd.name
+            s.subtitle = sd.subtitle
+            s.transName = sd.transName
+            s.nameEdited = sd.nameEdited
+            s.disc = maxOf(1, sd.disc)
+            s.track = sd.track
+            s.mime = sd.mime
+            s.artists.addAll(sd.artists)
+            s.removedArtists.addAll(sd.removedArtists)
+            s.language = sd.language
+            s.tags.addAll(sd.tags)
+            s.nosFile = sd.nosFile
+            s.uploadStage = AlbumDraft.STAGE_IDLE
+            val f = sd.filePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+            if (f != null && f.isFile) {
+                s.file = f
+                s.uploadError = if (s.nosFile == null) {
+                    sd.uploadError.ifEmpty {
+                        context.getString(R.string.ui_switch_draft_interrupted_upload)
+                    }
+                } else {
+                    null
+                }
+            } else {
+                s.file = null
+                if (s.nosFile == null) {
+                    stats.missingAlbumAudios++
+                    s.uploadError = context.getString(R.string.ui_switch_draft_missing_audio)
+                } else {
+                    s.uploadError = null
+                }
+            }
+            restoredSongs.add(s)
+        }
+        songs = restoredSongs
+        submitting = false
+        refreshUploadAggregate()
+        notifyChanged()
+        stats.albumRestored = true
+        return true
+    }
+
+    fun discardLocalDraft() {
+        activeUploadCancels.values.forEach { it.set(true) }
+        activeUploadCancels.clear()
+        targetArtist = null
+        albumArtists = emptyList()
+        removedAlbumArtists = emptyList()
+        targetSuggestions = emptyList()
+        albumName = ""
+        subtitle = ""
+        transName = ""
+        albumType = AlbumDraft.ALBUM_TYPES[0]
+        company = ""
+        publishTime = null
+        languages.clear()
+        tags.clear()
+        source = ""
+        intro = ""
+        agreement = false
+        coverToken++
+        coverRawFile = null
+        coverSquareFile = null
+        coverRawNos = null
+        coverNos = null
+        coverUploading = false
+        coverError = ""
+        coverVersion++
+        songs = emptyList()
+        submitting = false
+        refreshUploadAggregate()
+        notifyChanged()
     }
 }

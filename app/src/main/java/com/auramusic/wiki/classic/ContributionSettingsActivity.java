@@ -14,6 +14,7 @@ import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.divider.MaterialDivider;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
@@ -39,8 +40,12 @@ public class ContributionSettingsActivity extends BaseActivity {
             new EnumMap<>(ContributionGesture.class);
     private View rowPlaylistMode;
     private View rowFixedPlaylist;
+    private Md3ListItemView rowCollectionQueue;
     private View rowCommentAlbum;
     private View rowCommentSong;
+
+    private final CollectionBatchStore.Listener queueBatchListener = this::refreshPlaylistRows;
+    private final PlaylistManager.BusyListener queueBusyListener = busy -> refreshPlaylistRows();
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -75,6 +80,22 @@ public class ContributionSettingsActivity extends BaseActivity {
         SettingsRows.applyRowStyle(groupPlaylist);
         SettingsRows.applyRowStyle(groupComments);
         SettingsRows.applyRowStyle(groupWhitelist);
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1140, 8);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        CollectionBatchStore.addListener(queueBatchListener);
+        PlaylistManager.addBusyListener(queueBusyListener);
+        refreshPlaylistRows();
+    }
+
+    @Override
+    protected void onStop() {
+        CollectionBatchStore.removeListener(queueBatchListener);
+        PlaylistManager.removeBusyListener(queueBusyListener);
+        super.onStop();
     }
 
     @Override
@@ -233,6 +254,31 @@ public class ContributionSettingsActivity extends BaseActivity {
                 this::fixedPlaylistSummary,
                 this::addFixedPlaylists,
                 R.drawable.ic_bookmark, Md3ListItemView.TILE_PRIMARY);
+
+        group.addView(new MaterialDivider(this));
+
+        rowCollectionQueue = new Md3ListItemView(this);
+        rowCollectionQueue.setTitle(getString(R.string.m2_settings_queue_title));
+        rowCollectionQueue.setSupporting(getString(R.string.m2_settings_queue_desc));
+        rowCollectionQueue.setLeadingIcon(R.drawable.ic_schedule, Md3ListItemView.TILE_TERTIARY);
+        rowCollectionQueue.setTrailingMode(Md3ListItemView.TRAILING_VALUE);
+        rowCollectionQueue.setTrailingValue(collectionQueueSummary());
+        rowCollectionQueue.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            CollectionQueueSheet.show(this);
+        });
+        group.addView(rowCollectionQueue);
+    }
+
+    private String collectionQueueSummary() {
+        if (PlaylistManager.isBusy()) {
+            return getString(R.string.m2_settings_queue_summary_running);
+        }
+        int actionable = CollectionBatchStore.countActionableBatches(this);
+        if (actionable > 0) {
+            return getString(R.string.m2_settings_queue_summary_actionable, actionable);
+        }
+        return getString(R.string.m2_settings_queue_summary_idle);
     }
 
     /** 行尾取值：未选择 / 单个歌单名 / N 个歌单。 */
@@ -290,6 +336,9 @@ public class ContributionSettingsActivity extends BaseActivity {
             ((Md3ListItemView) rowFixedPlaylist).setTrailingValue(fixedPlaylistSummary());
             // 固定歌单的管理入口始终可点：即使当前是「每次选择」，也应该能预先配置
             SettingsRows.setRowEnabled(rowFixedPlaylist, true);
+        }
+        if (rowCollectionQueue != null) {
+            rowCollectionQueue.setTrailingValue(collectionQueueSummary());
         }
     }
 
@@ -365,7 +414,8 @@ public class ContributionSettingsActivity extends BaseActivity {
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
         root.addView(bodyScroll, new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
 
         android.widget.TextView desc = new android.widget.TextView(this);
         desc.setText(R.string.contrib_settings_comment_editor_desc);
@@ -423,7 +473,9 @@ public class ContributionSettingsActivity extends BaseActivity {
                 0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         final CommentEmojiUi.PickerController emojiPicker =
-                new CommentEmojiUi.PickerController(this, edit, null);
+                new CommentEmojiUi.PickerController(this, edit,
+                        () -> SheetChrome.fitScrollHeightReserving(
+                                this, root, bodyScroll, body, 0.88f, 0));
         emojiPicker.updateGroups(emojiCatalogBox[0], emojiCatalogBox[0].isEmpty());
         metaRow.addView(emojiPicker.toggleChip);
 
@@ -459,13 +511,11 @@ public class ContributionSettingsActivity extends BaseActivity {
         bottomLp.topMargin = Math.round(12f * getResources().getDisplayMetrics().density);
         root.addView(bottom, bottomLp);
 
-        android.widget.TextView clear = new android.widget.TextView(this);
+        MaterialButton clear = new MaterialButton(this, null,
+                androidx.appcompat.R.attr.borderlessButtonStyle);
         clear.setText(R.string.action_clear);
-        clear.setTextAppearance(com.google.android.material.R.style
-                .TextAppearance_Material3_LabelLarge);
         clear.setTextColor(MaterialColors.getColor(clear,
                 androidx.appcompat.R.attr.colorError));
-        clear.setPadding(pad, pad, pad, pad);
         clear.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.contrib_settings_comment_clear_title)
                 .setMessage(R.string.contrib_settings_comment_clear_confirm)
@@ -484,13 +534,9 @@ public class ContributionSettingsActivity extends BaseActivity {
         bottom.addView(spacer, new android.widget.LinearLayout.LayoutParams(
                 0, 1, 1f));
 
-        android.widget.TextView cancel = new android.widget.TextView(this);
+        MaterialButton cancel = new MaterialButton(this, null,
+                androidx.appcompat.R.attr.borderlessButtonStyle);
         cancel.setText(R.string.action_cancel);
-        cancel.setTextAppearance(com.google.android.material.R.style
-                .TextAppearance_Material3_LabelLarge);
-        cancel.setTextColor(MaterialColors.getColor(cancel,
-                com.google.android.material.R.attr.colorOnSurfaceVariant));
-        cancel.setPadding(pad, pad, pad, pad);
         cancel.setOnClickListener(v -> dialog.dismiss());
         bottom.addView(cancel);
 
@@ -498,32 +544,56 @@ public class ContributionSettingsActivity extends BaseActivity {
         save.setText(R.string.action_save);
         android.widget.LinearLayout.LayoutParams saveLp =
                 new android.widget.LinearLayout.LayoutParams(
-                        0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         saveLp.leftMargin = Math.round(8f * getResources().getDisplayMetrics().density);
         bottom.addView(save, saveLp);
+
+        final int counterNormalColor = MaterialColors.getColor(counter,
+                com.google.android.material.R.attr.colorOnSurfaceVariant);
+        final int counterErrorColor = MaterialColors.getColor(counter,
+                androidx.appcompat.R.attr.colorError);
+        final Runnable updateCounter = () -> {
+            String rawText = edit.getText() == null ? "" : edit.getText().toString();
+            int trimmedLen = rawText.trim().length();
+            boolean over = trimmedLen > MusicApiClient.MAX_COMMENT_LENGTH;
+            if (over) {
+                counter.setText("超出评论字数上限（" + trimmedLen + "/" + MusicApiClient.MAX_COMMENT_LENGTH + "）");
+                counter.setTextColor(counterErrorColor);
+                layout.setError(" ");
+            } else {
+                counter.setText(getString(R.string.contrib_settings_comment_counter, trimmedLen)
+                        + " / " + MusicApiClient.MAX_COMMENT_LENGTH);
+                counter.setTextColor(counterNormalColor);
+                layout.setError(null);
+            }
+            save.setEnabled(!over);
+        };
+        updateCounter.run();
 
         edit.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-                // 不需要
             }
 
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
-                // 不需要
             }
 
             @Override
             public void afterTextChanged(Editable s) {
-                counter.setText(getString(R.string.contrib_settings_comment_counter,
-                        s == null ? 0 : s.length()));
+                updateCounter.run();
             }
         });
 
         save.setOnClickListener(v -> {
             HapticsManager.tap(v);
-            String text = edit.getText() == null ? "" : edit.getText().toString();
-            WikiPrefs.setFixedComment(this, album, text.trim());
+            String text = edit.getText() == null ? "" : edit.getText().toString().trim();
+            if (text.length() > MusicApiClient.MAX_COMMENT_LENGTH) {
+                Feedback.show(root, "评论字数不能超过 " + MusicApiClient.MAX_COMMENT_LENGTH + " 字");
+                return;
+            }
+            WikiPrefs.setFixedComment(this, album, text);
             refreshCommentRows();
             dialog.dismiss();
             Feedback.show(findViewById(android.R.id.content),
@@ -532,23 +602,29 @@ public class ContributionSettingsActivity extends BaseActivity {
 
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        SheetChrome.configureImeResize(dialog);
         com.google.android.material.bottomsheet.BottomSheetBehavior<?> behavior =
                 dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(com.google.android.material.bottomsheet.BottomSheetBehavior
                 .STATE_EXPANDED);
+        final int imePad = Math.round(8f * getResources().getDisplayMetrics().density);
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             int ime = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.ime()).bottom;
             int nav = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom;
-            if (ime > 0) {
+            boolean typing = ime > 0;
+            if (typing) {
                 emojiPicker.hide();
             }
-            v.setPadding(pad, v.getPaddingTop(), pad, Math.max(Math.max(pad, nav), ime));
+            // 窗口已使用 ADJUST_RESIZE 自动随键盘上移，切勿再叠加上 ime padding 造成大片空白
+            v.setPadding(pad, v.getPaddingTop(), pad, typing ? imePad : Math.max(pad, nav));
+            SheetChrome.fitScrollHeightReserving(this, root, bodyScroll, body, 0.88f, 0);
             return insets;
         });
         dialog.show();
+        SheetChrome.fitScrollHeightReserving(this, root, bodyScroll, body, 0.88f, 0);
         edit.requestFocus();
     }
 

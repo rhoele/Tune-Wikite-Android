@@ -76,7 +76,7 @@ final class SheetList {
             row.setTitle(items[i]);
             row.setTrailingMode(Md3ListItemView.TRAILING_CHEVRON);
             row.setMinimumHeight(host.rowHeight);
-            row.setPadding(inset, 0, inset, 0);
+            row.setPadding(inset, row.getPaddingTop(), inset, row.getPaddingBottom());
             final int index = i;
             row.setOnClickListener(v -> {
                 host.dialog.dismiss();
@@ -170,6 +170,7 @@ final class SheetList {
             dialog = new BottomSheetDialog(context);
             dialog.setContentView(root);
             CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+            SheetChrome.applyBottomInset(root, 16);
         }
 
         /** 列表最多占屏幕 6 成高，超出后在抽屉内部滚动。 */
@@ -188,9 +189,35 @@ final class SheetList {
 
         /** @param scrollTo 需要滚动到可视区的行下标，{@code -1} 表示停在顶部 */
         void show(int count, int scrollTo) {
-            int maxHeight = Math.round(
-                    root.getResources().getDisplayMetrics().heightPixels * 0.6f);
-            scroll.getLayoutParams().height = Math.min(rowHeight * count, maxHeight);
+            Context ctx = root.getContext();
+            int wDp = WindowLayoutMetrics.screenWidthDp(ctx);
+            int hDp = WindowLayoutMetrics.screenHeightDp(ctx);
+            boolean wideSheet = WindowLayoutMetrics.useTwoPaneSheet(wDp, hDp);
+            int effectiveRows = count;
+            if (wideSheet && count >= 4) {
+                dialog.getBehavior().setMaxWidth(Math.round(
+                        Math.min(760, WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp))
+                                * ctx.getResources().getDisplayMetrics().density));
+                java.util.List<View> children = new java.util.ArrayList<>(list.getChildCount());
+                for (int i = 0; i < list.getChildCount(); i++) children.add(list.getChildAt(i));
+                list.removeAllViews();
+                for (int i = 0; i < children.size(); i += 2) {
+                    LinearLayout row = new LinearLayout(ctx);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.addView(children.get(i), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    if (i + 1 < children.size()) {
+                        row.addView(children.get(i + 1), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    } else {
+                        row.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
+                    }
+                    list.addView(row, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                }
+                effectiveRows = (count + 1) / 2;
+            }
+            float frac = wideSheet ? 0.78f : 0.6f;
+            int maxHeight = Math.round(root.getResources().getDisplayMetrics().heightPixels * frac);
+            scroll.getLayoutParams().height = Math.min(rowHeight * effectiveRows, maxHeight);
             BottomSheetBehavior<?> behavior = dialog.getBehavior();
             behavior.setSkipCollapsed(true);
             behavior.setState(BottomSheetBehavior.STATE_EXPANDED);

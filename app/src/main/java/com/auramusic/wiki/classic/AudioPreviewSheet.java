@@ -51,6 +51,8 @@ final class AudioPreviewSheet {
      */
     @Nullable
     private static java.lang.ref.WeakReference<BottomSheetDialog> currentDialogRef;
+    @Nullable
+    private static Runnable markCurrentReplaced;
 
     private AudioPreviewSheet() {
     }
@@ -80,17 +82,47 @@ final class AudioPreviewSheet {
         }
         final AudioPreviewController controller = AudioPreviewController.get(activity);
         controller.setQueue(new ArrayList<>(tracks), startIndex);
+        ClassicMiniPlayerCoordinator.onSheetOpened(albumId, albumName);
+        presentSheet(activity, controller, albumId, albumName);
+    }
 
-        // 已有播放器抽屉时先关掉，避免叠出两层（上层透明时会让下层按钮点不动）
+    /** 从跨 Tab 迷你播放器重新展开当前播放抽屉：保留队列与进度，不重启曲目。 */
+    static void reopenCurrent(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        final AudioPreviewController controller = AudioPreviewController.get(activity);
+        if (controller.current() == null
+                || controller.queue().isEmpty()
+                || controller.state() == AudioPreviewController.State.IDLE) {
+            ClassicMiniPlayerCoordinator.clearSessionOnly();
+            return;
+        }
+        ClassicMiniPlayerCoordinator.onSheetReopened();
+        presentSheet(activity, controller,
+                ClassicMiniPlayerCoordinator.currentAlbumId(),
+                ClassicMiniPlayerCoordinator.currentAlbumName());
+    }
+
+    private static void presentSheet(Activity activity,
+                                     final AudioPreviewController controller,
+                                     long albumId,
+                                     String albumName) {
+        if (markCurrentReplaced != null) {
+            markCurrentReplaced.run();
+            markCurrentReplaced = null;
+        }
         BottomSheetDialog existing = currentDialogRef == null ? null : currentDialogRef.get();
         if (existing != null) {
             try {
                 existing.dismiss();
             } catch (Exception ignored) {
-                // 已经关闭，忽略
             }
             currentDialogRef = null;
         }
+        final boolean[] explicitStop = {false};
+        final boolean[] replaced = {false};
+        markCurrentReplaced = () -> replaced[0] = true;
 
         BottomSheetDialog dialog = new BottomSheetDialog(activity);
         LinearLayout root = new LinearLayout(activity);
@@ -138,6 +170,21 @@ final class AudioPreviewSheet {
         artist.setEllipsize(android.text.TextUtils.TruncateAt.END);
         meta.addView(artist);
 
+        ImageButton minimize = new ImageButton(activity);
+        minimize.setImageResource(R.drawable.ic_expand_more);
+        minimize.setBackgroundResource(selectableBorderless(activity));
+        minimize.setContentDescription(activity.getString(R.string.audio_minimize));
+        androidx.core.widget.ImageViewCompat.setImageTintList(minimize,
+                android.content.res.ColorStateList.valueOf(
+                        MaterialColors.getColor(minimize,
+                                com.google.android.material.R.attr.colorOnSurfaceVariant)));
+        minimize.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            explicitStop[0] = false;
+            dialog.dismiss();
+        });
+        header.addView(minimize, new LinearLayout.LayoutParams(dp(activity, 40), dp(activity, 40)));
+
         ImageButton close = new ImageButton(activity);
         close.setImageResource(R.drawable.ic_close);
         close.setBackgroundResource(selectableBorderless(activity));
@@ -148,6 +195,7 @@ final class AudioPreviewSheet {
                                 com.google.android.material.R.attr.colorOnSurfaceVariant)));
         close.setOnClickListener(v -> {
             HapticsManager.tap(v);
+            explicitStop[0] = true;
             dialog.dismiss();
         });
         header.addView(close, new LinearLayout.LayoutParams(dp(activity, 40), dp(activity, 40)));
@@ -298,7 +346,7 @@ final class AudioPreviewSheet {
                             ? R.string.album_collected_short : R.string.album_collect_short,
                     Boolean.TRUE.equals(albumSubState[0])
                             ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
-            collectAlbum.setMaxLines(1);
+            collectAlbum.setMaxLines(2);
             collectAlbum.setPadding(dp(activity, 8), collectAlbum.getPaddingTop(),
                     dp(activity, 8), collectAlbum.getPaddingBottom());
             Runnable renderCollect = () -> {
@@ -528,17 +576,74 @@ final class AudioPreviewSheet {
                     selectedCount, addSelected);
         });
 
-        boolean compactLand = activity.getResources().getConfiguration().screenHeightDp < 480;
+        int wDp = WindowLayoutMetrics.screenWidthDp(activity);
+        int hDp = WindowLayoutMetrics.screenHeightDp(activity);
+        boolean compactLand = WindowLayoutMetrics.isCompactLandscape(wDp, hDp);
+        boolean twoPane = WindowLayoutMetrics.useTwoPaneSheet(wDp, hDp);
         View sheetContent = root;
-        if (compactLand) {
-            NestedScrollView outerScroll = new NestedScrollView(activity);
-            outerScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            outerScroll.addView(root, new FrameLayout.LayoutParams(
+        if (twoPane) {
+            // 宽屏 / 横屏双栏面板（Spotify / M3 Adaptive 范式）：左栏播控 + 右栏独立全高队列，彻底消除嵌套滚动并成倍提升可见曲目数
+            View[] leftViews = {header, seekBar, timeRow, controls, status, actionSlot};
+            for (View lv : leftViews) {
+                if (lv.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) lv.getParent()).removeView(lv);
+                }
+            }
+            if (queueHeader.getParent() instanceof ViewGroup) {
+                ((ViewGroup) queueHeader.getParent()).removeView(queueHeader);
+            }
+            if (scroll.getParent() instanceof ViewGroup) {
+                ((ViewGroup) scroll.getParent()).removeView(scroll);
+            }
+            int paneH = dp(activity, WindowLayoutMetrics.twoPaneSheetContentHeightDp(hDp, 100, 24, compactLand, 460));
+            float leftWeight = WindowLayoutMetrics.audioSheetLeftWeight(WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp));
+            float rightWeight = Math.max(0.45f, 1f - leftWeight);
+
+            LinearLayout twoPaneRow = new LinearLayout(activity);
+            twoPaneRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, paneH);
+            rowLp.topMargin = dp(activity, 4);
+
+            NestedScrollView leftScroll = new NestedScrollView(activity);
+            leftScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            LinearLayout leftCol = new LinearLayout(activity);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.setPadding(0, 0, dp(activity, 12), dp(activity, 8));
+            for (View lv : leftViews) {
+                leftCol.addView(lv);
+            }
+            leftScroll.addView(leftCol, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            sheetContent = outerScroll;
+            twoPaneRow.addView(leftScroll, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, leftWeight));
+
+            View vDiv = new View(activity);
+            vDiv.setBackgroundColor(MaterialColors.getColor(
+                    vDiv, com.google.android.material.R.attr.colorOutlineVariant));
+            twoPaneRow.addView(vDiv, new LinearLayout.LayoutParams(
+                    Math.max(1, dp(activity, 1)), ViewGroup.LayoutParams.MATCH_PARENT));
+
+            LinearLayout rightCol = new LinearLayout(activity);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.setPadding(dp(activity, 12), 0, 0, 0);
+            queueHeader.setPadding(0, 0, 0, dp(activity, 6));
+            rightCol.addView(queueHeader, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            scroll.setNestedScrollingEnabled(true);
+            rightCol.addView(scroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            twoPaneRow.addView(rightCol, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, rightWeight));
+
+            root.addView(twoPaneRow, rowLp);
         }
         dialog.setContentView(sheetContent);
         CouiStyleHelper.applyBottomSheetChrome(dialog, sheetContent);
+        if (twoPane) {
+            dialog.getBehavior().setMaxWidth(
+                    dp(activity, WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp)));
+        }
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
@@ -671,11 +776,18 @@ final class AudioPreviewSheet {
         dialog.setOnDismissListener(d -> {
             if (currentDialogRef != null && currentDialogRef.get() == dialog) {
                 currentDialogRef = null;
+                markCurrentReplaced = null;
             }
             controller.removeListener(listener);
-            controller.stop();
-            // 关掉抽屉就停止波形解析，避免继续占带宽与 CPU
             WaveformAnalyzer.cancel();
+            if (replaced[0]) {
+                return;
+            }
+            boolean keepPlaying = ClassicMiniPlayerCoordinator.handleSheetDismissed(
+                    explicitStop[0], controller.state(), controller.current() != null);
+            if (!keepPlaying) {
+                ClassicMiniPlayerCoordinator.stopAndClear(controller);
+            }
         });
 
         // 底部导航栏 Insets：内容底边至少留 16dp，避免按钮贴住手势条
@@ -689,7 +801,9 @@ final class AudioPreviewSheet {
         currentDialogRef = new java.lang.ref.WeakReference<>(dialog);
         // 队列高度按「剩余空间」决定：头部与底部按钮先占位，剩下的都给列表，
         // 避免底部按钮被顶出抽屉而被垂直截断
-        SheetChrome.fitScrollHeightReserving(activity, root, scroll, queueList, 0.9f, 56);
+        if (!twoPane && !compactLand) {
+            SheetChrome.fitScrollHeightReserving(activity, root, scroll, queueList, 0.9f, 56);
+        }
         root.post(listener::onAudioStateChanged);
     }
 
@@ -892,7 +1006,7 @@ final class AudioPreviewSheet {
                                               int textRes, int iconRes) {
         MaterialButton button = new MaterialButton(activity);
         button.setText(textRes);
-        button.setSingleLine(true);
+        button.setMaxLines(2);
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setIconResource(iconRes);
         button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);

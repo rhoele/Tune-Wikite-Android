@@ -59,6 +59,7 @@ public class SoundCloudDownloadView extends FrameLayout {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private NestedScrollView scroll;
+    private NestedScrollView rightScroll;
     private EditText urlInput;
     private ImageView coverPreview;
     private TextView titleView;
@@ -112,6 +113,7 @@ public class SoundCloudDownloadView extends FrameLayout {
     /** 多曲目选曲状态 */
     private static final int TRACK_PAGE_CHUNK = 25;
     private boolean trackListExpanded;
+    private boolean lastRenderedTracksExpanded;
     private int visibleTrackLimit = TRACK_PAGE_CHUNK;
     private boolean userUncheckedAudio;
     private boolean syncingHandoffCheck;
@@ -335,6 +337,96 @@ public class SoundCloudDownloadView extends FrameLayout {
             requestStop();
         });
         updateHandoff();
+        applyTwoPaneWorkbenchIfNeeded(context);
+    }
+
+    private void applyTwoPaneWorkbenchIfNeeded(Context context) {
+        int wDp = WindowLayoutMetrics.screenWidthDp(context);
+        int hDp = WindowLayoutMetrics.screenHeightDp(context);
+        if (!WindowLayoutMetrics.useTwoPane(wDp, hDp) || scroll == null) return;
+        MaxWidthLinearLayout rootCol = findViewById(R.id.sc_root_col);
+        View cardTracks = findViewById(R.id.card_sc_tracks);
+        View cardHandoff = findViewById(R.id.card_sc_handoff);
+        if (rootCol == null || cardHandoff == null) return;
+        float d = context.getResources().getDisplayMetrics().density;
+        int hm = getResources().getDimensionPixelSize(R.dimen.screen_horizontal_margin);
+        int topPad = getResources().getDimensionPixelSize(R.dimen.spacing_md);
+        int bottomPad = getResources().getDimensionPixelSize(R.dimen.spacing_xl);
+        rootCol.setCustomMaxWidthDp(9999);
+        rootCol.setPadding(hm, topPad, Math.round(12f * d), bottomPad);
+        if (cardTracks != null && cardTracks.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) cardTracks.getParent()).removeView(cardTracks);
+        }
+        if (cardHandoff.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) cardHandoff.getParent()).removeView(cardHandoff);
+        }
+        pairHandoffCheckboxes(context, handoffCover, handoffAudio);
+        pairHandoffCheckboxes(context, handoffSource, handoffAlbumTitle);
+        pairHandoffCheckboxes(context, handoffReleaseDate, handoffIntro);
+        removeView(scroll);
+        MaxWidthLinearLayout wb = new MaxWidthLinearLayout(context);
+        wb.setCustomMaxWidthDp(1180);
+        wb.setOrientation(LinearLayout.HORIZONTAL);
+        FrameLayout.LayoutParams wbLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        wbLp.gravity = Gravity.CENTER_HORIZONTAL;
+        wb.addView(scroll, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.48f));
+        View div = new View(context);
+        div.setBackgroundColor(com.google.android.material.color.MaterialColors.getColor(
+                div, com.google.android.material.R.attr.colorOutlineVariant));
+        wb.addView(div, new LinearLayout.LayoutParams(Math.max(1, Math.round(d)), LayoutParams.MATCH_PARENT));
+        NestedScrollView rScroll = new NestedScrollView(context);
+        rScroll.setClipToPadding(false);
+        rScroll.setFillViewport(true);
+        rScroll.setOverScrollMode(OVER_SCROLL_ALWAYS);
+        LinearLayout rightCol = new LinearLayout(context);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setPadding(Math.round(12f * d), topPad, hm, bottomPad);
+        if (cardTracks != null) {
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            tLp.bottomMargin = getResources().getDimensionPixelSize(R.dimen.list_item_spacing);
+            rightCol.addView(cardTracks, tLp);
+        }
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        hLp.topMargin = 0;
+        rightCol.addView(cardHandoff, hLp);
+        rScroll.addView(rightCol, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        wb.addView(rScroll, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.52f));
+        addView(wb, wbLp);
+        rightScroll = rScroll;
+        rightScroll.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                View focused = findFocus();
+                if (focused instanceof EditText && !hitInside(focused, event)) {
+                    focused.clearFocus();
+                    hideKeyboard();
+                }
+            }
+            return false;
+        });
+    }
+
+    private void pairHandoffCheckboxes(Context context, MaterialCheckBox first, MaterialCheckBox second) {
+        if (first == null || second == null) return;
+        if (!(first.getParent() instanceof LinearLayout)) return;
+        LinearLayout parent = (LinearLayout) first.getParent();
+        if (second.getParent() != parent) return;
+        int idx = parent.indexOfChild(first);
+        if (idx < 0) return;
+        parent.removeView(first);
+        parent.removeView(second);
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(first, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        sLp.setMarginStart(Math.round(8f * context.getResources().getDisplayMetrics().density));
+        row.addView(second, sLp);
+        parent.addView(row, idx, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
 
     public void setHandoffListener(HandoffListener listener) {
@@ -342,33 +434,32 @@ public class SoundCloudDownloadView extends FrameLayout {
     }
 
     /** 页面主滚动容器（供底栏模糊跟随超限位移）。 */
+    /** 复点当前导航项回顶（左右双栏同步回顶，对齐 COUI F-10）。 */
+    public void scrollToTop() {
+        if (scroll != null) scroll.smoothScrollTo(0, 0);
+        if (rightScroll != null) rightScroll.smoothScrollTo(0, 0);
+    }
+
     androidx.core.widget.NestedScrollView mainScroll() {
         return scroll;
     }
 
     /** 内容滚动时通知宿主重新采样底栏玻璃，保证透明底栏在每个页面都跟随内容。 */
     public void setOnContentScrollListener(@Nullable Runnable listener) {
-        if (scroll == null) {
-            return;
-        }
-        scroll.setOnScrollChangeListener(
-                (NestedScrollView.OnScrollChangeListener) (v, x, y, oldX, oldY) -> {
-                    if (y != oldY && listener != null) {
-                        listener.run();
-                    }
-                });
+        NestedScrollView.OnScrollChangeListener cb = (v, x, y, oldX, oldY) -> {
+            if (y != oldY && listener != null) listener.run();
+        };
+        if (scroll != null) scroll.setOnScrollChangeListener(cb);
+        if (rightScroll != null) rightScroll.setOnScrollChangeListener(cb);
     }
 
-    /** 底部覆盖层高度（px）：只增加滚动余量，不裁剪内容。 */
     public void setBottomInset(int px) {
-        if (scroll == null) {
-            return;
+        int safe = Math.max(0, px);
+        if (scroll != null && scroll.getPaddingBottom() != safe) {
+            scroll.setPadding(scroll.getPaddingLeft(), scroll.getPaddingTop(), scroll.getPaddingRight(), safe);
         }
-        int left = scroll.getPaddingLeft();
-        int top = scroll.getPaddingTop();
-        int right = scroll.getPaddingRight();
-        if (scroll.getPaddingBottom() != px) {
-            scroll.setPadding(left, top, right, px);
+        if (rightScroll != null && rightScroll.getPaddingBottom() != safe) {
+            rightScroll.setPadding(rightScroll.getPaddingLeft(), rightScroll.getPaddingTop(), rightScroll.getPaddingRight(), safe);
         }
     }
 
@@ -536,6 +627,7 @@ public class SoundCloudDownloadView extends FrameLayout {
         cachedTrackUrls.clear();
         directTrackUrls.clear();
         trackListExpanded = false;
+        lastRenderedTracksExpanded = false;
         visibleTrackLimit = TRACK_PAGE_CHUNK;
         userUncheckedAudio = false;
         handoffAlbumTitle.setChecked(false);
@@ -2081,6 +2173,7 @@ public class SoundCloudDownloadView extends FrameLayout {
         final SoundCloudSetClient.Set current = set;
         if (current == null || current.tracks.isEmpty()) {
             tracksCard.setVisibility(View.GONE);
+            lastRenderedTracksExpanded = false;
             return;
         }
         tracksCard.setVisibility(View.VISIBLE);
@@ -2114,7 +2207,12 @@ public class SoundCloudDownloadView extends FrameLayout {
         tracksToggleButton.setText(multiTrack
                 ? (trackListExpanded ? R.string.sc_track_picker_collapse : R.string.sc_track_picker_expand)
                 : (trackListExpanded ? R.string.sc_track_meta_collapse : R.string.sc_track_meta_expand));
-        MotionManager.animateVisibility(getContext(), tracksBody, trackListExpanded);
+        if (lastRenderedTracksExpanded != trackListExpanded) {
+            lastRenderedTracksExpanded = trackListExpanded;
+            MotionManager.animateVisibility(getContext(), tracksBody, trackListExpanded);
+        } else {
+            tracksBody.setVisibility(trackListExpanded ? View.VISIBLE : View.GONE);
+        }
         if (!trackListExpanded) {
             return;
         }
@@ -2799,5 +2897,171 @@ public class SoundCloudDownloadView extends FrameLayout {
 
     private void toast(String text) {
         Feedback.show(this, text);
+    }
+
+    // ------------------------------------------------------------------
+    // 跨 UI 切换草稿快照与安全恢复（F-06）
+    // ------------------------------------------------------------------
+
+    public boolean hasActiveDownload() {
+        return busy || resolvingBusy || coverBusy || audioBusy;
+    }
+
+    public boolean hasUnsavedDraft() {
+        return captureDraft().hasContent();
+    }
+
+    public UiSwitchDraftStore.SoundCloudFormDraft captureDraft() {
+        UiSwitchDraftStore.SoundCloudFormDraft d = new UiSwitchDraftStore.SoundCloudFormDraft();
+        d.query = urlInput == null || urlInput.getText() == null ? "" : urlInput.getText().toString().trim();
+        d.resolvedUrl = resolvedUrl == null ? "" : resolvedUrl;
+        d.format = TextUtils.isEmpty(selectedFormat) ? LucidaClient.FORMATS[0] : selectedFormat;
+        d.convertToWav = convertSwitch != null && convertSwitch.isChecked();
+        d.trackListExpanded = trackListExpanded;
+        d.userUncheckedAudio = userUncheckedAudio;
+        d.wantAudio = handoffAudio != null && handoffAudio.isChecked();
+        d.wantCover = handoffCover != null && handoffCover.isChecked();
+        d.wantSource = handoffSource != null && handoffSource.isChecked();
+        d.wantAlbumTitle = handoffAlbumTitle != null && handoffAlbumTitle.isChecked();
+        d.wantReleaseDate = handoffReleaseDate != null && handoffReleaseDate.isChecked();
+        d.wantDescription = handoffIntro != null && handoffIntro.isChecked();
+        d.selectedTrackUrls.addAll(selectedTrackUrls);
+        d.track = track;
+        d.playlist = set;
+        d.coverFilePath = coverFile != null ? coverFile.getAbsolutePath() : "";
+        d.coverFileName = coverFile != null ? coverFile.getName() : "";
+        for (DownloadedTrack dt : downloadedTracks) {
+            UiSwitchDraftStore.DownloadedDraft dd = new UiSwitchDraftStore.DownloadedDraft();
+            dd.filePath = dt.file != null ? dt.file.getAbsolutePath() : "";
+            dd.title = dt.title == null ? "" : dt.title;
+            dd.artist = dt.artist == null ? "" : dt.artist;
+            dd.trackNo = dt.trackNo;
+            dd.trackUrl = dt.trackUrl == null ? "" : dt.trackUrl;
+            dd.trackId = dt.trackId;
+            dd.genre = dt.genre == null ? "" : dt.genre;
+            dd.releaseDate = dt.releaseDate == null ? "" : dt.releaseDate;
+            dd.album = dt.album == null ? "" : dt.album;
+            dd.directFallback = dt.directFallback;
+            d.downloaded.add(dd);
+        }
+        return d;
+    }
+
+    public boolean restoreDraft(@Nullable UiSwitchDraftStore.SoundCloudFormDraft d,
+                                @androidx.annotation.NonNull UiSwitchDraftStore.RestoreStats stats) {
+        if (d == null || !d.hasContent()) {
+            return false;
+        }
+        if (urlInput != null) {
+            urlInput.setText(d.query);
+        }
+        resolvedUrl = d.resolvedUrl == null ? "" : d.resolvedUrl;
+        selectedFormat = TextUtils.isEmpty(d.format) ? LucidaClient.FORMATS[0] : d.format;
+        if (formatInput != null) {
+            formatInput.setText(LucidaClient.formatLabel(selectedFormat), false);
+        }
+        if (convertSwitch != null) {
+            convertSwitch.setChecked(d.convertToWav);
+        }
+        track = d.track;
+        set = d.playlist;
+        selectedTrackUrls.clear();
+        selectedTrackUrls.addAll(d.selectedTrackUrls);
+        trackListExpanded = d.trackListExpanded;
+        lastRenderedTracksExpanded = false;
+        visibleTrackLimit = TRACK_PAGE_CHUNK;
+        userUncheckedAudio = d.userUncheckedAudio;
+
+        downloadedTracks.clear();
+        cachedTrackUrls.clear();
+        directTrackUrls.clear();
+        directFallbackTracks.clear();
+        for (UiSwitchDraftStore.DownloadedDraft dd : d.downloaded) {
+            File f = TextUtils.isEmpty(dd.filePath) ? null : new File(dd.filePath);
+            if (f != null && f.isFile()) {
+                DownloadedTrack dt = new DownloadedTrack(
+                        f, dd.title, dd.artist, dd.trackNo, dd.trackUrl,
+                        dd.trackId, dd.genre, dd.releaseDate, dd.album, dd.directFallback);
+                downloadedTracks.add(dt);
+                if (!TextUtils.isEmpty(dd.trackUrl)) {
+                    cachedTrackUrls.add(dd.trackUrl);
+                    if (dd.directFallback) {
+                        directTrackUrls.add(dd.trackUrl);
+                    }
+                }
+            } else if (!TextUtils.isEmpty(dd.filePath)) {
+                stats.missingSoundCloudFiles++;
+            }
+        }
+        localAudioCount = downloadedTracks.size();
+
+        if (!TextUtils.isEmpty(d.coverFilePath)) {
+            File cf = new File(d.coverFilePath);
+            if (cf.isFile()) {
+                coverFile = cf;
+                localCoverCached = true;
+                loadPreviewFromFile(cf);
+            } else {
+                coverFile = null;
+                localCoverCached = false;
+                stats.missingSoundCloudFiles++;
+            }
+        } else {
+            coverFile = null;
+            localCoverCached = false;
+        }
+
+        if (set != null) {
+            showSet(set);
+        } else if (track != null) {
+            showTrack(track);
+        }
+
+        syncingHandoffCheck = true;
+        if (handoffAudio != null) handoffAudio.setChecked(d.wantAudio);
+        if (handoffCover != null) handoffCover.setChecked(d.wantCover);
+        if (handoffSource != null) handoffSource.setChecked(d.wantSource);
+        if (handoffAlbumTitle != null) handoffAlbumTitle.setChecked(d.wantAlbumTitle);
+        if (handoffReleaseDate != null) handoffReleaseDate.setChecked(d.wantReleaseDate);
+        if (handoffIntro != null) handoffIntro.setChecked(d.wantDescription);
+        syncingHandoffCheck = false;
+
+        renderDirectWarning();
+        renderTrackPicker();
+        renderFailures();
+        updateActionLabels();
+        updateHandoff();
+        if ((set != null || track != null) && !busy) {
+            refreshLocalCacheAsync();
+        }
+        stats.soundCloudRestored = true;
+        return true;
+    }
+
+    public void discardLocalDraft() {
+        requestStop();
+        if (urlInput != null) {
+            urlInput.setText("");
+        }
+        resolvedUrl = "";
+        track = null;
+        set = null;
+        downloadedTracks.clear();
+        selectedTrackUrls.clear();
+        cachedTrackUrls.clear();
+        directTrackUrls.clear();
+        directFallbackTracks.clear();
+        failedTracks.clear();
+        coverFile = null;
+        localAudioCount = 0;
+        localCoverCached = false;
+        trackListExpanded = false;
+        lastRenderedTracksExpanded = false;
+        userUncheckedAudio = false;
+        renderDirectWarning();
+        renderTrackPicker();
+        renderFailures();
+        updateActionLabels();
+        updateHandoff();
     }
 }

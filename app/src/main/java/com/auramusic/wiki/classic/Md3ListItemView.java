@@ -102,6 +102,7 @@ public class Md3ListItemView extends LinearLayout {
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         setMinimumHeight(scaledHeight(R.dimen.item_height_two_line));
+        applyDefaultVerticalPadding(true);
 
         LayoutInflater.from(context).inflate(R.layout.view_md3_list_item, this, true);
         tileLeading = findViewById(R.id.tile_item_leading);
@@ -166,6 +167,19 @@ public class Md3ListItemView extends LinearLayout {
         tvSupporting.setVisibility(has ? VISIBLE : GONE);
         setMinimumHeight(scaledHeight(
                 has ? R.dimen.item_height_two_line : R.dimen.item_height_one_line));
+        if (!multilineSupporting) {
+            applyDefaultVerticalPadding(has);
+        }
+    }
+
+    /** 保证列表行在文字折行时始终具备舒适的上下呼吸留白，避免文字贴死卡片边缘。 */
+    private void applyDefaultVerticalPadding(boolean hasSupporting) {
+        int dp = hasSupporting ? 12 : 10;
+        int v = Math.round(dp * getResources().getDisplayMetrics().density);
+        if (getPaddingTop() < v || getPaddingBottom() < v) {
+            setPadding(getPaddingLeft(), Math.max(getPaddingTop(), v),
+                    getPaddingRight(), Math.max(getPaddingBottom(), v));
+        }
     }
 
     /** 行高按「列表密度」缩放；密度改动后重建页面即生效。 */
@@ -336,8 +350,9 @@ public class Md3ListItemView extends LinearLayout {
         if (multilineSupporting != multi) {
             multilineSupporting = multi;
             setGravity(multi ? (Gravity.TOP | Gravity.START) : Gravity.CENTER_VERTICAL);
-            int v = Math.round(16f * getResources().getDisplayMetrics().density);
-            setPadding(getPaddingLeft(), multi ? v : 0, getPaddingRight(), multi ? v : 0);
+            int dp = multi ? 14 : 12;
+            int v = Math.round(dp * getResources().getDisplayMetrics().density);
+            setPadding(getPaddingLeft(), v, getPaddingRight(), v);
         }
     }
 

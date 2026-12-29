@@ -6,8 +6,15 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 离线审核提醒的闹钟调度器（需求 3）。
@@ -36,9 +43,175 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
     static final String ACTION_TICK = "com.auramusic.wiki.classic.action.AUDIT_TICK";
 
     private static final int REQUEST_CODE = 4211;
+    /** 留足安全余量，在系统 ~10s 广播 ANR 窗口前提前释放 goAsync PendingResult。 */
+    static final long GO_ASYNC_SAFETY_TIMEOUT_MS = 8_000L;
+    /** 防止重叠闹钟 tick 堆积多个并发检查线程。 */
+    private static final AtomicBoolean ALARM_POLL_IN_FLIGHT = new AtomicBoolean(false);
+    /** 当前进程已知的最近一次排定闹钟触发点与周期，防止 onResume / Job 反复把快到期的闹钟往后推迟。 */
+    private static volatile long scheduledDueElapsed;
+    private static volatile int scheduledIntervalMinutes;
 
-    /** 续订下一次离线检查（未开启后台提醒 / 无凭据时等价于取消） */
+    interface TimeoutScheduler {
+        @Nullable
+        Runnable postDelayed(@NonNull Runnable task, long delayMs);
+    }
+
+    interface WorkExecutor {
+        void execute(@NonNull Runnable work);
+    }
+
+    /** 保证 {@code PendingResult.finish()} 至多执行一次，避免超时看门狗与工作线程并发重复 finish。 */
+    static final class PendingResultGuard {
+        @Nullable
+        private final Runnable finishAction;
+        private final AtomicBoolean finished = new AtomicBoolean(false);
+
+        PendingResultGuard(@Nullable Runnable finishAction) {
+            this.finishAction = finishAction;
+        }
+
+        boolean finishOnce() {
+            if (finished.compareAndSet(false, true)) {
+                if (finishAction != null) {
+                    try {
+                        finishAction.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
+        boolean isFinished() {
+            return finished.get();
+        }
+    }
+
+    /**
+     * 有界异步检查调度器（纯 Java 入口供单测直接验证）：
+     * <ul>
+     *   <li>若已有在途检查（{@code inFlight == true}），立即释放当前 {@code finishPending} 并跳过重复派发；</li>
+     *   <li>否则挂接 {@code safetyTimeoutMs} 看门狗兜底释放 {@code PendingResult}，
+     *       工作线程完成后取消看门狗、至多 finish 一次并释放 {@code inFlight}。</li>
+     * </ul>
+     */
+    static boolean dispatchBoundedPoll(@NonNull AtomicBoolean inFlight,
+                                       @Nullable Runnable finishPending,
+                                       @Nullable Runnable onSafetyTimeout,
+                                       @NonNull TimeoutScheduler scheduler,
+                                       long safetyTimeoutMs,
+                                       @NonNull WorkExecutor executor,
+                                       @NonNull Runnable work) {
+        final PendingResultGuard guard = new PendingResultGuard(finishPending);
+        if (!inFlight.compareAndSet(false, true)) {
+            guard.finishOnce();
+            return false;
+        }
+        final Runnable timeoutTask = () -> {
+            if (guard.finishOnce() && onSafetyTimeout != null) {
+                try {
+                    onSafetyTimeout.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        final Runnable cancelTimeout = scheduler.postDelayed(timeoutTask, Math.max(0L, safetyTimeoutMs));
+        try {
+            executor.execute(() -> {
+                try {
+                    work.run();
+                } finally {
+                    if (cancelTimeout != null) {
+                        try {
+                            cancelTimeout.run();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    guard.finishOnce();
+                    inFlight.set(false);
+                }
+            });
+            return true;
+        } catch (Throwable t) {
+            if (cancelTimeout != null) {
+                try {
+                    cancelTimeout.run();
+                } catch (Throwable ignored) {
+                }
+            }
+            guard.finishOnce();
+            inFlight.set(false);
+            return false;
+        }
+    }
+
+    interface ScheduleBackend {
+        boolean isEnabled();
+        boolean hasCredential();
+        int intervalMinutes();
+        long elapsedRealtime();
+        default boolean canScheduleExact() {
+            return false;
+        }
+        default void scheduleExactAlarm(long triggerAtElapsed) {
+            scheduleBestEffortAlarm(triggerAtElapsed);
+        }
+        void scheduleBestEffortAlarm(long triggerAtElapsed);
+        void cancelAlarm();
+        void schedulePersistedJob();
+        void cancelPersistedJob();
+        boolean ranRecently(long windowMs);
+        void runCheck(String source);
+    }
+
+    enum ScheduleOutcome {
+        SCHEDULED_EXACT,
+        SCHEDULED_BEST_EFFORT,
+        SKIPPED_DUPLICATE,
+        CANCELLED_DISABLED_OR_LOGGED_OUT
+    }
+
+    enum RestrictionHint {
+        NOTIFICATION_DISABLED,
+        EXACT_ALARM_MISSING,
+        BATTERY_RESTRICTED,
+        NORMAL_BEST_EFFORT
+    }
+
+    static RestrictionHint evaluateRestrictionHint(boolean notificationsEnabled,
+                                                   boolean batteryOptimizationIgnored) {
+        return evaluateRestrictionHint(notificationsEnabled, batteryOptimizationIgnored, true);
+    }
+
+    static RestrictionHint evaluateRestrictionHint(boolean notificationsEnabled,
+                                                   boolean batteryOptimizationIgnored,
+                                                   boolean exactAlarmAllowed) {
+        if (!notificationsEnabled) {
+            return RestrictionHint.NOTIFICATION_DISABLED;
+        }
+        if (!exactAlarmAllowed) {
+            return RestrictionHint.EXACT_ALARM_MISSING;
+        }
+        if (!batteryOptimizationIgnored) {
+            return RestrictionHint.BATTERY_RESTRICTED;
+        }
+        return RestrictionHint.NORMAL_BEST_EFFORT;
+    }
+
+    /** 判断进程内精确闹钟权限是否与已记录调度模式漂移（含授权升级与撤权降级）。 */
+    static boolean shouldResyncExactAlarmMode(boolean exactAllowed,
+                                              boolean recordedLastExact,
+                                              boolean backgroundEnabled,
+                                              boolean hasCookie) {
+        return backgroundEnabled && hasCookie && exactAllowed != recordedLastExact;
+    }
+
     static void schedule(Context context) {
+        schedule(context, false);
+    }
+
+    static void schedule(Context context, boolean force) {
         if (!WikiPrefs.backgroundAuditEnabled(context) || !WikiPrefs.hasCookie(context)) {
             cancel(context);
             return;
@@ -47,22 +220,34 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
         if (am == null) {
             return;
         }
-        long intervalMs = WikiPrefs.pollingIntervalMinutes(context) * 60 * 1000L;
-        long triggerAtElapsed = SystemClock.elapsedRealtime() + intervalMs;
+        int intervalMinutes = WikiPrefs.pollingIntervalMinutes(context);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (!force
+                && scheduledIntervalMinutes == intervalMinutes
+                && scheduledDueElapsed > nowElapsed + 5_000L) {
+            return;
+        }
+        long triggerAtElapsed = nowElapsed + intervalMinutes * 60_000L;
         PendingIntent pi = pendingIntent(context);
         try {
             if (canUseExactAlarm(am)) {
                 try {
                     am.setExactAndAllowWhileIdle(
                             AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
-                    Log.d(TAG, "已排定精确离线检查，间隔=" + (intervalMs / 60000) + " 分钟");
+                    scheduledDueElapsed = triggerAtElapsed;
+                    scheduledIntervalMinutes = intervalMinutes;
+                    WikiPrefs.setLastAlarmExact(context, true);
+                    Log.i(TAG, "已排定精确离线检查，目标间隔=" + intervalMinutes + " 分钟");
                     return;
                 } catch (SecurityException se) {
-                    Log.w(TAG, "精确闹钟被系统拒绝，回退 allowWhileIdle", se);
+                    Log.w(TAG, "精确闹钟被系统拒绝，回退尽力而为调度", se);
                 }
             }
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
-            Log.d(TAG, "已排定下一次离线检查，间隔=" + (intervalMs / 60000) + " 分钟");
+            scheduledDueElapsed = triggerAtElapsed;
+            scheduledIntervalMinutes = intervalMinutes;
+            WikiPrefs.setLastAlarmExact(context, false);
+            Log.i(TAG, "已排定尽力而为离线检查，目标间隔=" + intervalMinutes + " 分钟");
         } catch (Exception e) {
             Log.w(TAG, "排定离线检查失败", e);
         }
@@ -79,8 +264,75 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
         }
     }
 
+    static final class Coordinator {
+        long scheduledDueElapsed;
+        int scheduledIntervalMinutes;
+
+        ScheduleOutcome schedule(ScheduleBackend backend, boolean force) {
+            if (!backend.isEnabled() || !backend.hasCredential()) {
+                cancel(backend);
+                return ScheduleOutcome.CANCELLED_DISABLED_OR_LOGGED_OUT;
+            }
+            int interval = Math.max(WikiPrefs.MIN_INTERVAL_MINUTES,
+                    Math.min(WikiPrefs.MAX_INTERVAL_MINUTES, backend.intervalMinutes()));
+            long now = backend.elapsedRealtime();
+            if (!force
+                    && scheduledIntervalMinutes == interval
+                    && scheduledDueElapsed > now + 5_000L) {
+                return ScheduleOutcome.SKIPPED_DUPLICATE;
+            }
+            long due = now + interval * 60_000L;
+            scheduledDueElapsed = due;
+            scheduledIntervalMinutes = interval;
+            if (backend.canScheduleExact()) {
+                try {
+                    backend.scheduleExactAlarm(due);
+                    return ScheduleOutcome.SCHEDULED_EXACT;
+                } catch (SecurityException ignored) {
+                    // 回退尽力而为
+                }
+            }
+            backend.scheduleBestEffortAlarm(due);
+            return ScheduleOutcome.SCHEDULED_BEST_EFFORT;
+        }
+
+        void cancel(ScheduleBackend backend) {
+            scheduledDueElapsed = 0L;
+            scheduledIntervalMinutes = 0;
+            backend.cancelAlarm();
+            backend.cancelPersistedJob();
+        }
+
+        boolean handleBroadcast(ScheduleBackend backend, String action) {
+            if (Intent.ACTION_BOOT_COMPLETED.equals(action)
+                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                    || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
+                ScheduleOutcome out = schedule(backend, true);
+                if (out == ScheduleOutcome.SCHEDULED_EXACT
+                        || out == ScheduleOutcome.SCHEDULED_BEST_EFFORT) {
+                    backend.schedulePersistedJob();
+                }
+                return false;
+            }
+            if (!ACTION_TICK.equals(action)) {
+                return false;
+            }
+            ScheduleOutcome next = schedule(backend, true);
+            if (next == ScheduleOutcome.CANCELLED_DISABLED_OR_LOGGED_OUT) {
+                return false;
+            }
+            if (backend.ranRecently(AuditPollingService.CHECK_THROTTLE_MS)) {
+                return false;
+            }
+            backend.runCheck("离线调度");
+            return true;
+        }
+    }
+
     /** 取消已排定的离线检查（关闭后台提醒 / 退出登录 / 凭据失效时调用） */
     static void cancel(Context context) {
+        scheduledDueElapsed = 0L;
+        scheduledIntervalMinutes = 0;
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             return;
@@ -109,10 +361,14 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
         Context app = context.getApplicationContext();
 
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
-                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
-            // 开机 / 覆盖安装后系统会清掉闹钟，此处续订
-            schedule(app);
-            // 持久化 Job 正常情况下由系统自动恢复，这里再排一次做兜底（幂等）
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
+            if (!WikiPrefs.backgroundAuditEnabled(app) || !WikiPrefs.hasCookie(app)) {
+                cancel(app);
+                KeepAliveScheduler.cancel(app);
+                return;
+            }
+            schedule(app, true);
             KeepAliveScheduler.schedule(app);
             return;
         }
@@ -123,27 +379,62 @@ public class AuditAlarmReceiver extends BroadcastReceiver {
             return;
         }
 
-        // 闹钟触发：先把下一次排上，再执行本轮检查，避免检查耗时导致漏排。
-        schedule(app);
+        if (!WikiPrefs.backgroundAuditEnabled(app) || !WikiPrefs.hasCookie(app)) {
+            cancel(app);
+            KeepAliveScheduler.cancel(app);
+            return;
+        }
+        schedule(app, true);
 
         if (AuditPollingService.ranRecently(AuditPollingService.CHECK_THROTTLE_MS)) {
             Log.d(TAG, "刚完成一轮审核检查，本次闹钟跳过重复请求");
             return;
         }
 
+        if (ALARM_POLL_IN_FLIGHT.get()) {
+            Log.d(TAG, "上一轮离线检查尚在执行中，跳过重叠闹钟触发");
+            return;
+        }
+
         final PendingResult pending = goAsync();
-        new Thread(() -> {
-            try {
-                AuditPollingService.runOnce(app);
-            } catch (Throwable e) {
-                // 后台检查的任何异常都不得让进程崩溃
-                Log.w(TAG, "离线检查执行失败", e);
-            } finally {
-                try {
-                    pending.finish();
-                } catch (Exception ignored) {
-                }
-            }
-        }, "wiki-audit-alarm").start();
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final Http.CancelToken cancelToken = new Http.CancelToken();
+        boolean dispatched = dispatchBoundedPoll(
+                ALARM_POLL_IN_FLIGHT,
+                () -> {
+                    if (pending != null) {
+                        try {
+                            pending.finish();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                },
+                () -> {
+                    cancelToken.cancel();
+                    Log.w(TAG, "离线检查超过 " + GO_ASYNC_SAFETY_TIMEOUT_MS
+                            + "ms，提前释放 goAsync PendingResult 并取消在途请求以防广播 ANR");
+                },
+                (task, delayMs) -> {
+                    mainHandler.postDelayed(task, delayMs);
+                    return () -> mainHandler.removeCallbacks(task);
+                },
+                GO_ASYNC_SAFETY_TIMEOUT_MS,
+                work -> new Thread(work, "wiki-audit-alarm").start(),
+                () -> {
+                    android.os.PowerManager.WakeLock wl = null;
+                    try {
+                        wl = AuditPollingService.acquireShortWakeLock(
+                                app, "TuneWikite:AuditAlarm", 45_000L);
+                        AuditPollingService.runOnce(app, "离线调度", cancelToken);
+                    } catch (Throwable e) {
+                        // 后台检查的任何异常都不得让进程崩溃
+                        Log.w(TAG, "离线检查执行失败", e);
+                    } finally {
+                        AuditPollingService.releaseWakeLock(wl);
+                    }
+                });
+        if (!dispatched) {
+            Log.d(TAG, "离线检查未派发（并发跳过或线程启动失败）");
+        }
     }
 }

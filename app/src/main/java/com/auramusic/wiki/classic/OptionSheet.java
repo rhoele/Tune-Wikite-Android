@@ -73,7 +73,7 @@ final class OptionSheet {
                 androidx.core.widget.NestedScrollView.LayoutParams.MATCH_PARENT,
                 androidx.core.widget.NestedScrollView.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 120));
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         scrollLp.topMargin = dp(activity, 8);
         root.addView(scroll, scrollLp);
 
@@ -94,7 +94,7 @@ final class OptionSheet {
                         com.google.android.material.color.MaterialColors.getColor(row,
                                 androidx.appcompat.R.attr.colorPrimary)));
             }
-            row.setPadding(dp(activity, 4), 0, dp(activity, 4), 0);
+            row.setPadding(dp(activity, 4), row.getPaddingTop(), dp(activity, 4), row.getPaddingBottom());
             row.setOnClickListener(v -> {
                 HapticsManager.tap(v);
                 dialog.dismiss();
@@ -105,11 +105,12 @@ final class OptionSheet {
 
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        SheetChrome.applyBottomInset(root, 16);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
         dialog.show();
-        SheetChrome.fitScrollHeight(activity, scroll, list, 0.5f, 120);
+        SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.65f, 0);
     }
 
     private static int dp(android.content.Context context, int value) {

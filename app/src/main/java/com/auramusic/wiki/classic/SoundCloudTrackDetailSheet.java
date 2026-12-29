@@ -148,7 +148,6 @@ final class SoundCloudTrackDetailSheet {
             tvDescLabel.setTextColor(secondaryColor);
             root.addView(tvDescLabel);
 
-            ScrollView descScroll = new ScrollView(context);
             TextView tvDesc = new TextView(context);
             tvDesc.setText(descText);
             tvDesc.setTextSize(13.5f);
@@ -157,11 +156,10 @@ final class SoundCloudTrackDetailSheet {
             if (displayFont != null) {
                 tvDesc.setTypeface(displayFont);
             }
-            descScroll.addView(tvDesc);
             LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             descLp.topMargin = Math.round(6 * density);
-            root.addView(descScroll, descLp);
+            root.addView(tvDesc, descLp);
         }
 
         addDivider(context, root, outlineVariant, density);
@@ -200,9 +198,15 @@ final class SoundCloudTrackDetailSheet {
         }
         root.addView(actions);
 
-        ScrollView outer = new ScrollView(context);
+        androidx.core.widget.NestedScrollView outer = new androidx.core.widget.NestedScrollView(context);
+        outer.setOverScrollMode(View.OVER_SCROLL_NEVER);
         outer.addView(root);
         dialog.setContentView(outer);
+        CouiStyleHelper.applyBottomSheetChrome(dialog, outer);
+        SheetChrome.applyBottomInset(root, 16);
+        dialog.getBehavior().setSkipCollapsed(true);
+        dialog.getBehavior().setState(
+                com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED);
         dialog.show();
     }
 

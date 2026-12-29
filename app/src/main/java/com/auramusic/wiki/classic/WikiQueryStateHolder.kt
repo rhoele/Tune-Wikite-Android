@@ -1,8 +1,10 @@
 package com.auramusic.wiki.classic
 
 import android.content.Context
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -17,7 +19,39 @@ import java.util.concurrent.Executors
  * 原版 `WikiQueryView` 与 COUI 页共用同一套数据来源与错误文案映射。
  */
 @Stable
-class WikiQueryStateHolder {
+class WikiQueryStateHolder @VisibleForTesting constructor(
+    private var historyBackend: HistoryBackend? = null,
+) {
+
+    constructor() : this(null)
+
+    fun interface NetworkFallback {
+        fun fetch(input: String)
+    }
+
+    interface HistoryBackend {
+        fun load(): List<QueryHistory.Entry>
+        fun last(): QueryHistory.Entry?
+        fun push(entry: QueryHistory.Entry)
+        fun isActiveCleared(): Boolean
+        fun setActiveCleared(cleared: Boolean)
+    }
+
+    data class SavedSnapshot(
+        val input: String,
+        val lastInput: String,
+        val songId: Long,
+        val json: String,
+        val errorText: String?,
+    )
+
+    private class StoreBackend(private val store: QueryHistoryStore) : HistoryBackend {
+        override fun load(): List<QueryHistory.Entry> = store.load()
+        override fun last(): QueryHistory.Entry? = store.last()
+        override fun push(entry: QueryHistory.Entry) = store.push(entry)
+        override fun isActiveCleared(): Boolean = store.isActiveCleared()
+        override fun setActiveCleared(cleared: Boolean) = store.setActiveCleared(cleared)
+    }
 
     /** 输入框内容 */
     var query by mutableStateOf("")
@@ -47,6 +81,7 @@ class WikiQueryStateHolder {
     private var lastInput = ""
     private var generation = 0
     private var inflight: Http.CancelToken? = null
+    private var initialRestoreHandled = false
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "coui-wiki-query").apply { isDaemon = true }
@@ -54,25 +89,141 @@ class WikiQueryStateHolder {
     private val main = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
-    private var historyStore: QueryHistoryStore? = null
+    init {
+        if (historyBackend != null) {
+            history = historyBackend?.load().orEmpty()
+        }
+    }
 
     fun attach(context: Context) {
-        if (historyStore != null) return
+        if (historyBackend != null) return
         val app = context.applicationContext
         appContext = app
-        historyStore = QueryHistoryStore(app)
-        history = historyStore?.load().orEmpty()
+        val store = QueryHistoryStore(app)
+        historyBackend = StoreBackend(store)
+        history = store.load()
     }
+
+    /** 冷启动自动恢复上次有效查询（F-02，与原版 WikiQueryView.restoreLastQuery 对齐）。 */
+    fun restoreLastQuery(context: Context): Boolean {
+        attach(context)
+        return restoreLastQueryWithFallback { fallbackInput -> submit(context, fallbackInput) }
+    }
+
+    @VisibleForTesting
+    fun restoreLastQueryWithFallback(onNetworkFallback: NetworkFallback): Boolean {
+        if (initialRestoreHandled) return false
+        initialRestoreHandled = true
+        val backend = historyBackend ?: return false
+        history = backend.load()
+        if (wiki != null || loading || errorText != null) return false
+        if (backend.isActiveCleared()) return false
+        val last = backend.last() ?: return false
+        val title = last.displayTitle()
+        if (!last.json.isNullOrBlank()) {
+            try {
+                val cached = SongWiki.fromJson(last.json)
+                wiki = cached
+                songId = if (cached.songId > 0L) cached.songId else last.id
+                pendingSongId = songId
+                query = title
+                lastInput = title
+                errorText = null
+                return true
+            } catch (_: WikiException) {
+                // 缓存 JSON 损坏时回退重新查询
+            }
+        }
+        val target = if (last.id > 0L) last.id.toString() else title
+        if (target.isEmpty()) return false
+        query = title
+        lastInput = title
+        onNetworkFallback.fetch(target)
+        return true
+    }
+
+    fun saveState(out: Bundle?) {
+        if (out == null) return
+        val snap = captureSnapshot()
+        out.putString(KEY_INPUT, snap.input)
+        out.putString(KEY_LAST_INPUT, snap.lastInput)
+        out.putLong(KEY_SONG_ID, snap.songId)
+        out.putString(KEY_JSON, snap.json)
+        if (snap.errorText != null) {
+            out.putString(KEY_ERROR, snap.errorText)
+        } else {
+            out.remove(KEY_ERROR)
+        }
+    }
+
+    fun restoreState(context: Context, saved: Bundle?): Boolean {
+        attach(context)
+        if (saved == null) return false
+        val snap = SavedSnapshot(
+            input = saved.getString(KEY_INPUT, ""),
+            lastInput = saved.getString(KEY_LAST_INPUT, ""),
+            songId = saved.getLong(KEY_SONG_ID, -1L),
+            json = saved.getString(KEY_JSON, ""),
+            errorText = saved.getString(KEY_ERROR),
+        )
+        return restoreSnapshot(snap)
+    }
+
+    @VisibleForTesting
+    fun captureSnapshot(): SavedSnapshot = SavedSnapshot(
+        input = query,
+        lastInput = lastInput,
+        songId = songId,
+        json = wiki?.rawJson.orEmpty(),
+        errorText = errorText,
+    )
+
+    @VisibleForTesting
+    fun restoreSnapshot(snap: SavedSnapshot?): Boolean {
+        if (snap == null) return false
+        initialRestoreHandled = true
+        query = snap.input
+        lastInput = snap.lastInput.ifEmpty { snap.input.trim() }
+        errorText = snap.errorText
+        if (snap.json.isNotEmpty()) {
+            try {
+                val parsed = SongWiki.fromJson(snap.json)
+                wiki = parsed
+                songId = if (snap.songId > 0L) snap.songId else parsed.songId
+                pendingSongId = songId
+                return true
+            } catch (_: WikiException) {
+                wiki = null
+            }
+        }
+        return query.isNotEmpty() || errorText != null
+    }
+
+    @VisibleForTesting
+    fun applyFetchFailureForTest(message: String) {
+        loading = false
+        errorText = message
+    }
+
+    companion object {
+        private const val KEY_INPUT = "wiki_input"
+        private const val KEY_LAST_INPUT = "wiki_last_input"
+        private const val KEY_SONG_ID = "wiki_song_id"
+        private const val KEY_JSON = "wiki_json"
+        private const val KEY_ERROR = "wiki_error"
+    }
+
+
 
     fun submit(context: Context, raw: String) {
         attach(context)
+        initialRestoreHandled = true
         val input = raw.trim()
         lastInput = input
         val directId = WikiIdParser.parse(input)
         val shortUrl = if (WikiIdParser.isValid(directId)) null else WikiIdParser.extractShortUrl(input)
         if (!WikiIdParser.isValid(directId) && shortUrl == null) {
             loading = false
-            wiki = null
             errorText = context.getString(R.string.wiki_id_invalid)
             return
         }
@@ -84,7 +235,6 @@ class WikiQueryStateHolder {
         pendingSongId = if (WikiIdParser.isValid(directId)) directId else -1L
         loading = true
         errorText = null
-        wiki = null
 
         val app = appContext ?: context.applicationContext
         executor.execute {
@@ -119,10 +269,10 @@ class WikiQueryStateHolder {
                         songId = if (result.songId > 0) result.songId else resolvedId
                         pendingSongId = songId
                         errorText = null
-                        historyStore?.push(
+                        historyBackend?.push(
                             QueryHistory.Entry(input, songId, result.rawJson, 0),
                         )
-                        history = historyStore?.load().orEmpty()
+                        history = historyBackend?.load().orEmpty()
                     },
                     onFailure = { error ->
                         if (error is WikiException && error.kind == WikiException.Kind.CANCELLED) {
@@ -135,9 +285,18 @@ class WikiQueryStateHolder {
         }
     }
 
-    /** 点选查询历史：同步回填输入框，优先用离线缓存的 JSON 瞬时还原（对齐原版 WikiQueryView），失败再重新联网。 */
+    /** 点选查询历史：同步回填输入框，优先用离线缓存的 JSON 瞬时还原并置顶，失败再重新联网。 */
     fun selectHistory(context: Context, entry: QueryHistory.Entry) {
         attach(context)
+        selectHistoryWithFallback(entry) { fallback -> submit(context, fallback) }
+    }
+
+    @VisibleForTesting
+    fun selectHistoryWithFallback(
+        entry: QueryHistory.Entry,
+        onNetworkFallback: NetworkFallback,
+    ) {
+        initialRestoreHandled = true
         val title = entry.displayTitle()
         query = title
         lastInput = title
@@ -152,27 +311,35 @@ class WikiQueryStateHolder {
                 wiki = cached
                 songId = if (cached.songId > 0L) cached.songId else entry.id
                 pendingSongId = songId
+                historyBackend?.push(QueryHistory.Entry(entry.input, songId, entry.json, entry.scrollY))
+                history = historyBackend?.load().orEmpty()
                 return
             } catch (_: WikiException) {
                 // 历史 JSON 不可解析时降级重新联网查询
             }
         }
-        submit(context, if (entry.id > 0L) entry.id.toString() else title)
+        onNetworkFallback.fetch(if (entry.id > 0L) entry.id.toString() else title)
     }
 
     /** 重试最后一次输入（错误态的重试按钮）。 */
     fun retry(context: Context) {
-        if (lastInput.isNotEmpty()) submit(context, lastInput)
+        val target = lastInput.ifEmpty { query.trim() }
+        if (target.isNotEmpty()) submit(context, target)
     }
 
-    /** 清空当前结果，回到初始空态（对应原版「查询其他歌曲」）。 */
+    /** 清空当前结果，回到初始空态（对应原版「查询其他歌曲」），同步持久化清空标记。 */
     fun reset() {
+        initialRestoreHandled = true
         generation++
         inflight?.cancel()
         inflight = null
         loading = false
         wiki = null
+        songId = -1L
+        pendingSongId = -1L
+        lastInput = ""
         errorText = null
+        historyBackend?.setActiveCleared(true)
     }
 
     /** 页面销毁时取消在途请求。 */

@@ -12,14 +12,18 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
@@ -82,36 +86,24 @@ internal fun CouiContributionFormSheet(
     @Suppress("UNUSED_EXPRESSION")
     resolvedTick
 
+    val compactFormLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
+    val useTwoPaneForm = com.auramusic.wiki.classic.coui.couiUseTwoPaneSheet()
+    val formSheetMaxW = if (useTwoPaneForm) {
+        com.auramusic.wiki.classic.coui.couiTwoPaneSheetMaxWidth()
+    } else {
+        com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
+    }
     CouiBottomSheet(
         show = show,
         title = item.displayName(),
-        showInMaxHeight = true,
+        sheetMaxWidth = formSheetMaxW,
+        showInMaxHeight = false,
         showDragHandle = true,
         enablePullUp = false,
         backgroundColor = BottomSheetDefaults.backgroundColor(),
         onDismissRequest = onDismiss,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            val formListState = androidx.compose.foundation.lazy.rememberLazyListState()
-            SelectionContainer(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                LazyColumn(
-                    state = formListState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .couiSheetFadingEdges(formListState),
-                    contentPadding = PaddingValues(
-                        start = 24.dp,
-                        end = 24.dp,
-                        top = 4.dp,
-                        bottom = 16.dp,
-                    ),
-                    // 紧凑行距与信息分组，兼顾快速扫读状态、标识与明细长内容
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+        val basicInfoItems: LazyListScope.() -> Unit = {
                 item {
                     Column(
                         modifier = Modifier
@@ -229,6 +221,8 @@ internal fun CouiContributionFormSheet(
                     }
                 }
 
+        }
+        val contentDetailItems: LazyListScope.() -> Unit = {
                 item {
                     FormSectionTitle(stringResource(R.string.form_section_content))
                 }
@@ -338,14 +332,9 @@ internal fun CouiContributionFormSheet(
                         )
                     }
                 }
-                }
-            }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-            ) {
+        }
+        val actionsBlock: @Composable (Modifier) -> Unit = { actMod ->
+            Column(actMod) {
                 val id = WikiIdParser.parse(item.targetId)
                 val album = ContributionActions.isAlbumTarget(item)
                 val playable = (id > 0L || AlbumTargetResolver.cachedAlbumId(item) > 0L) &&
@@ -485,6 +474,58 @@ internal fun CouiContributionFormSheet(
                         },
                     )
                 }
+            }
+        }
+
+        if (useTwoPaneForm) {
+            val leftState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val rightState = androidx.compose.foundation.lazy.rememberLazyListState()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(com.auramusic.wiki.classic.coui.couiTwoPaneSheetContentHeight(104.dp, 24.dp, 500.dp))
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 12.dp),
+            ) {
+                Column(Modifier.weight(0.43f).fillMaxHeight().padding(end = 12.dp)) {
+                    SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            state = leftState,
+                            modifier = Modifier.fillMaxSize().couiSheetFadingEdges(leftState),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) { basicInfoItems() }
+                    }
+                    actionsBlock(Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+                Box(Modifier.fillMaxHeight().width(0.75.dp).background(colors.divider))
+                SelectionContainer(Modifier.weight(0.57f).fillMaxHeight().padding(start = 12.dp)) {
+                    LazyColumn(
+                        state = rightState,
+                        modifier = Modifier.fillMaxSize().couiSheetFadingEdges(rightState),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { contentDetailItems() }
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val formListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                SelectionContainer(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    LazyColumn(
+                        state = formListState,
+                        modifier = Modifier.fillMaxWidth()
+                            .heightIn(max = if (compactFormLand) 240.dp else 560.dp)
+                            .couiSheetFadingEdges(formListState),
+                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        basicInfoItems()
+                        contentDetailItems()
+                    }
+                }
+                actionsBlock(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp))
             }
         }
     }

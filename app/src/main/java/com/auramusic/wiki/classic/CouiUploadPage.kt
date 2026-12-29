@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,7 +43,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -149,6 +152,7 @@ internal fun CouiUploadPage(
     onPickAudio: () -> Unit,
     onPickFolder: () -> Unit,
     onReplaceAudio: () -> Unit,
+    secondaryListState: LazyListState = rememberLazyListState(),
 ) {
     val context = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -227,17 +231,12 @@ internal fun CouiUploadPage(
         state.searchArtists(keyword)
     }
 
-    val wide = com.auramusic.wiki.classic.coui.isWideWindow()
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
-                .couiPageScroll(scope),
-            contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
-            flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
-        ) {
+    val useTwoPane = com.auramusic.wiki.classic.coui.couiUseTwoPane()
+    val useRail = com.auramusic.wiki.classic.coui.couiUseNavigationRail()
+    val extraBottom = if (useRail) 20.dp else 96.dp
+    val panePadding = rememberExtraBottomPadding(scope.contentPadding, extraBottom)
+
+    val upLeftFormItems: LazyListScope.() -> Unit = {
         if (ui.bannerKind != 0) {
             item(key = "up_banner") {
                 UploadBanner(
@@ -529,31 +528,66 @@ internal fun CouiUploadPage(
                     minLines = 1,
                 )
                 Spacer(Modifier.height(8.dp))
-                CouiRectTextField(
-                    value = state.subtitle,
-                    onValueChange = { state.subtitle = it },
-                    cornerRadius = 16.dp,
-                    useLabelAsPlaceholder = false,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = stringResource(R.string.au_album_subtitle),
-                    singleLine = false,
-                    maxLines = 3,
-                    minLines = 1,
-                )
-                Spacer(Modifier.height(4.dp))
-                FieldHint(stringResource(R.string.au_album_subtitle_hint))
-                Spacer(Modifier.height(8.dp))
-                CouiRectTextField(
-                    value = state.transName,
-                    onValueChange = { state.transName = it },
-                    cornerRadius = 16.dp,
-                    useLabelAsPlaceholder = false,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = stringResource(R.string.au_album_trans),
-                    singleLine = false,
-                    maxLines = 3,
-                    minLines = 1,
-                )
+                if (useTwoPane) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            CouiRectTextField(
+                                value = state.subtitle,
+                                onValueChange = { state.subtitle = it },
+                                cornerRadius = 16.dp,
+                                useLabelAsPlaceholder = false,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = stringResource(R.string.au_album_subtitle),
+                                singleLine = false,
+                                maxLines = 3,
+                                minLines = 1,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            FieldHint(stringResource(R.string.au_album_subtitle_hint))
+                        }
+                        CouiRectTextField(
+                            value = state.transName,
+                            onValueChange = { state.transName = it },
+                            cornerRadius = 16.dp,
+                            useLabelAsPlaceholder = false,
+                            modifier = Modifier.weight(1f),
+                            label = stringResource(R.string.au_album_trans),
+                            singleLine = false,
+                            maxLines = 3,
+                            minLines = 1,
+                        )
+                    }
+                } else {
+                    CouiRectTextField(
+                        value = state.subtitle,
+                        onValueChange = { state.subtitle = it },
+                        cornerRadius = 16.dp,
+                        useLabelAsPlaceholder = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = stringResource(R.string.au_album_subtitle),
+                        singleLine = false,
+                        maxLines = 3,
+                        minLines = 1,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FieldHint(stringResource(R.string.au_album_subtitle_hint))
+                    Spacer(Modifier.height(8.dp))
+                    CouiRectTextField(
+                        value = state.transName,
+                        onValueChange = { state.transName = it },
+                        cornerRadius = 16.dp,
+                        useLabelAsPlaceholder = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = stringResource(R.string.au_album_trans),
+                        singleLine = false,
+                        maxLines = 3,
+                        minLines = 1,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 // 专辑类型选择（r34 视觉一致性优化）：与同卡矩形文本框保持同亮度透明底、56dp 最小高与统一描边粗细
                 val albumTypes = remember { AlbumDraft.ALBUM_TYPES.toList() }
@@ -957,6 +991,8 @@ internal fun CouiUploadPage(
             }
         }
 
+    }
+    val upRightSongsAndSubmitItems: LazyListScope.() -> Unit = {
         item(key = "up_songs") {
             UploadSectionCard(
                 title = stringResource(R.string.au_songs),
@@ -1056,6 +1092,70 @@ internal fun CouiUploadPage(
             }
         }
     }
+
+    if (useTwoPane) {
+        val rightListState = secondaryListState
+        LaunchedEffect(rightListState) {
+            androidx.compose.runtime.snapshotFlow { rightListState.isScrollInProgress }.collect { scrolling ->
+                if (scrolling) focusManager.clearFocus()
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 1200.dp)
+                    .fillMaxSize(),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(0.52f)
+                        .fillMaxHeight()
+                        .couiPageScroll(scope),
+                    contentPadding = panePadding,
+                    flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+                ) {
+                    upLeftFormItems()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(vertical = 12.dp)
+                        .width(0.75.dp)
+                        .background(colors.divider),
+                )
+                LazyColumn(
+                    state = rightListState,
+                    modifier = Modifier
+                        .weight(0.48f)
+                        .fillMaxHeight()
+                        .couiPageScroll(scope),
+                    contentPadding = panePadding,
+                    flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+                ) {
+                    upRightSongsAndSubmitItems()
+                }
+            }
+        }
+    } else {
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .let { base ->
+                        val maxW = com.auramusic.wiki.classic.coui.couiContentMaxWidth()
+                        if (maxW != androidx.compose.ui.unit.Dp.Unspecified) base.widthIn(max = maxW) else base
+                    }
+                    .couiPageScroll(scope),
+                contentPadding = panePadding,
+                flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
+            ) {
+                upLeftFormItems()
+                upRightSongsAndSubmitItems()
+            }
+        }
     }
 
     // 发行日期选择器：支持纯数字直接输入（如 20261213 自动匹配 2026-12-13）并与三列滚轮双向同步
@@ -1418,7 +1518,7 @@ private fun ArtistPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(min = if (pickerCompactLand) 88.dp else 160.dp, max = if (pickerCompactLand) 220.dp else 380.dp)
+                    .heightIn(max = if (pickerCompactLand) 220.dp else 380.dp)
                     .couiSheetFadingEdges(pickerListState),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
             ) {
@@ -1572,7 +1672,10 @@ private fun ArtistPill(
             Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = COUIIcons.Close,
-                contentDescription = stringResource(R.string.au_action_cancel),
+                contentDescription = stringResource(
+                    R.string.a11y_remove_artist,
+                    artist.name.ifBlank { stringResource(R.string.form_unknown_artist) },
+                ),
                 tint = colors.labelSecondary,
                 modifier = Modifier
                     .size(16.dp)
@@ -1613,6 +1716,7 @@ private fun AddArtistPill(onClick: () -> Unit) {
             style = COUITheme.textStyles.bodyM,
             color = primary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1861,7 +1965,7 @@ private fun SongRow(
         if (uploaded) {
             Icon(
                 imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Ok,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.au_song_uploaded),
                 tint = colors.green,
                 modifier = Modifier
                     .padding(start = 8.dp)
@@ -2458,7 +2562,7 @@ private fun CouiStepperRow(
             enabled = value > min,
             size = 34.dp,
             tonal = true,
-            contentDescription = "-",
+            contentDescription = stringResource(R.string.a11y_stepper_decrease, label),
         ) {
             Text(
                 text = "−",
@@ -2478,7 +2582,7 @@ private fun CouiStepperRow(
             enabled = value < max,
             size = 34.dp,
             tonal = true,
-            contentDescription = "+",
+            contentDescription = stringResource(R.string.a11y_stepper_increase, label),
         ) {
             Icon(
                 imageVector = COUIIcons.Add,
@@ -2513,14 +2617,14 @@ private fun CoverPreview(path: String, version: Int) {
             val image = remember(loaded) { loaded.asImageBitmap() }
             Image(
                 bitmap = image,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.a11y_album_cover_preview),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(104.dp),
             )
         } else {
             Icon(
                 imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Image,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.a11y_album_cover_empty),
                 tint = colors.labelTertiary,
                 modifier = Modifier.size(32.dp),
             )

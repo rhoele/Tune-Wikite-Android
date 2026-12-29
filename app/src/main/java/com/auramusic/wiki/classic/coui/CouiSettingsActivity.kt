@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.runtime.Composable
 import com.auramusic.wiki.classic.AppearanceManager
 import com.auramusic.wiki.classic.SettingsActivity
+import com.auramusic.wiki.classic.UiSwitchCoordinator
 
 /**
  * COUI 界面的设置主页（双 UI 体系的 COUI 侧入口）。
@@ -17,15 +18,14 @@ class CouiSettingsActivity : CouiActivity() {
     override fun Content() {
         CouiSettingsScreen(
             onBack = { finish() },
-            onSwitchToClassic = {
-                // 写回界面风格后回到原版主界面：清空整个任务栈，
-                // 避免返回栈里残留一整套 COUI 页面（COUI 主界面 / 设置页）。
-                AppearanceManager.setUiStyle(this, AppearanceManager.UI_STYLE_CLASSIC)
-                startActivity(
-                    Intent(this, com.auramusic.wiki.classic.MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            onSwitchToClassic = { saveDraft, discardUnsaved, onFailed ->
+                UiSwitchCoordinator.executeSwitchFromActivity(
+                    this,
+                    AppearanceManager.UI_STYLE_CLASSIC,
+                    saveDraft,
+                    discardUnsaved,
+                    onFailed,
                 )
-                finish()
             },
         )
     }

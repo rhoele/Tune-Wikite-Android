@@ -59,6 +59,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import com.auramusic.wiki.classic.R
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -132,9 +134,222 @@ fun Modifier.couiPageScroll(scope: CouiPageContentScope): Modifier = this
 fun isWideWindow(): Boolean {
     val size = LocalWindowInfo.current.containerSize
     return with(LocalDensity.current) {
-        val width = size.width.toDp()
-        val height = size.height.toDp()
-        width >= 840.dp || (width >= 600.dp && height < width)
+        val wDp = size.width.toDp().value.toInt()
+        val hDp = size.height.toDp().value.toInt()
+        com.auramusic.wiki.classic.WindowLayoutMetrics.isWideWindow(wDp, hDp)
+    }
+}
+
+@Composable
+fun couiContentMaxWidth(): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val wDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    val limit = com.auramusic.wiki.classic.WindowLayoutMetrics.contentMaxWidthDp(wDp)
+    return if (limit > 0) limit.dp else Dp.Unspecified
+}
+
+@Composable
+fun couiGridMaxWidth(): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val wDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    val limit = com.auramusic.wiki.classic.WindowLayoutMetrics.gridMaxWidthDp(wDp)
+    return if (limit > 0) limit.dp else Dp.Unspecified
+}
+
+@Composable
+fun couiContributionColumns(): Int {
+    val size = LocalWindowInfo.current.containerSize
+    val wDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.contributionColumns(wDp)
+}
+
+@Composable
+fun couiResponsiveSheetMaxWidth(): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val wDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    val limit = com.auramusic.wiki.classic.WindowLayoutMetrics.sheetMaxWidthDp(wDp)
+    return if (limit > 0) limit.dp else Dp.Unspecified
+}
+
+@Composable
+fun couiUseNavigationRail(): Boolean {
+    val size = LocalWindowInfo.current.containerSize
+    return with(LocalDensity.current) {
+        val wDp = size.width.toDp().value.toInt()
+        val hDp = size.height.toDp().value.toInt()
+        com.auramusic.wiki.classic.WindowLayoutMetrics.useNavigationRail(wDp, hDp)
+    }
+}
+
+@Composable
+fun couiUseTwoPane(): Boolean {
+    val size = LocalWindowInfo.current.containerSize
+    return with(LocalDensity.current) {
+        val wDp = size.width.toDp().value.toInt()
+        val hDp = size.height.toDp().value.toInt()
+        com.auramusic.wiki.classic.WindowLayoutMetrics.useTwoPane(wDp, hDp)
+    }
+}
+
+@Composable
+fun couiUseTwoPaneSheet(): Boolean {
+    val size = LocalWindowInfo.current.containerSize
+    return with(LocalDensity.current) {
+        val wDp = size.width.toDp().value.toInt()
+        val hDp = size.height.toDp().value.toInt()
+        com.auramusic.wiki.classic.WindowLayoutMetrics.useTwoPaneSheet(wDp, hDp)
+    }
+}
+
+@Composable
+fun couiTwoPaneSheetMaxWidth(): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val wDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp).dp
+}
+
+@Composable
+fun couiTwoPaneLeftWidth(): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val wDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.twoPaneLeftWidthDp(wDp).dp
+}
+
+@Composable
+fun couiWikiTwoPaneLeftWidth(containerWidthDp: Int = 0): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val winWDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    val basis = if (containerWidthDp > 0) containerWidthDp else winWDp
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.wikiTwoPaneLeftWidthDp(basis).dp
+}
+
+@Composable
+fun couiContribTwoPaneLeftWidth(containerWidthDp: Int = 0): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val winWDp = with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    val basis = if (containerWidthDp > 0) containerWidthDp else winWDp
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.contribTwoPaneLeftWidthDp(basis).dp
+}
+
+@Composable
+fun couiTwoPaneSheetContentHeight(
+    headerOverheadDp: Dp = 100.dp,
+    bottomOverheadDp: Dp = 28.dp,
+    tabletMaxDp: Dp = 460.dp,
+): Dp {
+    val size = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val winHDp = with(density) { size.height.toDp().value.toInt() }
+    val winWDp = with(density) { size.width.toDp().value.toInt() }
+    val compactLand = com.auramusic.wiki.classic.WindowLayoutMetrics.isCompactLandscape(winWDp, winHDp)
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.twoPaneSheetContentHeightDp(
+        winHDp,
+        headerOverheadDp.value.toInt(),
+        bottomOverheadDp.value.toInt(),
+        compactLand,
+        tabletMaxDp.value.toInt(),
+    ).dp
+}
+
+@Composable
+fun couiAudioSheetLeftWeight(sheetWidthDp: Dp = Dp.Unspecified): Float {
+    val size = LocalWindowInfo.current.containerSize
+    val basis = if (sheetWidthDp != Dp.Unspecified) {
+        sheetWidthDp.value.toInt()
+    } else {
+        with(LocalDensity.current) { size.width.toDp().value.toInt() }
+    }
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.audioSheetLeftWeight(basis)
+}
+
+/**
+ * 双栏设置/子页面通用容器：宽屏（`>= 720dp`）自动分拆左右两列独立滚动，
+ * 且两列均联动 [CouiPageScaffold] 顶栏渐进模糊光晕；竖屏或窄分屏保持原单列 [CouiPage]。
+ */
+@Composable
+fun CouiSettingsAdaptivePage(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String = "",
+    onBack: (() -> Unit)? = null,
+    topBarStyle: CouiTopBarStyle = CouiTopBarStyle.Large,
+    maxWidth: Dp = 1140.dp,
+    leftWeight: Float = 1f,
+    rightWeight: Float = 1f,
+    actions: @Composable RowScope.() -> Unit = {},
+    snackbarHostState: SnackbarHostState? = null,
+    overlays: @Composable () -> Unit = {},
+    leftContent: LazyListScope.() -> Unit,
+    rightContent: LazyListScope.() -> Unit,
+) {
+    val useTwoCol = couiUseTwoPane()
+    val leftListState = rememberLazyListState()
+    val rightListState = rememberLazyListState()
+    if (useTwoCol) {
+        CouiPageScaffold(
+            title = title,
+            modifier = modifier,
+            subtitle = subtitle,
+            onBack = onBack,
+            topBarStyle = topBarStyle,
+            wide = true,
+            actions = actions,
+            snackbarHostState = snackbarHostState,
+            listState = leftListState,
+            secondaryListState = rightListState,
+        ) { scope ->
+            Box(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = maxWidth)
+                        .fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LazyColumn(
+                        state = leftListState,
+                        modifier = Modifier
+                            .weight(leftWeight)
+                            .fillMaxHeight()
+                            .couiPageScroll(scope),
+                        contentPadding = scope.contentPadding,
+                        flingBehavior = rememberCOUIFlingBehavior(),
+                    ) {
+                        leftContent()
+                        item(key = "coui_settings_left_tail") { Spacer(Modifier.height(24.dp)) }
+                    }
+                    LazyColumn(
+                        state = rightListState,
+                        modifier = Modifier
+                            .weight(rightWeight)
+                            .fillMaxHeight()
+                            .couiPageScroll(scope),
+                        contentPadding = scope.contentPadding,
+                        flingBehavior = rememberCOUIFlingBehavior(),
+                    ) {
+                        rightContent()
+                        item(key = "coui_settings_right_tail") { Spacer(Modifier.height(24.dp)) }
+                    }
+                }
+                overlays()
+            }
+        }
+    } else {
+        CouiPage(
+            title = title,
+            modifier = modifier,
+            subtitle = subtitle,
+            onBack = onBack,
+            topBarStyle = topBarStyle,
+            wide = isWideWindow(),
+            actions = actions,
+            snackbarHostState = snackbarHostState,
+            listState = leftListState,
+            overlays = overlays,
+        ) {
+            leftContent()
+            rightContent()
+        }
     }
 }
 
@@ -150,6 +365,7 @@ fun CouiPageScaffold(
     onBack: (() -> Unit)? = null,
     topBarStyle: CouiTopBarStyle = CouiTopBarStyle.Large,
     wide: Boolean = false,
+    consumeStartInset: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     topBarBottomContent: @Composable () -> Unit = {},
     topOverlay: @Composable (topInsetPx: () -> Int) -> Unit = {},
@@ -164,6 +380,7 @@ fun CouiPageScaffold(
     floatingToolbarPosition: ToolbarPosition = ToolbarPosition.BottomCenter,
     scrollBehavior: ScrollBehavior = COUIScrollBehavior(),
     listState: LazyListState? = null,
+    secondaryListState: LazyListState? = null,
     snackbarBottomClearance: () -> Dp = { 0.dp },
     registerFeedbackHost: Boolean = true,
     floatingOverlay: @Composable BoxScope.() -> Unit = {},
@@ -230,6 +447,7 @@ fun CouiPageScaffold(
                             onBack = onBack,
                             style = topBarStyle,
                             wide = wide,
+                            consumeStartInset = consumeStartInset,
                             actions = actions,
                             searchState = topBarSearchState,
                             bottomContent = topBarBottomContent,
@@ -266,7 +484,7 @@ fun CouiPageScaffold(
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val safeHorizontal = WindowInsets.displayCutout
             .union(WindowInsets.navigationBars)
-            .only(WindowInsetsSides.Horizontal)
+            .only(if (consumeStartInset) WindowInsetsSides.End else WindowInsetsSides.Horizontal)
             .asPaddingValues()
         // 严禁在组合期读取 innerPadding.calculateTopPadding()，否则顶栏折叠每帧都会触发整页重组；
         // 改为仅在布局/光晕读取 lambda 内按需懒读。
@@ -279,8 +497,10 @@ fun CouiPageScaffold(
                 }
             }
         }
-        val padding = remember(innerPadding, navBottom, safeHorizontal) {
-            PageContentPadding(innerPadding, navBottom, safeHorizontal)
+        val compactLandscape = isCompactLandscape()
+        val extraTopPadding = if (compactLandscape) 4.dp else 12.dp
+        val padding = remember(innerPadding, navBottom, safeHorizontal, extraTopPadding) {
+            PageContentPadding(innerPadding, navBottom, safeHorizontal, extraTopPadding)
         }
         val scope = remember(padding, scrollBehavior, backdrop) {
             CouiPageContentScope(padding, scrollBehavior, backdrop)
@@ -306,6 +526,7 @@ fun CouiPageScaffold(
                     backdrop = backdrop,
                     scrollBehavior = scrollBehavior,
                     listState = listState,
+                    secondaryListState = secondaryListState,
                     activeTopPx = topInsetProvider,
                     overlayHeightPx = topOverlayGlowHeightPx ?: { topOverlayHeightPx },
                     modifier = Modifier.align(Alignment.TopCenter),
@@ -458,6 +679,7 @@ private fun UnifiedTopAppBarGlow(
     backdrop: LayerBackdrop,
     scrollBehavior: ScrollBehavior,
     listState: LazyListState?,
+    secondaryListState: LazyListState? = null,
     activeTopPx: () -> Int,
     overlayHeightPx: () -> Int,
     modifier: Modifier = Modifier,
@@ -481,15 +703,19 @@ private fun UnifiedTopAppBarGlow(
     val thresholdPx = with(density) {
         io.github.suqi8.coui.kmp.blur.TopAppBarGlowDefaults.AlphaScrollThreshold.toPx()
     }.coerceAtLeast(1f)
-    // 使用 derivedStateOf 钳位到 [0, thresholdPx]，列表已滚过阈值后不触发额外重组，兼顾 120Hz 零开销
-    val listScrollFallbackPx by remember(listState, thresholdPx) {
+    // 使用 derivedStateOf 钳位到 [0, thresholdPx]，双栏任意一列滚过阈值即激活顶栏渐进模糊，
+    // 彻底避免仅滚动右栏时右上角圆形按钮与正文发生无遮挡重叠，同时兼顾 120Hz 零开销。
+    val listScrollFallbackPx by remember(listState, secondaryListState, thresholdPx) {
         derivedStateOf {
-            val state = listState ?: return@derivedStateOf 0f
-            if (state.firstVisibleItemIndex > 0) {
-                thresholdPx
-            } else {
-                state.firstVisibleItemScrollOffset.toFloat().coerceIn(0f, thresholdPx)
+            fun offsetOf(state: LazyListState?): Float {
+                if (state == null) return 0f
+                return if (state.firstVisibleItemIndex > 0) {
+                    thresholdPx
+                } else {
+                    state.firstVisibleItemScrollOffset.toFloat().coerceIn(0f, thresholdPx)
+                }
             }
+            maxOf(offsetOf(listState), offsetOf(secondaryListState))
         }
     }
     val effectiveScrollOffsetPx = effectiveTopBarGlowOffsetPx(
@@ -517,19 +743,20 @@ private fun UnifiedTopAppBarGlow(
     }
 }
 
-/** 页面内容 padding：Scaffold 内边距 + 横屏刘海/侧边导航安全区 + 12dp 顶部留白。 */
+/** 页面内容 padding：Scaffold 内边距 + 横屏刘海/侧边导航安全区 + 顶部呼吸留白（紧凑横屏收紧至 4dp）。 */
 @Stable
 private class PageContentPadding(
     private val innerPadding: PaddingValues,
     private val navBottom: Dp,
     private val safeHorizontal: PaddingValues,
+    private val extraTop: Dp = 12.dp,
 ) : PaddingValues {
     override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = max(
         innerPadding.calculateLeftPadding(layoutDirection),
         safeHorizontal.calculateLeftPadding(layoutDirection),
     )
 
-    override fun calculateTopPadding(): Dp = innerPadding.calculateTopPadding() + 12.dp
+    override fun calculateTopPadding(): Dp = innerPadding.calculateTopPadding() + extraTop
 
     override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = max(
         innerPadding.calculateRightPadding(layoutDirection),
@@ -544,9 +771,9 @@ private class PageContentPadding(
 fun isCompactLandscape(): Boolean {
     val density = LocalDensity.current
     val size = LocalWindowInfo.current.containerSize
-    val w = with(density) { size.width.toDp() }
-    val h = with(density) { size.height.toDp() }
-    return h < 500.dp && w >= 560.dp
+    val w = with(density) { size.width.toDp().value.toInt() }
+    val h = with(density) { size.height.toDp().value.toInt() }
+    return com.auramusic.wiki.classic.WindowLayoutMetrics.isCompactLandscape(w, h)
 }
 
 /** 宽屏/平板下的内容居中限宽修饰符（与原版 MaxWidthLinearLayout 840dp 对齐）。 */
@@ -607,12 +834,13 @@ fun CouiPage(
         snackbarHostState = snackbarHostState,
         listState = listState,
     ) { scope ->
+        val contentMaxW = couiContentMaxWidth()
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
+                    .then(if (contentMaxW != Dp.Unspecified) Modifier.widthIn(max = contentMaxW) else Modifier)
                     .couiPageScroll(scope),
                 contentPadding = scope.contentPadding,
                 // COUI 列表用 SpringOverScroller 回弹，比 Compose 默认更「长」。
@@ -643,6 +871,7 @@ fun CouiPageTopBar(
     onBack: (() -> Unit)? = null,
     style: CouiTopBarStyle = CouiTopBarStyle.Large,
     wide: Boolean = false,
+    consumeStartInset: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     searchState: TopAppBarSearchState? = null,
     bottomContent: @Composable () -> Unit = {},
@@ -692,7 +921,7 @@ fun CouiPageTopBar(
     }
     val horizontalSafeInsets = WindowInsets.displayCutout
         .union(WindowInsets.navigationBars)
-        .only(WindowInsetsSides.Horizontal)
+        .only(if (consumeStartInset) WindowInsetsSides.End else WindowInsetsSides.Horizontal)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -746,7 +975,7 @@ fun CouiPageTopBar(
                 ) {
                     Icon(
                         imageVector = COUIIcons.Back,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.back),
                         tint = colors.labelPrimary,
                     )
                 }

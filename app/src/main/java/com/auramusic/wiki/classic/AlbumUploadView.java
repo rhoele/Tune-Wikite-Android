@@ -28,6 +28,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
@@ -111,6 +112,7 @@ public class AlbumUploadView extends FrameLayout {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private NestedScrollView scroll;
+    private NestedScrollView rightScroll;
     private TextInputEditText targetInput;
     private ChipGroup targetChips;
     private LinearProgressIndicator artistSearchProgress;
@@ -469,6 +471,83 @@ public class AlbumUploadView extends FrameLayout {
         renderArtistSuggestions();
         renderCompanyRecommendation();
         refreshCompanyHistory();
+        applyTwoPaneWorkbenchIfNeeded(context);
+    }
+
+    private void applyTwoPaneWorkbenchIfNeeded(Context context) {
+        int wDp = WindowLayoutMetrics.screenWidthDp(context);
+        int hDp = WindowLayoutMetrics.screenHeightDp(context);
+        if (!WindowLayoutMetrics.useTwoPane(wDp, hDp) || scroll == null) return;
+        MaxWidthLinearLayout rootCol = findViewById(R.id.au_root_col);
+        View cardSongs = findViewById(R.id.card_au_songs);
+        if (rootCol == null || cardSongs == null) return;
+        float d = context.getResources().getDisplayMetrics().density;
+        int hm = getResources().getDimensionPixelSize(R.dimen.screen_horizontal_margin);
+        int topPad = getResources().getDimensionPixelSize(R.dimen.spacing_md);
+        int bottomPad = getResources().getDimensionPixelSize(R.dimen.spacing_xl);
+        pairSiblingFields(context, findViewById(R.id.til_au_subtitle), findViewById(R.id.til_au_trans));
+        pairSiblingFields(context, findViewById(R.id.til_au_type), findViewById(R.id.row_au_publish));
+        rootCol.setCustomMaxWidthDp(9999);
+        rootCol.setPadding(hm, topPad, Math.round(12f * d), bottomPad);
+        View[] rightViews = {cardSongs, submitButton, findViewById(R.id.pb_au), findViewById(R.id.tv_au_status)};
+        for (View rv : rightViews) {
+            if (rv != null && rv.getParent() instanceof ViewGroup) {
+                ((ViewGroup) rv.getParent()).removeView(rv);
+            }
+        }
+        removeView(scroll);
+        MaxWidthLinearLayout wb = new MaxWidthLinearLayout(context);
+        wb.setCustomMaxWidthDp(1200);
+        wb.setOrientation(LinearLayout.HORIZONTAL);
+        FrameLayout.LayoutParams wbLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        wbLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        wb.addView(scroll, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.52f));
+        View div = new View(context);
+        div.setBackgroundColor(MaterialColors.getColor(
+                div, com.google.android.material.R.attr.colorOutlineVariant));
+        wb.addView(div, new LinearLayout.LayoutParams(Math.max(1, Math.round(d)), LayoutParams.MATCH_PARENT));
+        NestedScrollView rScroll = new NestedScrollView(context);
+        rScroll.setClipToPadding(false);
+        rScroll.setFillViewport(true);
+        rScroll.setOverScrollMode(OVER_SCROLL_ALWAYS);
+        LinearLayout rightCol = new LinearLayout(context);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setPadding(Math.round(12f * d), topPad, hm, bottomPad);
+        for (View rv : rightViews) {
+            if (rv != null) rightCol.addView(rv);
+        }
+        rScroll.addView(rightCol, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        wb.addView(rScroll, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.48f));
+        addView(wb, wbLp);
+        rightScroll = rScroll;
+    }
+
+    private void pairSiblingFields(Context context, @Nullable View first, @Nullable View second) {
+        if (first == null || second == null) return;
+        if (!(first.getParent() instanceof LinearLayout)) return;
+        LinearLayout parent = (LinearLayout) first.getParent();
+        if (second.getParent() != parent) return;
+        int idx = parent.indexOfChild(first);
+        if (idx < 0) return;
+        parent.removeView(first);
+        parent.removeView(second);
+        float d = context.getResources().getDisplayMetrics().density;
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.TOP);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = getResources().getDimensionPixelSize(R.dimen.spacing_md);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        fLp.topMargin = 0;
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        sLp.topMargin = 0;
+        sLp.setMarginStart(Math.round(10f * d));
+        row.addView(first, fLp);
+        row.addView(second, sLp);
+        parent.addView(row, idx, rowLp);
     }
 
     private final ItemTouchHelper touchHelper = new ItemTouchHelper(
@@ -583,18 +662,24 @@ public class AlbumUploadView extends FrameLayout {
     }
 
     /** 页面主滚动容器（供底栏模糊跟随超限位移）。 */
+    /** 复点当前导航项回顶（左右双栏同步回顶，对齐 COUI F-10）。 */
+    public void scrollToTop() {
+        if (scroll != null) scroll.smoothScrollTo(0, 0);
+        if (rightScroll != null) rightScroll.smoothScrollTo(0, 0);
+    }
+
     androidx.core.widget.NestedScrollView mainScroll() {
         return scroll;
     }
 
     /** 底部覆盖层高度（px）：只增加滚动余量，避免与悬浮底栏争夺底部空间。 */
     public void setBottomInset(int px) {
-        if (scroll == null) {
-            return;
+        int safe = Math.max(0, px);
+        if (scroll != null && scroll.getPaddingBottom() != safe) {
+            scroll.setPadding(scroll.getPaddingLeft(), scroll.getPaddingTop(), scroll.getPaddingRight(), safe);
         }
-        if (scroll.getPaddingBottom() != px) {
-            scroll.setPadding(scroll.getPaddingLeft(), scroll.getPaddingTop(),
-                    scroll.getPaddingRight(), px);
+        if (rightScroll != null && rightScroll.getPaddingBottom() != safe) {
+            rightScroll.setPadding(rightScroll.getPaddingLeft(), rightScroll.getPaddingTop(), rightScroll.getPaddingRight(), safe);
         }
     }
 
@@ -606,15 +691,11 @@ public class AlbumUploadView extends FrameLayout {
 
     /** 内容滚动时通知宿主重新采样底栏玻璃，保证透明底栏在每个页面都跟随内容。 */
     public void setOnContentScrollListener(@Nullable Runnable listener) {
-        if (scroll == null) {
-            return;
-        }
-        scroll.setOnScrollChangeListener(
-                (NestedScrollView.OnScrollChangeListener) (v, x, y, oldX, oldY) -> {
-                    if (y != oldY && listener != null) {
-                        listener.run();
-                    }
-                });
+        NestedScrollView.OnScrollChangeListener cb = (v, x, y, oldX, oldY) -> {
+            if (y != oldY && listener != null) listener.run();
+        };
+        if (scroll != null) scroll.setOnScrollChangeListener(cb);
+        if (rightScroll != null) rightScroll.setOnScrollChangeListener(cb);
     }
 
     private void beginUploadTask(Object key) {
@@ -2193,6 +2274,7 @@ public class AlbumUploadView extends FrameLayout {
         buildTagChips();
         agreement.setChecked(false);
         refreshCompanyHistory();
+        UiSwitchDraftStore.clear(getContext());
         scroll.scrollTo(0, 0);
     }
 
@@ -2648,5 +2730,236 @@ public class AlbumUploadView extends FrameLayout {
 
     private void toast(String text) {
         Feedback.show(this, text);
+    }
+
+    // ------------------------------------------------------------------
+    // 跨 UI 切换草稿快照与安全恢复（F-06）
+    // ------------------------------------------------------------------
+
+    public boolean hasActiveUpload() {
+        if (submitting || coverUploading || !activeUploads.isEmpty()) {
+            return true;
+        }
+        for (AlbumDraft.Song s : songs) {
+            if (s.uploading()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean hasUnsavedDraft() {
+        return captureDraft().hasContent();
+    }
+
+    public UiSwitchDraftStore.AlbumFormDraft captureDraft() {
+        UiSwitchDraftStore.AlbumFormDraft d = new UiSwitchDraftStore.AlbumFormDraft();
+        d.targetArtist = targetArtist;
+        d.albumArtists.addAll(albumArtists);
+        d.removedAlbumArtists.addAll(removedAlbumArtists);
+        d.targetSuggestions.addAll(targetSuggestions);
+        d.albumName = albumName == null ? "" : text(albumName);
+        d.subtitle = albumSubtitle == null ? "" : text(albumSubtitle);
+        d.transName = albumTrans == null ? "" : text(albumTrans);
+        d.albumType = TextUtils.isEmpty(selectedAlbumType) ? AlbumDraft.ALBUM_TYPES[0] : selectedAlbumType;
+        d.company = company == null ? "" : text(company);
+        d.publishTime = publishTime;
+        d.languages.addAll(selectedLanguages);
+        d.tags.addAll(selectedTags);
+        d.source = source == null ? "" : text(source);
+        d.intro = intro == null ? "" : text(intro);
+        d.agreement = agreement != null && agreement.isChecked();
+        d.coverRawPath = coverRawFile != null ? coverRawFile.getAbsolutePath() : "";
+        d.coverSquarePath = coverSquareFile != null ? coverSquareFile.getAbsolutePath() : "";
+        d.coverRawNos = coverRawNos;
+        d.coverSquareNos = coverSquareNos;
+        for (AlbumDraft.Song s : songs) {
+            UiSwitchDraftStore.SongDraft sd = new UiSwitchDraftStore.SongDraft();
+            sd.name = s.name == null ? "" : s.name;
+            sd.subtitle = s.subtitle == null ? "" : s.subtitle;
+            sd.transName = s.transName == null ? "" : s.transName;
+            sd.nameEdited = s.nameEdited;
+            sd.disc = s.disc;
+            sd.track = s.track;
+            sd.filePath = s.file != null ? s.file.getAbsolutePath() : "";
+            sd.mime = s.mime == null ? "audio/mp4" : s.mime;
+            sd.artists.addAll(s.artists);
+            sd.removedArtists.addAll(s.removedArtists);
+            sd.language = s.language == null ? "" : s.language;
+            sd.tags.addAll(s.tags);
+            sd.nosFile = s.nosFile;
+            sd.uploadError = s.uploadError == null ? "" : s.uploadError;
+            d.songs.add(sd);
+        }
+        return d;
+    }
+
+    public boolean restoreDraft(@Nullable UiSwitchDraftStore.AlbumFormDraft d,
+                                @androidx.annotation.NonNull UiSwitchDraftStore.RestoreStats stats) {
+        if (d == null || !d.hasContent()) {
+            return false;
+        }
+        for (AlbumDraft.Song existing : new ArrayList<>(songs)) {
+            cancelUpload(existing);
+        }
+        songs.clear();
+        targetArtist = d.targetArtist;
+        albumArtists.clear();
+        albumArtists.addAll(d.albumArtists);
+        removedAlbumArtists.clear();
+        removedAlbumArtists.addAll(d.removedAlbumArtists);
+        targetSuggestions.clear();
+        targetSuggestions.addAll(d.targetSuggestions);
+        selectedLanguages.clear();
+        selectedLanguages.addAll(d.languages);
+        selectedTags.clear();
+        selectedTags.addAll(d.tags);
+
+        suppressArtistSearch = true;
+        if (targetInput != null) {
+            targetInput.setText(targetArtist != null ? targetArtist.name : "");
+        }
+        suppressArtistSearch = false;
+        if (albumName != null) albumName.setText(d.albumName);
+        if (albumSubtitle != null) albumSubtitle.setText(d.subtitle);
+        if (albumTrans != null) albumTrans.setText(d.transName);
+        selectedAlbumType = TextUtils.isEmpty(d.albumType) ? AlbumDraft.ALBUM_TYPES[0] : d.albumType;
+        if (albumType != null) albumType.setText(selectedAlbumType, false);
+        if (company != null) company.setText(d.company);
+        publishTime = d.publishTime;
+        if (publishValue != null) {
+            if (publishTime != null && publishTime > 0L) {
+                publishValue.setText(new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+                        .format(new Date(publishTime)));
+            } else {
+                publishValue.setText(R.string.au_publish_date_hint);
+            }
+        }
+        if (source != null) source.setText(d.source);
+        if (intro != null) intro.setText(d.intro);
+        if (agreement != null) agreement.setChecked(d.agreement);
+
+        coverToken++;
+        coverUploading = false;
+        coverRawNos = d.coverRawNos;
+        coverSquareNos = d.coverSquareNos;
+        File raw = TextUtils.isEmpty(d.coverRawPath) ? null : new File(d.coverRawPath);
+        File sq = TextUtils.isEmpty(d.coverSquarePath) ? null : new File(d.coverSquarePath);
+        boolean rawExists = raw != null && raw.isFile();
+        boolean sqExists = sq != null && sq.isFile();
+        coverRawFile = rawExists ? raw : null;
+        coverSquareFile = sqExists ? sq : null;
+        boolean hadCoverPath = !TextUtils.isEmpty(d.coverRawPath) || !TextUtils.isEmpty(d.coverSquarePath);
+        if (coverSquareNos != null) {
+            coverError = null;
+            if (coverState != null) {
+                coverState.setVisibility(View.VISIBLE);
+                coverState.setText(R.string.au_cover_uploaded);
+            }
+            if (coverButton != null) coverButton.setText(R.string.au_cover_change);
+        } else if (hadCoverPath && !rawExists && !sqExists) {
+            stats.missingAlbumCovers++;
+            coverError = getContext().getString(R.string.ui_switch_draft_missing_cover);
+            if (coverState != null) {
+                coverState.setVisibility(View.VISIBLE);
+                coverState.setText(coverError);
+            }
+        } else if (rawExists || sqExists) {
+            coverError = getContext().getString(R.string.ui_switch_draft_cover_reupload);
+            if (coverState != null) {
+                coverState.setVisibility(View.VISIBLE);
+                coverState.setText(coverError);
+            }
+            if (coverButton != null) coverButton.setText(R.string.au_cover_change);
+        }
+        File preview = coverSquareFile != null ? coverSquareFile : coverRawFile;
+        if (preview != null && coverView != null) {
+            Bitmap bmp = BitmapFactory.decodeFile(preview.getAbsolutePath());
+            if (bmp != null) {
+                coverView.setPadding(0, 0, 0, 0);
+                coverView.setImageBitmap(bmp);
+            }
+        }
+
+        for (UiSwitchDraftStore.SongDraft sd : d.songs) {
+            AlbumDraft.Song s = new AlbumDraft.Song();
+            s.name = sd.name;
+            s.subtitle = sd.subtitle;
+            s.transName = sd.transName;
+            s.nameEdited = sd.nameEdited;
+            s.disc = Math.max(1, sd.disc);
+            s.track = sd.track;
+            s.mime = sd.mime;
+            s.artists.addAll(sd.artists);
+            s.removedArtists.addAll(sd.removedArtists);
+            s.language = sd.language;
+            s.tags.addAll(sd.tags);
+            s.nosFile = sd.nosFile;
+            s.uploadStage = AlbumDraft.STAGE_IDLE;
+            File f = TextUtils.isEmpty(sd.filePath) ? null : new File(sd.filePath);
+            if (f != null && f.isFile()) {
+                s.file = f;
+                if (s.nosFile == null) {
+                    s.uploadError = TextUtils.isEmpty(sd.uploadError)
+                            ? getContext().getString(R.string.ui_switch_draft_interrupted_upload)
+                            : sd.uploadError;
+                } else {
+                    s.uploadError = null;
+                }
+            } else {
+                s.file = null;
+                if (s.nosFile == null) {
+                    stats.missingAlbumAudios++;
+                    s.uploadError = getContext().getString(R.string.ui_switch_draft_missing_audio);
+                } else {
+                    s.uploadError = null;
+                }
+            }
+            songs.add(s);
+        }
+
+        renderTargetChip();
+        renderAlbumArtistChips();
+        buildLanguageChips();
+        buildTagChips();
+        refreshCompanyHistory();
+        if (adapter != null) {
+            adapter.notifyDataSetChanged();
+        }
+        renumber();
+        updateSongsEmpty();
+        stats.albumRestored = true;
+        return true;
+    }
+
+    public void discardLocalDraft() {
+        for (AlbumDraft.Song s : new ArrayList<>(songs)) {
+            cancelUpload(s);
+        }
+        songs.clear();
+        targetArtist = null;
+        albumArtists.clear();
+        removedAlbumArtists.clear();
+        targetSuggestions.clear();
+        selectedLanguages.clear();
+        selectedTags.clear();
+        publishTime = null;
+        coverToken++;
+        coverRawFile = null;
+        coverSquareFile = null;
+        coverRawNos = null;
+        coverSquareNos = null;
+        coverUploading = false;
+        coverError = null;
+        if (albumName != null) albumName.setText("");
+        if (albumSubtitle != null) albumSubtitle.setText("");
+        if (albumTrans != null) albumTrans.setText("");
+        if (company != null) company.setText("");
+        if (source != null) source.setText("");
+        if (intro != null) intro.setText("");
+        if (agreement != null) agreement.setChecked(false);
+        if (publishValue != null) publishValue.setText(R.string.au_publish_date_hint);
+        if (adapter != null) adapter.notifyDataSetChanged();
+        updateSongsEmpty();
     }
 }

@@ -15,6 +15,7 @@
     android:overScrollMode="always">
 
     <com.auramusic.wiki.classic.MaxWidthLinearLayout
+        android:id="@+id/sc_root_col"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
@@ -393,7 +394,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:minHeight="@dimen/touch_target_min"
                 android:text="@string/sc_action_download_cover"
                 app:icon="@drawable/ic_photo_library" />
@@ -406,7 +407,7 @@
                 android:layout_marginStart="@dimen/spacing_sm"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:minHeight="@dimen/touch_target_min"
                 android:text="@string/sc_action_download_audio"
                 app:icon="@drawable/ic_cloud_download" />
@@ -483,6 +484,7 @@
 
         <!-- 传入专辑上传 -->
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/card_sc_handoff"
             style="@style/Widget.ClassicWiki.Card.Filled"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

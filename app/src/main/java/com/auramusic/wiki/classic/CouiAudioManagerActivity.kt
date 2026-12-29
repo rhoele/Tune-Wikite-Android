@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -561,10 +562,20 @@ private fun CouiAudioManagerScreen(
                 extraBottom = extraBottomPad,
             )
         }
+        val audioMaxW = com.auramusic.wiki.classic.coui.couiContentMaxWidth()
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.couiPageScroll(scope),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .then(
+                        if (audioMaxW != androidx.compose.ui.unit.Dp.Unspecified) {
+                            Modifier.widthIn(max = audioMaxW)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .couiPageScroll(scope),
                 contentPadding = listContentPadding,
                 flingBehavior = rememberCOUIFlingBehavior(),
             ) {

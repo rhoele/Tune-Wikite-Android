@@ -199,7 +199,9 @@ final class SettingsRows {
         Context context = container.getContext();
         MaterialCardView card = createRowCard(context);
         int inset = context.getResources().getDimensionPixelSize(R.dimen.settings_row_inset);
-        row.setPadding(inset, 0, inset, 0);
+        int minV = Math.round(12f * context.getResources().getDisplayMetrics().density);
+        row.setPadding(inset, Math.max(row.getPaddingTop(), minV),
+                inset, Math.max(row.getPaddingBottom(), minV));
         card.addView(row);
         container.addView(card);
     }
@@ -309,7 +311,9 @@ final class SettingsRows {
                 row.setLayoutParams(new FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.WRAP_CONTENT));
-                row.setPadding(inset, 0, inset, 0);
+                int minV = Math.round(12f * context.getResources().getDisplayMetrics().density);
+                row.setPadding(inset, Math.max(row.getPaddingTop(), minV),
+                        inset, Math.max(row.getPaddingBottom(), minV));
                 card.addView(row);
                 container.addView(card, i);
             }

@@ -165,6 +165,7 @@ public class DownloadSettingsActivity extends BaseActivity {
         SettingsRows.applyRowStyle(findViewById(R.id.group_download_dirs));
         SettingsRows.applyRowStyle(findViewById(R.id.group_download_clean));
         SettingsRows.applyRowStyle(findViewById(R.id.group_download_audio));
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1140, 3);
     }
 
     @Override

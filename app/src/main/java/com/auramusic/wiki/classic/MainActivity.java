@@ -26,6 +26,7 @@ import android.view.ViewTreeObserver;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -156,6 +157,18 @@ public class MainActivity extends BaseActivity {
 
     private Toolbar toolbar;
     private ExpressiveNavBar bottomNav;
+    /** 横屏与平板侧边导航轨（与底栏共用同一套 ExpressiveNavBar + BackdropBlurView 引擎） */
+    private ExpressiveNavBar navRail;
+    private View railHost;
+    private MaterialCardView railShell;
+    private BackdropBlurView railBlur;
+    private View navRailDivider;
+    private View mainContentCol;
+    private boolean useNavRail;
+    private boolean syncingNavSelection;
+    private int statusBarInset;
+    private int leftSafeInset;
+    private int rightSafeInset;
     /** 顶栏「提交审核」动作（仅专辑上传页可见） */
     private MenuItem submitAlbumItem;
     /** 顶栏「审核消息」聚合入口（未读角标） */
@@ -217,6 +230,33 @@ public class MainActivity extends BaseActivity {
     /** 页面选择器与底栏合并 / 分离时的上圆角动画 */
     private ValueAnimator navCornerAnimator;
     private int navTopCornerPx = -1;
+    /** 跨 Tab 迷你音频播放器（Phase 8 · F-05 / D3 · MD3 Expressive） */
+    private MaterialCardView miniAudioBar;
+    private com.google.android.material.imageview.ShapeableImageView miniAudioCover;
+    private TextView miniAudioTitle;
+    private TextView miniAudioSubtitle;
+    private MaterialCardView miniAudioPlayContainer;
+    private ImageView miniAudioPlay;
+    private ImageButton miniAudioNext;
+    private ImageButton miniAudioClose;
+    private com.google.android.material.progressindicator.LinearProgressIndicator miniAudioProgress;
+    private String lastMiniCoverUrl = "";
+    private String lastMiniTitle = "";
+    private String lastMiniSubtitle = "";
+    private boolean lastMiniError = false;
+    private Boolean lastMiniPlaying = null;
+    private Boolean lastMiniMultiTrack = null;
+    private boolean miniBarShown = false;
+    private float miniLiftPx = 0f;
+    private float miniLiftTargetPx = -1f;
+    private float miniImeOffsetPx = 0f;
+    private float miniEnterOffsetPx = 0f;
+    private int cachedPagerBaseHeightPx = 0;
+    private ValueAnimator miniLiftAnimator;
+    private ValueAnimator miniVisAnimator;
+    private ValueAnimator miniPlayShapeAnimator;
+    private ClassicMiniPlayerCoordinator.Listener miniSessionListener;
+    private AudioPreviewController.Listener miniAudioListener;
 
     private RadioGroup groupTransport;
     private TabLayout tabLayout;
@@ -446,15 +486,23 @@ public class MainActivity extends BaseActivity {
                 }
             });
 
-    /** 预见性返回回调：仅在「我的贡献」目的地启用 */
+    /** 预见性返回回调（D2）：在全部非「歌曲百科」顶层 Tab 启用，首页放行系统退场 */
     private OnBackPressedCallback backCallback;
+    @Nullable
+    private View predictiveBackPage;
+    /** 双 UI 切换事务活体壳注册（F-06） */
+    private UiSwitchCoordinator.LiveShell uiSwitchShell;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 若上次跨 UI 切换途中进程异常中断，自动回滚到原风格并保留草稿
+        UiSwitchCoordinator.recoverIncompleteSwitchIfNeeded(this, getIntent());
         // 双 UI：界面风格为 COUI 时，主界面交给 COUI 外壳（原版页面代码保持不变），
         // 并透传通知点击 / 推送查询 / 未通过原因跳转所需的全部 Intent Extras。
-        if (AppearanceManager.isCoui(this)) {
+        if (AppearanceManager.isCoui(this)
+                && !UiSwitchCoordinator.isActiveSwitchTarget(
+                        this, getIntent(), AppearanceManager.UI_STYLE_CLASSIC)) {
             // 本实例没有加载任何视图，后续生命周期回调必须跳过原版逻辑
             redirectingToCoui = true;
             Intent forward = new Intent(this, com.auramusic.wiki.classic.coui.CouiMainActivity.class);
@@ -487,6 +535,7 @@ public class MainActivity extends BaseActivity {
 
         // 顶栏上传进度：封面 / 歌曲在途时显示实时百分比，全部结束后自动收起
         toolbarUploadProgress = findViewById(R.id.pb_toolbar_upload);
+        AnnualHomeCampaignPolicy.bindClassicActivity(this);
         albumUploadView.setUploadListener((percent, active) -> {
             if (toolbarUploadProgress == null) {
                 return;
@@ -506,10 +555,11 @@ public class MainActivity extends BaseActivity {
 
         setupContributions();
         setupBottomOverlay();
+        setupMiniAudioPlayer();
         applyNavStyle();
         setupPredictiveBack();
 
-        bottomNav.setItems(Arrays.asList(
+        List<ExpressiveNavBar.Item> navItems = Arrays.asList(
                 new ExpressiveNavBar.Item(R.id.nav_download,
                         R.drawable.ic_cloud_download, R.drawable.ic_cloud_download_fill,
                         R.string.nav_download),
@@ -521,11 +571,66 @@ public class MainActivity extends BaseActivity {
                         R.string.nav_wiki),
                 new ExpressiveNavBar.Item(R.id.nav_contributions,
                         R.drawable.ic_wiki_book, R.drawable.ic_wiki_book_fill,
-                        R.string.nav_contributions)));
+                        R.string.nav_contributions));
+        bottomNav.setItems(navItems);
+        useNavRail = WindowLayoutMetrics.useNavigationRail(
+                WindowLayoutMetrics.screenWidthDp(this),
+                WindowLayoutMetrics.screenHeightDp(this));
+        railHost = findViewById(R.id.rail_host);
+        railShell = findViewById(R.id.rail_shell);
+        railBlur = findViewById(R.id.rail_blur);
+        navRail = findViewById(R.id.nav_rail);
+        navRailDivider = findViewById(R.id.nav_rail_divider);
+        mainContentCol = findViewById(R.id.main_content_col);
+        if (useNavRail) {
+            // 侧栏模式下把状态栏与左右挖孔内边距交由主壳精细分配：贴边侧栏铺满状态栏+摄像头侧，内容列精准避让
+            statusBarInset = handOverTopInsetToContent();
+            if (railHost != null) {
+                railHost.setVisibility(View.VISIBLE);
+            }
+            if (navRail != null) {
+                navRail.setVertical(true);
+                navRail.setItems(navItems);
+                navRail.setOnItemSelectedListener(itemId -> {
+                    if (syncingNavSelection) {
+                        return true;
+                    }
+                    HapticsManager.toggle(navRail);
+                    switchDestination(destinationForMenu(itemId));
+                    return true;
+                });
+                navRail.setOnItemReselectedListener(itemId -> {
+                    if (!syncingNavSelection) {
+                        HapticsManager.tap(navRail);
+                        scrollCurrentDestinationToTop(destinationForMenu(itemId));
+                    }
+                });
+            }
+            if (railBlur != null && contentHost != null) {
+                railBlur.setSourceView(contentHost);
+            }
+            if (railShell != null) {
+                railShell.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncRailBlurBounds());
+            }
+            navChromeHidden = true;
+            if (navShell != null) {
+                navShell.setVisibility(View.GONE);
+            }
+            applyNavStyle();
+        }
         bottomNav.setOnItemSelectedListener(itemId -> {
+            if (syncingNavSelection) {
+                return true;
+            }
             HapticsManager.toggle(bottomNav);
             switchDestination(destinationForMenu(itemId));
             return true;
+        });
+        bottomNav.setOnItemReselectedListener(itemId -> {
+            if (!syncingNavSelection) {
+                HapticsManager.tap(bottomNav);
+                scrollCurrentDestinationToTop(destinationForMenu(itemId));
+            }
         });
 
         // 首次进入 v1.3.0 时展示一次性更新亮点抽屉（含一键体验 COUI 17，并收编旧版默认外观提示）
@@ -538,18 +643,34 @@ public class MainActivity extends BaseActivity {
         // 启动静默检查更新：每天最多一次，只有发现新版本才弹出提示
         UpdateSheet.checkSilently(this);
 
-        int startDestination = getIntent() == null
-                ? DEST_WIKI
-                : getIntent().getIntExtra(EXTRA_DESTINATION, DEST_WIKI);
+        Intent launchIntent = getIntent();
+        String launchLogicalTab = UiSwitchCoordinator.resolveLaunchLogicalTab(
+                launchIntent == null ? null : launchIntent.getStringExtra(UiSwitchCoordinator.EXTRA_SWITCH_TAB),
+                launchIntent == null ? null : launchIntent.getStringExtra(EXTRA_SONG_QUERY),
+                launchIntent == null ? null : launchIntent.getStringExtra(EXTRA_FOCUS_KEY),
+                launchIntent == null ? null : launchIntent.getStringExtra(EXTRA_FOCUS_ALBUM),
+                launchIntent != null && launchIntent.hasExtra(EXTRA_DESTINATION),
+                launchIntent == null ? DEST_WIKI : launchIntent.getIntExtra(EXTRA_DESTINATION, DEST_WIKI),
+                WikiPrefs.lastLogicalTab(this));
+        int startDestination = UiSwitchCoordinator.classicDestinationFromTab(launchLogicalTab);
 
         if (savedInstanceState != null) {
             wikiView.restoreState(savedInstanceState);
             destination = savedInstanceState.getInt("destination", startDestination);
             currentType = savedInstanceState.getInt("current_type", NetEaseWikiClient.TYPE_VALUES[0]);
+            currentPage = Math.max(1, savedInstanceState.getInt("current_page", 1));
+            int savedStatus = savedInstanceState.getInt("current_status", Integer.MIN_VALUE);
+            currentStatus = savedStatus == Integer.MIN_VALUE ? null : savedStatus;
         } else {
             destination = startDestination;
             // 无历史时展示初始引导；有历史则恢复上次查询
             wikiView.restoreLastQuery();
+        }
+
+        // 先注册活体壳，并在目标 UI 恢复草稿成功后再正式提交切换事务（F-06）
+        registerUiSwitchLiveShell();
+        if (!restoreWorkspaceDraftAndCommitSwitch(getIntent())) {
+            return;
         }
 
         selectBottomNavItem(destination);
@@ -1313,10 +1434,111 @@ public class MainActivity extends BaseActivity {
         wikiView.saveState(outState);
         outState.putInt("destination", destination);
         outState.putInt("current_type", currentType);
+        outState.putInt("current_page", currentPage);
+        outState.putInt("current_status", currentStatus == null ? Integer.MIN_VALUE : currentStatus);
+        if (uiSwitchShell != null) {
+            UiSwitchCoordinator.DirtySummary dirty = uiSwitchShell.inspectDirty();
+            if (dirty.hasAlbumDraft || dirty.hasSoundCloudDraft) {
+                UiSwitchDraftStore.save(this, uiSwitchShell.captureDraft());
+            }
+        }
+    }
+
+    private void registerUiSwitchLiveShell() {
+        uiSwitchShell = new UiSwitchCoordinator.LiveShell() {
+            @NonNull
+            @Override
+            public UiSwitchCoordinator.DirtySummary inspectDirty() {
+                boolean albumDirty = albumUploadView != null && albumUploadView.hasUnsavedDraft();
+                boolean scDirty = downloadView != null && downloadView.hasUnsavedDraft();
+                boolean activeUp = albumUploadView != null && albumUploadView.hasActiveUpload();
+                boolean activeDown = downloadView != null && downloadView.hasActiveDownload();
+                return new UiSwitchCoordinator.DirtySummary(
+                        albumDirty, scDirty, activeUp, activeDown,
+                        UiSwitchCoordinator.tabFromClassicDestination(destination));
+            }
+
+            @NonNull
+            @Override
+            public UiSwitchDraftStore.WorkspaceDraft captureDraft() {
+                UiSwitchDraftStore.WorkspaceDraft draft = new UiSwitchDraftStore.WorkspaceDraft();
+                draft.logicalTab = UiSwitchCoordinator.tabFromClassicDestination(destination);
+                if (albumUploadView != null) {
+                    draft.album = albumUploadView.captureDraft();
+                }
+                if (downloadView != null) {
+                    draft.soundCloud = downloadView.captureDraft();
+                }
+                return draft;
+            }
+
+            @Override
+            public void discardUnsavedDrafts() {
+                if (albumUploadView != null) {
+                    albumUploadView.discardLocalDraft();
+                }
+                if (downloadView != null) {
+                    downloadView.discardLocalDraft();
+                }
+                UiSwitchDraftStore.clear(MainActivity.this);
+            }
+
+            @Override
+            public void finishAfterSwitchCommitted() {
+                if (!isFinishing() && !isDestroyed()) {
+                    finish();
+                }
+            }
+        };
+        UiSwitchCoordinator.registerLiveShell(uiSwitchShell);
+    }
+
+    private boolean restoreWorkspaceDraftAndCommitSwitch(@Nullable Intent incoming) {
+        String txId = incoming == null ? null : incoming.getStringExtra(UiSwitchCoordinator.EXTRA_SWITCH_TX_ID);
+        if (incoming != null && txId != null) {
+            incoming.removeExtra(UiSwitchCoordinator.EXTRA_SWITCH_TX_ID);
+            incoming.removeExtra(UiSwitchCoordinator.EXTRA_SWITCH_TAB);
+        }
+        try {
+            UiSwitchDraftStore.LoadResult loaded = UiSwitchDraftStore.load(this);
+            if (loaded.parseFailed) {
+                Feedback.showLong(this, getString(R.string.ui_switch_restore_failed));
+            } else if (loaded.draft != null && loaded.draft.hasContent()) {
+                UiSwitchDraftStore.RestoreStats stats = new UiSwitchDraftStore.RestoreStats();
+                if (albumUploadView != null) {
+                    albumUploadView.restoreDraft(loaded.draft.album, stats);
+                }
+                if (downloadView != null) {
+                    downloadView.restoreDraft(loaded.draft.soundCloud, stats);
+                }
+                UiSwitchDraftStore.clear(this);
+                int missing = stats.missingAlbumCovers + stats.missingAlbumAudios + stats.missingSoundCloudFiles;
+                if (missing > 0) {
+                    Feedback.showLong(this, getString(R.string.ui_switch_restored_missing_media, missing));
+                } else if (txId != null && (stats.albumRestored || stats.soundCloudRestored)) {
+                    Feedback.show(this, R.string.ui_switch_restored);
+                }
+            }
+            if (txId != null) {
+                UiSwitchCoordinator.commitSwitch(this, txId);
+            }
+            return true;
+        } catch (Throwable t) {
+            if (txId != null && UiSwitchCoordinator.rollbackFailedTargetInit(this, txId)) {
+                redirectingToCoui = true;
+                return false;
+            }
+            Feedback.showLong(this, getString(R.string.ui_switch_restore_failed));
+            return true;
+        }
     }
 
     @Override
     protected void onDestroy() {
+        if (uiSwitchShell != null) {
+            UiSwitchCoordinator.unregisterLiveShell(uiSwitchShell);
+            uiSwitchShell = null;
+        }
         generation++;
         statsGeneration++;
         cancelInflight();
@@ -1345,6 +1567,7 @@ public class MainActivity extends BaseActivity {
         }
         // COUI 界面风格下 onCreate 会在初始化视图前直接跳到 COUI 主界面并 finish()，
         // 此时 wikiView 尚未创建，必须判空，否则 onDestroy 会 NPE 导致闪退。
+        teardownMiniAudioPlayer();
         if (wikiView != null) {
             wikiView.dispose();
         }
@@ -1516,6 +1739,13 @@ public class MainActivity extends BaseActivity {
         return true;
     }
 
+    @Override
+    protected boolean handlesHorizontalInsets() {
+        return WindowLayoutMetrics.useNavigationRail(
+                WindowLayoutMetrics.screenWidthDp(this),
+                WindowLayoutMetrics.screenHeightDp(this));
+    }
+
     private void setupBottomOverlay() {
         if (overlayBlur != null && contentHost != null) {
             // 采样整个内容宿主，而不是某一个目的地页面：
@@ -1530,13 +1760,30 @@ public class MainActivity extends BaseActivity {
                 // 系统栏底部高度交给底栏外壳自己吸收：
                 //   悬浮态 → 变成外壳的下外边距，胶囊浮在手势条之上；
                 //   贴底态 → 变成外壳的下内边距，背景一直铺到屏幕底边（不再漏出一条内容）。
-                Insets bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
                 Insets gestures = windowInsets.getInsets(
                         WindowInsetsCompat.Type.mandatorySystemGestures());
+                boolean rtl = ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_RTL;
+                int safeStart = rtl ? bars.right : bars.left;
+                int safeEnd = rtl ? bars.left : bars.right;
                 int safeBottom = Math.max(bars.bottom, gestures.bottom);
-                if (bars.bottom != navBarInset || safeBottom != navBottomSafeInset) {
+                boolean edgeChanged = bars.bottom != navBarInset
+                        || safeBottom != navBottomSafeInset
+                        || (useNavRail && (bars.top != statusBarInset
+                                || safeStart != leftSafeInset
+                                || safeEnd != rightSafeInset));
+                if (edgeChanged) {
                     navBarInset = bars.bottom;
                     navBottomSafeInset = safeBottom;
+                    if (useNavRail) {
+                        statusBarInset = bars.top;
+                        leftSafeInset = safeStart;
+                        rightSafeInset = safeEnd;
+                        if (mainContentCol != null) {
+                            mainContentCol.setPaddingRelative(0, statusBarInset, rightSafeInset, 0);
+                        }
+                    }
                     applyNavStyle();
                 }
                 // 输入法用位移避让：padding 会被重新测量成「更高」，正是底栏放大的根因。
@@ -1558,7 +1805,10 @@ public class MainActivity extends BaseActivity {
                         @Override
                         public WindowInsetsCompat onProgress(@NonNull WindowInsetsCompat insets,
                                                              @NonNull List<WindowInsetsAnimationCompat> running) {
-                            bottomOverlay.setTranslationY(-imeOffset(imeBottomInset(insets)));
+                            float imeTransY = -imeOffset(imeBottomInset(insets));
+                            bottomOverlay.setTranslationY(imeTransY);
+                            miniImeOffsetPx = imeTransY;
+                            applyMiniAudioTransform();
                             requestOverlayBlurUpdate();
                             return insets;
                         }
@@ -1570,6 +1820,18 @@ public class MainActivity extends BaseActivity {
                         }
                     });
             ViewCompat.requestApplyInsets(bottomOverlay);
+            if (bottomOverlay.getParent() instanceof View) {
+                View overlayParent = (View) bottomOverlay.getParent();
+                overlayParent.addOnLayoutChangeListener((v, left, top, right, bottom,
+                                                         oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if ((right - left) != (oldRight - oldLeft)) {
+                        overlayParent.post(() -> {
+                            applyResponsiveBottomBarLayout();
+                            syncMiniAudioLiftFromBounds(false);
+                        });
+                    }
+                });
+            }
         }
         if (overlayContent != null) {
             overlayContent.addOnLayoutChangeListener((v, left, top, right, bottom,
@@ -1585,8 +1847,12 @@ public class MainActivity extends BaseActivity {
             return;
         }
         int contentHeight = overlayContentHeight();
+        if (pagerBar != null && pagerBar.getVisibility() == View.VISIBLE && pagerBar.getHeight() > 0 && (!navChromeHidden || useNavRail)) {
+            cachedPagerBaseHeightPx = pagerBar.getHeight();
+        }
         if (contentHeight > 0 && contentHeight != overlayHeight) {
             overlayHeight = contentHeight;
+            syncMiniAudioLiftFromBounds(false);
             applyContentBottomInset();
         }
         if (overlayBlur == null) {
@@ -1758,7 +2024,10 @@ public class MainActivity extends BaseActivity {
         }
         WindowInsetsCompat root = ViewCompat.getRootWindowInsets(bottomOverlay);
         int ime = root == null ? 0 : imeBottomInset(root);
-        bottomOverlay.setTranslationY(-imeOffset(ime));
+        float imeTransY = -imeOffset(ime);
+        bottomOverlay.setTranslationY(imeTransY);
+        miniImeOffsetPx = imeTransY;
+        applyMiniAudioTransform();
         if (overlayBottomInset != ime) {
             overlayBottomInset = ime;
             applyContentBottomInset();
@@ -1768,6 +2037,10 @@ public class MainActivity extends BaseActivity {
 
     /** 把覆盖层的输入法位移与底部留白一起归零（离开页面时的兜底归位）。 */
     private void resetOverlayImeOffset() {
+        if (miniImeOffsetPx != 0f) {
+            miniImeOffsetPx = 0f;
+            applyMiniAudioTransform();
+        }
         if (bottomOverlay != null && bottomOverlay.getTranslationY() != 0f) {
             bottomOverlay.setTranslationY(0f);
             requestOverlayBlurUpdate();
@@ -1794,26 +2067,482 @@ public class MainActivity extends BaseActivity {
      */
     private void applyContentBottomInset() {
         int imeInset = overlayBottomInset;
+        int miniInset = miniPlayerInset();
         if (contribScroll != null) {
-            // 贡献页：整块覆盖层（页面选择器 + 底栏）都可能压住内容，留白取实测总高
+            // 贡献页：整块覆盖层（页面选择器 + 底栏）+ 迷你播放器留白；
+            // 侧栏并排态两者处于同一水平基准行，取较大占位即可避免底部过度留白。
+            int contribBottom = (useNavRail && isRailBottomSideBySide())
+                    ? Math.max(overlayHeight, railBottomMarginPx() + miniInset)
+                    : (overlayHeight + miniInset);
             contribScroll.setPadding(contribScroll.getPaddingLeft(), contribScroll.getPaddingTop(),
-                    contribScroll.getPaddingRight(), overlayHeight + imeInset);
+                    contribScroll.getPaddingRight(), contribBottom + imeInset);
         }
         if (wikiView != null) {
-            // 百科页：页面选择器不参与（它只在贡献页出现），只让出底栏本身的高度。
-            // 否则切页时页面选择器收起会让百科页的底部留白跟着变，产生一次滚动位移。
-            wikiView.setBottomInset(navOnlyInset() + imeInset);
+            wikiView.setBottomInset(navOnlyInset() + miniInset + imeInset);
         }
         if (downloadView != null) {
-            downloadView.setBottomInset(navOnlyInset() + imeInset);
+            downloadView.setBottomInset(navOnlyInset() + miniInset + imeInset);
         }
         if (albumUploadView != null) {
-            albumUploadView.setBottomInset(navOnlyInset() + imeInset);
+            albumUploadView.setBottomInset(navOnlyInset() + miniInset + imeInset);
+        }
+    }
+
+    private int miniPlayerInset() {
+        if (miniAudioBar == null || !miniBarShown) {
+            return 0;
+        }
+        int h = miniAudioBar.getHeight();
+        return (h > 0 ? h : px(64)) + px(8);
+    }
+
+    private void setupMiniAudioPlayer() {
+        miniAudioBar = findViewById(R.id.mini_audio_bar);
+        miniAudioCover = findViewById(R.id.mini_audio_cover);
+        miniAudioTitle = findViewById(R.id.mini_audio_title);
+        miniAudioSubtitle = findViewById(R.id.mini_audio_subtitle);
+        miniAudioPlayContainer = findViewById(R.id.mini_audio_play_container);
+        miniAudioPlay = findViewById(R.id.mini_audio_play);
+        miniAudioNext = findViewById(R.id.mini_audio_next);
+        miniAudioClose = findViewById(R.id.mini_audio_close);
+        miniAudioProgress = findViewById(R.id.mini_audio_progress);
+        if (miniAudioBar == null) {
+            return;
+        }
+        if (bottomOverlay != null) {
+            ViewCompat.setTranslationZ(bottomOverlay, px(8));
+        }
+        ViewCompat.setTranslationZ(miniAudioBar, px(10));
+        applyResponsiveMiniBarWidth();
+        if (miniAudioCover != null) {
+            miniAudioCover.setShapeAppearanceModel(
+                    com.google.android.material.shape.ShapeAppearanceModel.builder()
+                            .setAllCornerSizes(px(12))
+                            .build());
+        }
+        miniAudioBar.setOnTouchListener((v, ev) -> {
+            int action = ev.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                if (MotionManager.animationsEnabled(this)) {
+                    v.animate().scaleX(0.985f).scaleY(0.985f).setDuration(90L)
+                            .setInterpolator(MotionManager.standard(this)).start();
+                }
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                if (MotionManager.animationsEnabled(this)) {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(180L)
+                            .setInterpolator(MotionManager.emphasized(this)).start();
+                } else {
+                    v.setScaleX(1f);
+                    v.setScaleY(1f);
+                }
+            }
+            return false;
+        });
+        final AudioPreviewController controller = AudioPreviewController.get(this);
+        miniAudioBar.setOnClickListener(v -> {
+            HapticsManager.tap(v);
+            AudioPreviewSheet.reopenCurrent(this);
+        });
+        View playClickTarget = miniAudioPlayContainer != null ? miniAudioPlayContainer : miniAudioPlay;
+        if (playClickTarget != null) {
+            playClickTarget.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                controller.toggle();
+            });
+        }
+        if (miniAudioNext != null) {
+            miniAudioNext.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                controller.next();
+            });
+        }
+        if (miniAudioClose != null) {
+            miniAudioClose.setOnClickListener(v -> {
+                HapticsManager.tap(v);
+                ClassicMiniPlayerCoordinator.stopAndClear(controller);
+            });
+        }
+        miniAudioBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            if ((b - t) != (ob - ot)) {
+                applyContentBottomInset();
+            }
+        });
+        miniSessionListener = () -> runOnUiThread(this::renderMiniAudioPlayer);
+        miniAudioListener = new AudioPreviewController.Listener() {
+            @Override
+            public void onAudioStateChanged() {
+                runOnUiThread(MainActivity.this::renderMiniAudioPlayer);
+            }
+
+            @Override
+            public void onAudioProgress(int positionMs, int durationMs) {
+                runOnUiThread(() -> {
+                    if (miniAudioProgress == null || !miniBarShown) {
+                        return;
+                    }
+                    int permille = durationMs > 0
+                            ? (int) Math.max(0L, Math.min(1000L, (positionMs * 1000L) / durationMs))
+                            : 0;
+                    miniAudioProgress.setProgressCompat(permille, true);
+                });
+            }
+        };
+        ClassicMiniPlayerCoordinator.addListener(miniSessionListener);
+        controller.addListener(miniAudioListener);
+        syncMiniAudioLiftFromBounds(true);
+        renderMiniAudioPlayer();
+    }
+
+    private int railBottomMarginPx() {
+        boolean floating = AppearanceManager.isFloatingNav(this);
+        int safeBottomAll = Math.max(navBarInset, navBottomSafeInset);
+        return safeBottomAll + px(floating ? NAV_MARGIN_BOTTOM_DP : 10);
+    }
+
+    private int currentOverlayContainerWidthPx() {
+        if (bottomOverlay != null && bottomOverlay.getParent() instanceof View) {
+            int parentW = ((View) bottomOverlay.getParent()).getWidth();
+            if (parentW > 0) {
+                return parentW;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && getWindowManager() != null) {
+            int boundsW = getWindowManager().getCurrentWindowMetrics().getBounds().width();
+            if (boundsW > 0) {
+                return boundsW;
+            }
+        }
+        return getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private int railAvailableContentSpanPx(boolean floating) {
+        int screenW = currentOverlayContainerWidthPx();
+        int railStart = railOccupiedStartPx(floating);
+        int outerMargin = px(16);
+        int horizontal = floating ? px(NAV_MARGIN_H_DP) : 0;
+        int leftOuter = Math.max(outerMargin, horizontal);
+        return Math.max(0, screenW - railStart - rightSafeInset - leftOuter - outerMargin);
+    }
+
+    private ClassicMiniPlayerCoordinator.RailBottomLayout computeCurrentRailBottomLayout() {
+        boolean floating = AppearanceManager.isFloatingNav(this);
+        int maxPagerDp = (pagerShown && miniBarShown)
+                ? WindowLayoutMetrics.RAIL_PAGER_SIDE_BY_SIDE_MAX_WIDTH_DP
+                : WindowLayoutMetrics.RAIL_PAGER_MAX_WIDTH_DP;
+        return ClassicMiniPlayerCoordinator.computeRailBottomLayout(
+                railAvailableContentSpanPx(floating),
+                pagerShown,
+                miniBarShown,
+                px(WindowLayoutMetrics.RAIL_PAGER_SIDE_BY_SIDE_MIN_WIDTH_DP),
+                px(maxPagerDp),
+                px(WindowLayoutMetrics.RAIL_MINI_PLAYER_SIDE_BY_SIDE_MIN_WIDTH_DP),
+                px(WindowLayoutMetrics.RAIL_MINI_PLAYER_MAX_WIDTH_DP),
+                px(WindowLayoutMetrics.RAIL_BOTTOM_SIDE_BY_SIDE_GAP_DP));
+    }
+
+    private boolean isRailBottomSideBySide() {
+        return useNavRail && computeCurrentRailBottomLayout().sideBySide;
+    }
+
+    private int pagerBaseHeightPx() {
+        if (pagerBar != null && pagerBar.getVisibility() == View.VISIBLE && pagerBar.getHeight() > 0) {
+            int h = pagerBar.getHeight();
+            if (!navChromeHidden || useNavRail) {
+                cachedPagerBaseHeightPx = h;
+                return h;
+            }
+            if (cachedPagerBaseHeightPx > 0) {
+                return cachedPagerBaseHeightPx;
+            }
+            boolean floating = AppearanceManager.isFloatingNav(this);
+            return floating ? h : Math.max(0, h - attachedBottomInset());
+        }
+        return cachedPagerBaseHeightPx > 0 ? cachedPagerBaseHeightPx : px(56);
+    }
+
+    private float computeMiniTargetLiftPx() {
+        return ClassicMiniPlayerCoordinator.computeTargetLiftPx(
+                useNavRail,
+                isRailBottomSideBySide(),
+                navChromeHidden,
+                pagerShown,
+                AppearanceManager.isFloatingNav(this),
+                navOnlyInset(),
+                pagerBaseHeightPx(),
+                navBottomMargin(),
+                railBottomMarginPx(),
+                attachedBottomInset(),
+                navBarInset,
+                px(8));
+    }
+
+    private void applyMiniAudioTransform() {
+        if (miniAudioBar == null) return;
+        miniAudioBar.setTranslationY(-miniLiftPx + miniImeOffsetPx + miniEnterOffsetPx);
+    }
+
+    private void syncMiniAudioLiftFromBounds(boolean immediate) {
+        if (miniAudioBar == null) return;
+        float target = computeMiniTargetLiftPx();
+        if (immediate || !miniBarShown) {
+            if (miniLiftAnimator != null) { miniLiftAnimator.cancel(); miniLiftAnimator = null; }
+            miniLiftPx = target;
+            miniLiftTargetPx = target;
+            applyMiniAudioTransform();
+            return;
+        }
+        if (miniLiftAnimator != null && miniLiftAnimator.isRunning()
+                && Math.abs(target - miniLiftTargetPx) <= 2f) {
+            return;
+        }
+        if (Math.abs(target - miniLiftPx) > 1f) {
+            animateMiniAudioLiftTo(target, MotionManager.controlDuration(this));
+        }
+    }
+
+    private void animateMiniAudioLiftTo(float targetPx, long durationMs) {
+        if (miniAudioBar == null) return;
+        miniLiftTargetPx = targetPx;
+        if (!miniBarShown || durationMs <= 0L || Math.abs(miniLiftPx - targetPx) < 0.5f) {
+            if (miniLiftAnimator != null) { miniLiftAnimator.cancel(); miniLiftAnimator = null; }
+            miniLiftPx = targetPx;
+            applyMiniAudioTransform();
+            return;
+        }
+        if (miniLiftAnimator != null) miniLiftAnimator.cancel();
+        ValueAnimator anim = ValueAnimator.ofFloat(miniLiftPx, targetPx);
+        miniLiftAnimator = anim;
+        anim.setDuration(durationMs);
+        anim.setInterpolator(MotionManager.standard(this));
+        anim.addUpdateListener(a -> {
+            miniLiftPx = (float) a.getAnimatedValue();
+            applyMiniAudioTransform();
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (miniLiftAnimator == animation) miniLiftAnimator = null;
+            }
+        });
+        anim.start();
+    }
+
+    private void animateMiniAudioVisibility(boolean show) {
+        if (miniAudioBar == null || show == miniBarShown) return;
+        miniBarShown = show;
+        if (miniVisAnimator != null) { miniVisAnimator.cancel(); miniVisAnimator = null; }
+        long dur = show ? MotionManager.controlDuration(this) : MotionManager.duration(this, 180);
+        if (show) {
+            if (useNavRail) {
+                applyResponsiveBottomBarLayout();
+            }
+            syncMiniAudioLiftFromBounds(true);
+            if (bottomOverlay != null) miniImeOffsetPx = bottomOverlay.getTranslationY();
+            miniAudioBar.setVisibility(View.VISIBLE);
+            miniAudioBar.post(this::applyContentBottomInset);
+        } else {
+            applyContentBottomInset();
+        }
+        if (dur <= 0L) {
+            miniEnterOffsetPx = 0f;
+            miniAudioBar.setAlpha(show ? 1f : 0f);
+            miniAudioBar.setScaleX(1f);
+            miniAudioBar.setScaleY(1f);
+            applyMiniAudioTransform();
+            if (!show) {
+                miniAudioBar.setVisibility(View.GONE);
+                if (useNavRail) {
+                    applyResponsiveBottomBarLayout();
+                }
+            }
+            return;
+        }
+        final float travel = MotionManager.travel(this, show ? 20f : 16f);
+        final float startAlpha = show
+                ? (miniAudioBar.getAlpha() > 0.01f && miniAudioBar.getAlpha() < 0.99f ? miniAudioBar.getAlpha() : 0f)
+                : miniAudioBar.getAlpha();
+        final float endAlpha = show ? 1f : 0f;
+        final float startScale = show
+                ? (miniAudioBar.getScaleX() >= 0.92f && miniAudioBar.getScaleX() < 0.999f ? miniAudioBar.getScaleX() : 0.94f)
+                : miniAudioBar.getScaleX();
+        final float endScale = show ? 1f : 0.94f;
+        final float startOffset = show ? (miniEnterOffsetPx > 0.5f ? miniEnterOffsetPx : travel) : miniEnterOffsetPx;
+        final float endOffset = show ? 0f : travel;
+        if (show) {
+            miniEnterOffsetPx = startOffset;
+            miniAudioBar.setAlpha(startAlpha);
+            miniAudioBar.setScaleX(startScale);
+            miniAudioBar.setScaleY(startScale);
+            applyMiniAudioTransform();
+        }
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        miniVisAnimator = anim;
+        anim.setDuration(dur);
+        anim.setInterpolator(show ? MotionManager.emphasized(this) : MotionManager.standard(this));
+        anim.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            miniAudioBar.setAlpha(startAlpha + (endAlpha - startAlpha) * f);
+            float sc = startScale + (endScale - startScale) * f;
+            miniAudioBar.setScaleX(sc);
+            miniAudioBar.setScaleY(sc);
+            miniEnterOffsetPx = startOffset + (endOffset - startOffset) * f;
+            applyMiniAudioTransform();
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (miniVisAnimator == animation) miniVisAnimator = null;
+                if (!miniBarShown && miniAudioBar != null) {
+                    miniAudioBar.setVisibility(View.GONE);
+                    miniEnterOffsetPx = 0f;
+                    miniAudioBar.setAlpha(1f);
+                    miniAudioBar.setScaleX(1f);
+                    miniAudioBar.setScaleY(1f);
+                    if (useNavRail) {
+                        applyResponsiveBottomBarLayout();
+                    }
+                }
+            }
+        });
+        anim.start();
+    }
+
+    private void applyMiniPlayButtonState(boolean playing, boolean animate) {
+        if (miniAudioPlay == null) return;
+        miniAudioPlay.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play_arrow);
+        String desc = getString(playing ? R.string.audio_pause : R.string.audio_play);
+        if (miniAudioPlayContainer != null) miniAudioPlayContainer.setContentDescription(desc);
+        else miniAudioPlay.setContentDescription(desc);
+        if (miniAudioPlayContainer == null) return;
+        int bgColor = MaterialColors.getColor(miniAudioPlayContainer,
+                playing ? com.google.android.material.R.attr.colorPrimaryContainer
+                        : androidx.appcompat.R.attr.colorPrimary);
+        int fgColor = MaterialColors.getColor(miniAudioPlay,
+                playing ? com.google.android.material.R.attr.colorOnPrimaryContainer
+                        : com.google.android.material.R.attr.colorOnPrimary);
+        float targetRadius = px(playing ? 12 : 20);
+        miniAudioPlayContainer.setCardBackgroundColor(bgColor);
+        androidx.core.widget.ImageViewCompat.setImageTintList(miniAudioPlay, ColorStateList.valueOf(fgColor));
+        if (miniPlayShapeAnimator != null) { miniPlayShapeAnimator.cancel(); miniPlayShapeAnimator = null; }
+        long dur = animate ? MotionManager.duration(this, 220) : 0L;
+        if (dur <= 0L) {
+            miniAudioPlayContainer.setRadius(targetRadius);
+            return;
+        }
+        ValueAnimator morph = ValueAnimator.ofFloat(miniAudioPlayContainer.getRadius(), targetRadius);
+        miniPlayShapeAnimator = morph;
+        morph.setDuration(dur);
+        morph.setInterpolator(MotionManager.emphasized(this));
+        morph.addUpdateListener(a -> miniAudioPlayContainer.setRadius((float) a.getAnimatedValue()));
+        morph.start();
+        miniAudioPlay.animate().cancel();
+        miniAudioPlay.setScaleX(0.76f);
+        miniAudioPlay.setScaleY(0.76f);
+        miniAudioPlay.animate().scaleX(1f).scaleY(1f).setDuration(dur)
+                .setInterpolator(MotionManager.emphasized(this)).start();
+    }
+
+    private void renderMiniAudioPlayer() {
+        if (miniAudioBar == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        AudioPreviewController controller = AudioPreviewController.get(this);
+        ClassicMiniPlayerCoordinator.UiModel model = ClassicMiniPlayerCoordinator.currentUiModel(
+                controller,
+                getString(R.string.audio_loading),
+                getString(R.string.audio_error_playback));
+        if (!model.visible) {
+            if (miniBarShown) {
+                animateMiniAudioVisibility(false);
+            }
+            return;
+        }
+        boolean wasShown = miniBarShown;
+        if (!wasShown) {
+            animateMiniAudioVisibility(true);
+        } else {
+            syncMiniAudioLiftFromBounds(false);
+        }
+        if (miniAudioTitle != null && !model.title.equals(lastMiniTitle)) {
+            boolean trackSwitched = wasShown && !lastMiniTitle.isEmpty();
+            lastMiniTitle = model.title;
+            miniAudioTitle.setText(model.title);
+            if (trackSwitched && MotionManager.animationsEnabled(this)) {
+                miniAudioTitle.setAlpha(0.35f);
+                miniAudioTitle.animate().alpha(1f).setDuration(MotionManager.duration(this, 180))
+                        .setInterpolator(MotionManager.standard(this)).start();
+            }
+        }
+        if (miniAudioSubtitle != null
+                && (!model.subtitle.equals(lastMiniSubtitle) || model.error != lastMiniError)) {
+            lastMiniSubtitle = model.subtitle;
+            lastMiniError = model.error;
+            miniAudioSubtitle.setText(model.subtitle);
+            miniAudioSubtitle.setVisibility(model.subtitle.isEmpty() ? View.GONE : View.VISIBLE);
+            miniAudioSubtitle.setTextColor(MaterialColors.getColor(
+                    miniAudioSubtitle,
+                    model.error ? androidx.appcompat.R.attr.colorError
+                            : com.google.android.material.R.attr.colorOnSurfaceVariant));
+        }
+        if (miniAudioCover != null && !model.coverUrl.equals(lastMiniCoverUrl)) {
+            lastMiniCoverUrl = model.coverUrl;
+            if (CoverLoader.canLoad(model.coverUrl)) {
+                android.graphics.Bitmap cached = CoverLoader.get().cachedBitmapOrFallback(model.coverUrl, px(42));
+                if (cached != null && !cached.isRecycled()) {
+                    miniAudioCover.setTag(model.coverUrl);
+                    miniAudioCover.setImageBitmap(cached);
+                } else {
+                    miniAudioCover.setImageResource(R.drawable.ic_album_muted);
+                    CoverLoader.get().load(miniAudioCover, model.coverUrl, px(42));
+                }
+            } else {
+                miniAudioCover.setTag(null);
+                miniAudioCover.setImageResource(R.drawable.ic_album_muted);
+            }
+        }
+        if (lastMiniPlaying == null || lastMiniPlaying != model.playing) {
+            boolean animateMorph = wasShown && lastMiniPlaying != null;
+            lastMiniPlaying = model.playing;
+            applyMiniPlayButtonState(model.playing, animateMorph);
+        }
+        if (miniAudioNext != null && (lastMiniMultiTrack == null || lastMiniMultiTrack != model.multiTrack)) {
+            lastMiniMultiTrack = model.multiTrack;
+            miniAudioNext.setVisibility(model.multiTrack ? View.VISIBLE : View.GONE);
+        }
+        if (miniAudioProgress != null) {
+            if (model.loading) {
+                if (!miniAudioProgress.isIndeterminate()) {
+                    miniAudioProgress.setIndeterminate(true);
+                }
+            } else {
+                miniAudioProgress.setProgressCompat(model.progressPermille, wasShown);
+            }
+        }
+    }
+
+    private void teardownMiniAudioPlayer() {
+        if (miniLiftAnimator != null) { miniLiftAnimator.cancel(); miniLiftAnimator = null; }
+        if (miniVisAnimator != null) { miniVisAnimator.cancel(); miniVisAnimator = null; }
+        if (miniPlayShapeAnimator != null) { miniPlayShapeAnimator.cancel(); miniPlayShapeAnimator = null; }
+        if (miniSessionListener != null) {
+            ClassicMiniPlayerCoordinator.removeListener(miniSessionListener);
+            miniSessionListener = null;
+        }
+        if (miniAudioListener != null) {
+            AudioPreviewController.get(this).removeListener(miniAudioListener);
+            miniAudioListener = null;
+        }
+        boolean switchingUi = redirectingToCoui || AppearanceManager.isCoui(this);
+        if (ClassicMiniPlayerCoordinator.shouldReleaseOnHostDestroy(
+                isFinishing(), isChangingConfigurations(), switchingUi)) {
+            ClassicMiniPlayerCoordinator.stopAndClear(AudioPreviewController.get(this));
         }
     }
 
     /** 底栏（不含页面选择器）占据的高度：底栏高度 + 其下外边距 + 覆盖层内边距 */
     private int navOnlyInset() {
+        if (useNavRail) {
+            return railBottomMarginPx();
+        }
         if (navShell == null || navShell.getHeight() <= 0) {
             return overlayHeight;
         }
@@ -1837,7 +2566,11 @@ public class MainActivity extends BaseActivity {
             return;
         }
         pagerShown = visible;
+        if (useNavRail && visible) {
+            applyResponsiveBottomBarLayout();
+        }
         long duration = MotionManager.controlDuration(this);
+        animateMiniAudioLiftTo(computeMiniTargetLiftPx(), duration);
         if (visible) {
             // 动画期间先撤投影与底栏独立描边：避免滑入中途在接缝处露出一道横线
             applyOverlayElevation(0);
@@ -1862,6 +2595,10 @@ public class MainActivity extends BaseActivity {
             animateNavCornerTo(navRadiusPx(), duration);
             MotionManager.slideOutToBottom(this, pagerBar, () -> {
                 if (!pagerShown) {
+                    if (useNavRail) {
+                        applyResponsiveBottomBarLayout();
+                        syncMiniAudioLiftFromBounds(false);
+                    }
                     requestOverlayBlurUpdate();
                     applyNavShadow();
                 }
@@ -1884,6 +2621,20 @@ public class MainActivity extends BaseActivity {
                 return R.id.nav_contributions;
             default:
                 return R.id.nav_wiki;
+        }
+    }
+
+    /** F-10：复点当前已选中导航项平滑回顶，并恢复贡献页折叠态底栏/状态行。 */
+    private void scrollCurrentDestinationToTop(int dest) {
+        if (dest == DEST_CONTRIBUTIONS) {
+            resetScrollChrome();
+            if (contribScroll != null) contribScroll.smoothScrollTo(0, 0);
+        } else if (dest == DEST_WIKI && wikiView != null) {
+            wikiView.scrollToTop();
+        } else if (dest == DEST_DOWNLOAD && downloadView != null) {
+            downloadView.scrollToTop();
+        } else if (dest == DEST_ALBUM_UPLOAD && albumUploadView != null) {
+            albumUploadView.scrollToTop();
         }
     }
 
@@ -1947,7 +2698,18 @@ public class MainActivity extends BaseActivity {
     }
 
     private void selectBottomNavItem(int dest) {
-        bottomNav.setSelectedItemId(menuIdForDestination(dest));
+        int menuId = menuIdForDestination(dest);
+        syncingNavSelection = true;
+        try {
+            if (bottomNav != null) {
+                bottomNav.setSelectedItemId(menuId);
+            }
+            if (navRail != null && useNavRail) {
+                navRail.setSelectedItemId(menuId);
+            }
+        } finally {
+            syncingNavSelection = false;
+        }
     }
 
     private void switchDestination(int dest) {
@@ -1969,6 +2731,7 @@ public class MainActivity extends BaseActivity {
             contribScrollMemory = Math.max(0, contribScroll.getScrollY());
         }
         destination = dest;
+        WikiPrefs.setLastLogicalTab(this, UiSwitchCoordinator.tabFromClassicDestination(dest));
         invalidateOptionsMenu();
         // 切页时先收起输入法：否则新页面首帧仍在 IME inset 状态，底栏会先抬升再回落
         hideKeyboard();
@@ -2041,7 +2804,8 @@ public class MainActivity extends BaseActivity {
             albumUploadView.consumeTransferStash();
         }
         if (backCallback != null) {
-            backCallback.setEnabled(contributions);
+            backCallback.setEnabled(MainShellBackPolicy.shouldInterceptTabBack(
+                    UiSwitchCoordinator.tabFromClassicDestination(dest), false));
         }
     }
 
@@ -2056,13 +2820,131 @@ public class MainActivity extends BaseActivity {
      * <p>同时把同样的边距 / 圆角下发给玻璃模糊层，使「页面选择器 + 底栏」被同一块玻璃
      * 材质完整包住 —— 页面选择器因此恒紧贴底栏上边缘，且两者材质视觉完全统一。
      */
+    private void applyResponsiveMiniBarWidth() {
+        applyResponsiveBottomBarLayout();
+    }
+
+    /**
+     * 统一编排底部覆盖层（底栏 / 分页胶囊）与跨 Tab 迷你播放器的响应式水平布局：
+     * <ul>
+     *   <li>侧栏宽屏下，当分页胶囊与迷你播放器同时可见且可用宽度充裕时，采用底部同排左右错开，
+     *       彻底避免迷你条压住翻页按钮；</li>
+     *   <li>侧栏窄屏无法并排时自动回退为居中分页条 + 垂直抬升迷你条。</li>
+     * </ul>
+     */
+    private void applyResponsiveBottomBarLayout() {
+        boolean floating = AppearanceManager.isFloatingNav(this);
+        int horizontal = floating ? px(NAV_MARGIN_H_DP) : 0;
+        int widthDp = WindowLayoutMetrics.screenWidthDp(this);
+        int screenW = currentOverlayContainerWidthPx();
+        int outerMargin = px(16);
+        int leftOuter = Math.max(outerMargin, horizontal);
+        ClassicMiniPlayerCoordinator.RailBottomLayout railLayout = useNavRail
+                ? computeCurrentRailBottomLayout()
+                : null;
+
+        if (bottomOverlay != null && bottomOverlay.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            int maxChromeDp = useNavRail
+                    ? WindowLayoutMetrics.RAIL_PAGER_MAX_WIDTH_DP
+                    : (floating ? WindowLayoutMetrics.floatingChromeMaxWidthDp(widthDp) : 0);
+            FrameLayout.LayoutParams overlayLp = (FrameLayout.LayoutParams) bottomOverlay.getLayoutParams();
+            int targetW;
+            int targetGravity;
+            int targetStart;
+            int targetEnd;
+            if (useNavRail) {
+                int railStart = railOccupiedStartPx(floating);
+                if (railLayout.sideBySide) {
+                    targetW = railLayout.pagerWidthPx + 2 * horizontal;
+                    targetGravity = Gravity.BOTTOM | Gravity.START;
+                    targetStart = railStart + leftOuter - horizontal;
+                    targetEnd = 0;
+                } else {
+                    int contentAvail = Math.max(px(240), screenW - railStart - rightSafeInset - px(16));
+                    targetW = Math.min(contentAvail, px(maxChromeDp) + 2 * horizontal);
+                    targetGravity = Gravity.BOTTOM | Gravity.START;
+                    targetStart = ClassicMiniPlayerCoordinator.computeRailCenteredStartPx(
+                            screenW, railStart, rightSafeInset, targetW);
+                    targetEnd = 0;
+                }
+            } else if (maxChromeDp > 0) {
+                targetW = Math.min(screenW, px(maxChromeDp) + 2 * horizontal);
+                targetGravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                targetStart = 0;
+                targetEnd = 0;
+            } else {
+                targetW = ViewGroup.LayoutParams.MATCH_PARENT;
+                targetGravity = Gravity.BOTTOM;
+                targetStart = 0;
+                targetEnd = 0;
+            }
+            if (overlayLp.width != targetW
+                    || overlayLp.gravity != targetGravity
+                    || overlayLp.getMarginStart() != targetStart
+                    || overlayLp.getMarginEnd() != targetEnd) {
+                overlayLp.width = targetW;
+                overlayLp.gravity = targetGravity;
+                overlayLp.setMarginStart(targetStart);
+                overlayLp.setMarginEnd(targetEnd);
+                bottomOverlay.setLayoutParams(overlayLp);
+                requestOverlayBlurUpdate();
+            }
+        }
+
+        if (miniAudioBar != null && miniAudioBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            int maxChromeDp = WindowLayoutMetrics.floatingChromeMaxWidthDp(widthDp);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) miniAudioBar.getLayoutParams();
+            int marginH = px(NAV_MARGIN_H_DP);
+            int targetW;
+            int targetGravity;
+            int targetStart;
+            int targetEnd;
+            if (useNavRail) {
+                targetW = Math.max(px(240), railLayout.miniWidthPx);
+                targetGravity = Gravity.BOTTOM | Gravity.END;
+                targetStart = 0;
+                targetEnd = rightSafeInset + outerMargin;
+            } else if (maxChromeDp > 0) {
+                targetW = Math.min(Math.max(1, screenW - 2 * marginH), px(WindowLayoutMetrics.MINI_PLAYER_MAX_WIDTH_DP));
+                targetGravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                targetStart = 0;
+                targetEnd = 0;
+            } else {
+                targetW = ViewGroup.LayoutParams.MATCH_PARENT;
+                targetGravity = Gravity.BOTTOM;
+                targetStart = marginH;
+                targetEnd = marginH;
+            }
+            if (lp.width != targetW
+                    || lp.gravity != targetGravity
+                    || lp.getMarginStart() != targetStart
+                    || lp.getMarginEnd() != targetEnd) {
+                lp.width = targetW;
+                lp.gravity = targetGravity;
+                lp.setMarginStart(targetStart);
+                lp.setMarginEnd(targetEnd);
+                miniAudioBar.setLayoutParams(lp);
+            }
+        }
+    }
+
     private void applyNavStyle() {
         if (navShell == null) {
             return;
         }
         boolean floating = AppearanceManager.isFloatingNav(this);
         int horizontal = floating ? px(NAV_MARGIN_H_DP) : 0;
-        int bottomMargin = floating ? navBarInset + px(NAV_MARGIN_BOTTOM_DP) : 0;
+        int glassPre = AppearanceManager.navGlassStyle(this);
+        boolean glassOnPre = glassPre != AppearanceManager.GLASS_NONE;
+        if (useNavRail) {
+            navChromeHidden = true;
+            navShell.setVisibility(View.GONE);
+            applyRailStyle(floating, glassPre, glassOnPre);
+        }
+        applyResponsiveBottomBarLayout();
+        int bottomMargin = useNavRail
+                ? railBottomMarginPx()
+                : (floating ? navBarInset + px(NAV_MARGIN_BOTTOM_DP) : 0);
         // 贴底态：底栏自身在底部多留一段安全区，让背景一直铺到屏幕最底边。
         // 这段高度必须加在底栏（而不是外层 CardView 的 padding）上：
         // MaterialCardView 的 padding 不参与自身 wrap_content 的高度计算，
@@ -2083,7 +2965,7 @@ public class MainActivity extends BaseActivity {
             bottomNav.setPadding(0, 0, 0, safeBottom);
         }
 
-        int radius = floating ? px(NAV_RADIUS_DP) : 0;
+        int radius = floating ? px(NAV_RADIUS_DP) : (useNavRail ? px(20) : 0);
         navShell.setRadius(radius);
         // 底栏此刻若处于滚动隐藏状态，页面选择器应保持单行胶囊的形状
         pagerBottomCornerPx = navChromeHidden ? radius : 0f;
@@ -2134,11 +3016,111 @@ public class MainActivity extends BaseActivity {
             bottomNav.setExternalDeformTarget(glassOn ? overlayBlur : null);
         }
 
-        // 外壳高度会随「贴底补底」变化，下一帧把新的高度同步给各页的滚动留白
+        // 外壳高度会随「贴底补底」变化，下一帧把新的高度同步给各页的滚动留白与迷你播放器抬升
+        syncMiniAudioLiftFromBounds(false);
         navShell.post(() -> {
             applyContentBottomInset();
             syncOverlayBounds();
+            syncMiniAudioLiftFromBounds(false);
         });
+    }
+
+    private int railOccupiedStartPx(boolean floating) {
+        if (!useNavRail) {
+            return 0;
+        }
+        return floating
+                ? (leftSafeInset + px(12 + 72 + 6))
+                : (leftSafeInset + px(WindowLayoutMetrics.NAV_RAIL_WIDTH_DP + 1));
+    }
+
+    /**
+     * 侧栏外观与底栏 100% 同源：严格按用户设置的「悬浮胶囊 / 贴边通栏」与「无 / 亚克力 / 液态玻璃」
+     * 渲染，并无缝吸收左侧摄像头挖孔、顶部状态栏与底部小白条/三键导航栏安全区。
+     */
+    private void applyRailStyle(boolean floating, int glass, boolean glassOn) {
+        if (railShell == null || navRail == null) {
+            return;
+        }
+        int safeBottom = Math.max(navBarInset, navBottomSafeInset);
+        int radius = floating ? px(NAV_RADIUS_DP) : 0;
+
+        FrameLayout.LayoutParams shellLp = (FrameLayout.LayoutParams) railShell.getLayoutParams();
+        ViewGroup.LayoutParams barLp = navRail.getLayoutParams();
+        if (floating) {
+            shellLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            shellLp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            shellLp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+            shellLp.setMarginStart(leftSafeInset + px(12));
+            shellLp.setMarginEnd(px(6));
+            shellLp.topMargin = statusBarInset + px(8);
+            shellLp.bottomMargin = safeBottom + px(8);
+            barLp.width = px(72);
+            barLp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            navRail.setPadding(0, px(8), 0, px(8));
+        } else {
+            shellLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            shellLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            shellLp.gravity = Gravity.START;
+            shellLp.setMarginStart(0);
+            shellLp.setMarginEnd(0);
+            shellLp.topMargin = 0;
+            shellLp.bottomMargin = 0;
+            barLp.width = px(WindowLayoutMetrics.NAV_RAIL_WIDTH_DP) + leftSafeInset;
+            barLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            navRail.setPaddingRelative(leftSafeInset, statusBarInset, 0, safeBottom);
+        }
+        railShell.setLayoutParams(shellLp);
+        navRail.setLayoutParams(barLp);
+        railShell.setRadius(radius);
+        railShell.setCardElevation(floating && !glassOn ? px(3) : 0);
+        railShell.setCardBackgroundColor(glassOn
+                ? Color.TRANSPARENT
+                : MaterialColors.getColor(railShell, floating
+                        ? com.google.android.material.R.attr.colorSurfaceContainerHigh
+                        : com.google.android.material.R.attr.colorSurfaceContainer));
+        CouiStyleHelper.applyNavCapsuleChrome(railShell, null, this,
+                floating, glassOn, false, 0, 0, 0, radius);
+        if (navRailDivider != null) {
+            navRailDivider.setVisibility(!floating ? View.VISIBLE : View.GONE);
+        }
+        if (railBlur != null) {
+            railBlur.setVisibility(glassOn ? View.VISIBLE : View.GONE);
+            railBlur.setCornerRadiusPx(radius);
+            railBlur.setGlassStyle(glass, glassTint(glass), glassRim(glass));
+            railBlur.setBackdropBaseColor(MaterialColors.getColor(railShell,
+                    com.google.android.material.R.attr.colorSurface));
+            syncRailBlurBounds();
+            railBlur.markDirty();
+        }
+        navRail.setExternalDeformTarget(glassOn ? railBlur : null);
+    }
+
+    private void syncRailBlurBounds() {
+        if (railBlur == null || railShell == null || !useNavRail) {
+            return;
+        }
+        int w = railShell.getWidth();
+        int h = railShell.getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        FrameLayout.LayoutParams shellLp = (FrameLayout.LayoutParams) railShell.getLayoutParams();
+        FrameLayout.LayoutParams blurLp = (FrameLayout.LayoutParams) railBlur.getLayoutParams();
+        if (blurLp.width != w || blurLp.height != h
+                || blurLp.gravity != shellLp.gravity
+                || blurLp.getMarginStart() != shellLp.getMarginStart()
+                || blurLp.topMargin != shellLp.topMargin
+                || blurLp.bottomMargin != shellLp.bottomMargin) {
+            blurLp.width = w;
+            blurLp.height = h;
+            blurLp.gravity = shellLp.gravity;
+            blurLp.setMarginStart(shellLp.getMarginStart());
+            blurLp.setMarginEnd(shellLp.getMarginEnd());
+            blurLp.topMargin = shellLp.topMargin;
+            blurLp.bottomMargin = shellLp.bottomMargin;
+            railBlur.setLayoutParams(blurLp);
+        }
     }
 
     /**
@@ -2491,6 +3473,9 @@ public class MainActivity extends BaseActivity {
         if (overlayBlur != null) {
             overlayBlur.markDirty();
         }
+        if (railBlur != null && railBlur.getVisibility() == View.VISIBLE) {
+            railBlur.markDirty();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2506,27 +3491,32 @@ public class MainActivity extends BaseActivity {
         backCallback = new OnBackPressedCallback(false) {
             @Override
             public void handleOnBackProgressed(@NonNull BackEventCompat backEvent) {
-                int width = pageContributions.getWidth();
-                if (width <= 0) {
-                    return;
-                }
+                if (destination == DEST_WIKI) return;
+                View target = pageFor(destination);
+                if (target == null) return;
+                int width = target.getWidth();
+                if (width <= 0) return;
+                predictiveBackPage = target;
                 boolean fromLeft = backEvent.getSwipeEdge() == BackEventCompat.EDGE_LEFT;
                 float progress = Math.max(0f, Math.min(1f, backEvent.getProgress()));
                 float shift = progress * width * 0.25f;
-                pageContributions.setTranslationX(fromLeft ? shift : -shift);
-                pageContributions.setAlpha(1f - progress * 0.25f);
+                target.setTranslationX(fromLeft ? shift : -shift);
+                target.setAlpha(1f - progress * 0.25f);
             }
 
             @Override
             public void handleOnBackCancelled() {
-                resetContributionsOffset(true);
+                resetPredictiveBackOffset(true);
             }
 
             @Override
             public void handleOnBackPressed() {
-                resetContributionsOffset(false);
-                // selectBottomNavItem 只改选中态，不会回调 OnItemSelectedListener，
-                // 因此这里必须显式切换目的地，否则会「选中态已回到百科、页面仍停在贡献」。
+                resetPredictiveBackOffset(false);
+                if (destination == DEST_WIKI) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    return;
+                }
                 selectBottomNavItem(DEST_WIKI);
                 switchDestination(DEST_WIKI);
             }
@@ -2534,21 +3524,21 @@ public class MainActivity extends BaseActivity {
         getOnBackPressedDispatcher().addCallback(this, backCallback);
     }
 
-    private void resetContributionsOffset(boolean animated) {
-        if (pageContributions == null) {
-            return;
-        }
-        pageContributions.animate().cancel();
+    private void resetPredictiveBackOffset(boolean animated) {
+        View target = predictiveBackPage != null ? predictiveBackPage : pageFor(destination);
+        predictiveBackPage = null;
+        if (target == null) return;
+        target.animate().cancel();
         if (animated) {
-            pageContributions.animate()
+            target.animate()
                     .translationX(0f)
                     .alpha(1f)
                     .setDuration(MotionManager.controlDuration(this))
                     .setInterpolator(MotionManager.standard(this))
                     .start();
         } else {
-            pageContributions.setTranslationX(0f);
-            pageContributions.setAlpha(1f);
+            target.setTranslationX(0f);
+            target.setAlpha(1f);
         }
     }
 
@@ -2582,6 +3572,27 @@ public class MainActivity extends BaseActivity {
         tvSearchDate = findViewById(R.id.tv_search_date);
         btnSearchApply = findViewById(R.id.btn_search_apply);
         btnSearchReset = findViewById(R.id.btn_search_reset);
+        if (WindowLayoutMetrics.useNavigationRail(
+                WindowLayoutMetrics.screenWidthDp(this),
+                WindowLayoutMetrics.screenHeightDp(this))) {
+            LinearLayout searchRow = findViewById(R.id.search_actions_row);
+            if (searchRow != null) {
+                searchRow.setGravity(Gravity.END);
+            }
+            if (btnSearchReset != null) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                btnSearchReset.setMinWidth(px(108));
+                btnSearchReset.setLayoutParams(lp);
+            }
+            if (btnSearchApply != null) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMarginStart(px(10));
+                btnSearchApply.setMinWidth(px(124));
+                btnSearchApply.setLayoutParams(lp);
+            }
+        }
         tvSearchResult = findViewById(R.id.tv_search_result);
 
         searchNormal = findViewById(R.id.search_normal);
@@ -2627,7 +3638,12 @@ public class MainActivity extends BaseActivity {
         adapter.setActionResolver(gesture -> WikiPrefs.cardAction(this, gesture));
         coversSettingSnapshot = WikiPrefs.showContributionCovers(this);
         adapter.setShowCovers(coversSettingSnapshot);
-        final int spanCount = Math.max(1, getResources().getInteger(R.integer.list_span_count));
+        MaxWidthLinearLayout contribMax = findViewById(R.id.contrib_max_width);
+        if (contribMax != null) {
+            contribMax.setGridMode(true);
+        }
+        final int spanCount = WindowLayoutMetrics.contributionColumns(WindowLayoutMetrics.screenWidthDp(this));
+        adapter.setMultiColumn(spanCount > 1);
         recyclerView.setLayoutManager(new GridLayoutManager(this, spanCount));
         recyclerView.setHasFixedSize(false);
         // 翻页 / 切分类时列表是整页替换，ItemAnimator 的「移除 + 新增」动画会与 DiffUtil
@@ -2728,12 +3744,11 @@ public class MainActivity extends BaseActivity {
             // 不再产生任何阴影。
             if (tabLayout != null) {
                 tabLayout.setOutlineProvider(null);
-                ViewCompat.setTranslationZ(tabLayout, px(4));
+                ViewCompat.setTranslationZ(tabLayout, px(6));
             }
             if (chipStatusScroll != null) {
-                // 吸顶后状态标签行浮在列表之上（列表从它下面穿过），同样只参与排序不投影
                 chipStatusScroll.setOutlineProvider(null);
-                ViewCompat.setTranslationZ(chipStatusScroll, px(2));
+                ViewCompat.setTranslationZ(chipStatusScroll, px(5));
             }
             contribScroll.setOnScrollChangeListener(
                     (NestedScrollView.OnScrollChangeListener) (v, scrollX, scrollY, oldX, oldY) -> {
@@ -2897,7 +3912,7 @@ public class MainActivity extends BaseActivity {
      * 玻璃层与列表底部留白一起收回，不会留下一条与底栏等高的空条。
      */
     private void setNavChromeVisible(boolean visible) {
-        if (navShell == null) {
+        if (navShell == null || useNavRail) {
             return;
         }
         boolean hidden = !visible;
@@ -2919,6 +3934,7 @@ public class MainActivity extends BaseActivity {
         // 底栏让位后，页面选择器补成完整的单行圆角胶囊；底栏回来时下圆角收回，
         // 两块表面重新拼成一条连续的面
         animatePagerCornersTo(hidden ? pagerRadius : 0f, duration);
+        animateMiniAudioLiftTo(computeMiniTargetLiftPx(), duration);
         if (duration <= 0L) {
             navShell.setVisibility(visible ? View.VISIBLE : View.GONE);
             navShell.setTranslationY(0f);
@@ -3038,14 +4054,16 @@ public class MainActivity extends BaseActivity {
         boolean floating = AppearanceManager.isFloatingNav(this);
         ViewGroup.MarginLayoutParams lp =
                 (ViewGroup.MarginLayoutParams) pagerBar.getLayoutParams();
-        int targetMargin = (standalone && floating) ? navBottomMargin() : 0;
+        int targetMargin = (standalone && (floating || useNavRail))
+                ? (useNavRail ? railBottomMarginPx() : navBottomMargin())
+                : 0;
         if (lp.bottomMargin != targetMargin) {
             lp.bottomMargin = targetMargin;
             pagerBar.setLayoutParams(lp);
             overlayGeometryDirty = true;
         }
         int targetPadBottom = pagerBasePaddingBottom
-                + (standalone && !floating ? attachedBottomInset() : 0);
+                + (standalone && !floating && !useNavRail ? attachedBottomInset() : 0);
         if (pagerBar.getPaddingBottom() != targetPadBottom) {
             pagerBar.setPadding(
                     pagerBar.getPaddingLeft(),
@@ -4626,8 +5644,11 @@ public class MainActivity extends BaseActivity {
         if (redirectingToCoui) {
             return;
         }
+        renderMiniAudioPlayer();
         // 界面风格可能在子设置页或备份导入中切为 COUI：立即转入真正的 COUI 主界面，不残留原版壳
-        if (AppearanceManager.isCoui(this)) {
+        if (AppearanceManager.isCoui(this)
+                && !UiSwitchCoordinator.isActiveSwitchTarget(
+                        this, getIntent(), AppearanceManager.UI_STYLE_CLASSIC)) {
             redirectingToCoui = true;
             Intent forward = new Intent(this,
                     com.auramusic.wiki.classic.coui.CouiMainActivity.class);
@@ -4644,6 +5665,7 @@ public class MainActivity extends BaseActivity {
         applySearchLayout();
         // 未读变化实时刷新角标与列表
         AuditInbox.addListener(auditInboxListener);
+        AnnualHomeCampaignPolicy.bindClassicActivity(this);
         // 登录 / 授权返回后也要确保后台轮询在跑：只依赖 onCreate 会漏掉「先启动后登录」的场景
         AuditPollingService.startIfEnabled(this);
         AuditPollingService.checkNow(this);

@@ -1813,4 +1813,167 @@ internal class SoundCloudDownloadState(
         val dot = name.lastIndexOf('.')
         return if (dot > 0) name.substring(0, dot) else name
     }
+
+    // ------------------------------------------------------------------
+    // 跨 UI 切换草稿快照与安全恢复（F-06）
+    // ------------------------------------------------------------------
+
+    fun hasActiveDownload(): Boolean = busy
+
+    fun hasUnsavedDraft(): Boolean = captureDraft().hasContent()
+
+    fun captureDraft(): UiSwitchDraftStore.SoundCloudFormDraft {
+        val d = UiSwitchDraftStore.SoundCloudFormDraft()
+        d.query = query.trim()
+        d.resolvedUrl = resolvedUrl
+        d.format = format.ifBlank { LucidaClient.FORMATS[0] }
+        d.convertToWav = convertToWav
+        d.trackListExpanded = trackListExpanded
+        d.userUncheckedAudio = userUncheckedAudio
+        d.wantAudio = wantAudio
+        d.wantCover = wantCover
+        d.wantSource = wantSource
+        d.wantAlbumTitle = wantAlbumTitle
+        d.wantReleaseDate = wantReleaseDate
+        d.wantDescription = wantDescription
+        d.selectedTrackUrls.addAll(selectedTrackUrls)
+        d.track = track
+        d.playlist = playlist
+        d.coverFilePath = coverFile?.absolutePath.orEmpty()
+        d.coverWidth = coverWidth
+        d.coverHeight = coverHeight
+        d.coverVariant = coverVariant
+        d.coverFileName = coverFileName
+        for (dt in downloaded) {
+            val dd = UiSwitchDraftStore.DownloadedDraft()
+            dd.filePath = dt.file.absolutePath
+            dd.title = dt.title
+            dd.artist = dt.artist
+            dd.trackNo = dt.trackNo
+            dd.trackUrl = dt.trackUrl
+            dd.trackId = dt.trackId
+            dd.genre = dt.genre
+            dd.releaseDate = dt.releaseDate
+            dd.album = dt.album
+            dd.directFallback = dt.directFallback
+            d.downloaded.add(dd)
+        }
+        return d
+    }
+
+    fun restoreDraft(
+        d: UiSwitchDraftStore.SoundCloudFormDraft?,
+        stats: UiSwitchDraftStore.RestoreStats,
+    ): Boolean {
+        if (d == null || !d.hasContent()) return false
+        queryState.value = d.query
+        resolvedUrl = d.resolvedUrl
+        format = d.format.ifBlank { LucidaClient.FORMATS[0] }
+        convertToWav = d.convertToWav
+        track = d.track
+        playlist = d.playlist
+        resolvePhase = if (track != null || playlist != null) ResolvePhase.RESOLVED else ResolvePhase.IDLE
+        taskPhase = if (track != null || playlist != null) TaskPhase.READY else TaskPhase.IDLE
+        resolveError = ""
+        selectedTrackUrls = LinkedHashSet(d.selectedTrackUrls)
+        trackListExpanded = d.trackListExpanded
+        userUncheckedAudio = d.userUncheckedAudio
+
+        val restoredDl = ArrayList<Downloaded>(d.downloaded.size)
+        for (dd in d.downloaded) {
+            val f = dd.filePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+            if (f != null && f.isFile) {
+                restoredDl.add(
+                    Downloaded(
+                        file = f,
+                        title = dd.title,
+                        artist = dd.artist,
+                        trackNo = dd.trackNo,
+                        trackUrl = dd.trackUrl,
+                        trackId = dd.trackId,
+                        genre = dd.genre,
+                        releaseDate = dd.releaseDate,
+                        album = dd.album,
+                        directFallback = dd.directFallback,
+                    ),
+                )
+            } else if (dd.filePath.isNotEmpty()) {
+                stats.missingSoundCloudFiles++
+            }
+        }
+        downloaded = restoredDl
+        localAudioCount = restoredDl.size
+        cachedTrackUrls = restoredDl.map { it.trackUrl }.filter { it.isNotEmpty() }.toSet()
+        directTrackUrls = restoredDl.filter { it.directFallback }.map { it.trackUrl }.filter { it.isNotEmpty() }.toSet()
+        directFallbackItems = buildDirectFallbackItems(playlist, restoredDl)
+
+        val cf = d.coverFilePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+        if (cf != null && cf.isFile) {
+            coverFile = cf
+            coverWidth = d.coverWidth
+            coverHeight = d.coverHeight
+            coverVariant = d.coverVariant
+            coverFileName = d.coverFileName.ifEmpty { cf.name }
+            localCoverCached = true
+        } else {
+            if (d.coverFilePath.isNotEmpty()) {
+                stats.missingSoundCloudFiles++
+            }
+            coverFile = null
+            coverWidth = 0
+            coverHeight = 0
+            coverVariant = ""
+            coverFileName = ""
+            localCoverCached = false
+        }
+
+        wantAudio = d.wantAudio
+        wantCover = d.wantCover
+        wantSource = d.wantSource
+        wantAlbumTitle = d.wantAlbumTitle
+        wantReleaseDate = d.wantReleaseDate
+        wantDescription = d.wantDescription
+
+        updateHandoff()
+        notifyChanged()
+        if ((playlist != null || track != null) && !busy) {
+            refreshLocalCacheAsync()
+        }
+        stats.soundCloudRestored = true
+        return true
+    }
+
+    fun discardLocalDraft() {
+        requestStop()
+        queryState.value = ""
+        resolvedUrl = ""
+        track = null
+        playlist = null
+        resolvePhase = ResolvePhase.IDLE
+        taskPhase = TaskPhase.IDLE
+        resolveError = ""
+        downloaded = emptyList()
+        selectedTrackUrls = emptySet()
+        cachedTrackUrls = emptySet()
+        directTrackUrls = emptySet()
+        directFallbackItems = emptyList()
+        failed = emptyList()
+        coverFile = null
+        coverWidth = 0
+        coverHeight = 0
+        coverVariant = ""
+        coverFileName = ""
+        localAudioCount = 0
+        localCoverCached = false
+        trackListExpanded = false
+        userUncheckedAudio = false
+        wantAudio = false
+        wantCover = false
+        wantSource = false
+        wantAlbumTitle = false
+        wantReleaseDate = false
+        wantDescription = false
+        updateHandoff()
+        notifyChanged()
+    }
 }

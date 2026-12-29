@@ -6,6 +6,8 @@ import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -75,6 +77,7 @@ fun CouiWikiPage(
     holder: WikiQueryStateHolder,
     listState: LazyListState,
     snackbarHostState: SnackbarHostState,
+    secondaryListState: LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val context = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -85,19 +88,37 @@ fun CouiWikiPage(
             if (scrolling) focusManager.clearFocus()
         }
     }
-    LaunchedEffect(Unit) { holder.attach(context) }
+    LaunchedEffect(Unit) {
+        holder.attach(context)
+        holder.restoreLastQuery(context)
+    }
 
     val showMessage: (String) -> Unit = { text ->
         coroutineScope.launch { snackbarHostState.showSnackbar(text) }
     }
 
+    val useRail = com.auramusic.wiki.classic.coui.couiUseNavigationRail()
+    if (com.auramusic.wiki.classic.coui.couiUseTwoPane()) {
+        CouiWikiTwoPaneContent(
+            scope = scope,
+            holder = holder,
+            listState = listState,
+            leftListState = secondaryListState,
+            extraBottom = if (useRail) 20.dp else 96.dp,
+            showMessage = showMessage,
+        )
+        return
+    }
     val wide = com.auramusic.wiki.classic.coui.isWideWindow()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .then(if (wide) Modifier.widthIn(max = 840.dp) else Modifier)
+                .let { base ->
+                    val maxW = com.auramusic.wiki.classic.coui.couiContentMaxWidth()
+                    if (maxW != androidx.compose.ui.unit.Dp.Unspecified) base.widthIn(max = maxW) else base
+                }
                 .couiPageScroll(scope),
             contentPadding = rememberExtraBottomPadding(scope.contentPadding, 96.dp),
             flingBehavior = io.github.suqi8.coui.kmp.utils.rememberCOUIFlingBehavior(),
@@ -277,6 +298,36 @@ fun CouiWikiPage(
             }
 
             else -> {
+                if (holder.errorText != null) {
+                    item(key = "wiki_inline_error") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = holder.errorText.orEmpty(),
+                                    style = COUITheme.textStyles.bodyS,
+                                    color = colors.error,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PageActionButton(
+                                    text = stringResource(R.string.wiki_error_retry),
+                                    kind = PageActionKind.Tonal,
+                                    accent = colors.error,
+                                    onClick = { holder.retry(context) },
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "wiki_header") {
                     WikiHeaderCard(
                         wiki = wiki,
@@ -287,11 +338,13 @@ fun CouiWikiPage(
                         },
                         onCopyJson = {
                             val json = holder.rawJson()
-                            if (json != null && writeClipboard(context, json)) {
+                            val ok = WikiQueryView.isCopyableJson(json) && writeClipboard(context, json!!)
+                            if (ok) {
                                 showMessage(context.getString(R.string.wiki_clip_copied))
                             } else {
                                 showMessage(context.getString(R.string.wiki_failed))
                             }
+                            ok
                         },
                         onRefresh = { holder.retry(context) },
                         onQueryOther = {
@@ -398,10 +451,10 @@ fun CouiWikiPage(
 }
 
 @Composable
-private fun WikiHeaderCard(
+internal fun WikiHeaderCard(
     wiki: SongWiki,
     onOpenSong: () -> Unit,
-    onCopyJson: () -> Unit,
+    onCopyJson: () -> Boolean,
     onRefresh: () -> Unit,
     onQueryOther: () -> Unit,
 ) {
@@ -413,7 +466,12 @@ private fun WikiHeaderCard(
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CouiCoverThumb(url = wiki.coverUrl, size = 88.dp, corner = 20.dp)
+                CouiCoverThumb(
+                    url = wiki.coverUrl,
+                    size = 88.dp,
+                    corner = 20.dp,
+                    contentDescription = stringResource(R.string.a11y_song_cover, wiki.displayName()),
+                )
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -467,8 +525,9 @@ private fun WikiHeaderCard(
                         small = true,
                         claimDrag = false,
                         onClick = {
-                            jsonCopyState.trigger()
-                            onCopyJson()
+                            if (onCopyJson()) {
+                                jsonCopyState.trigger()
+                            }
                         },
                     )
                 }
@@ -499,7 +558,7 @@ private fun WikiHeaderCard(
 }
 
 @Composable
-private fun WikiSectionCard(
+internal fun WikiSectionCard(
     title: String,
     accent: Color,
     iconRes: Int = 0,
@@ -525,7 +584,7 @@ private fun WikiSectionCard(
 }
 
 @Composable
-private fun WikiField(label: String, value: String, onClick: (() -> Unit)? = null) {
+internal fun WikiField(label: String, value: String, onClick: (() -> Unit)? = null, labelWidth: androidx.compose.ui.unit.Dp = 88.dp) {
     val colors = COUITheme.colorScheme
     val shown = value.ifBlank { "—" }
     Row(
@@ -546,8 +605,7 @@ private fun WikiField(label: String, value: String, onClick: (() -> Unit)? = nul
             text = label,
             style = COUITheme.textStyles.bodyM,
             color = colors.labelSecondary,
-            // 与原版 item_wiki_field 一致：标签固定 88dp，长标签换行而不是挤压取值列
-            modifier = Modifier.width(88.dp),
+            modifier = Modifier.width(labelWidth),
         )
         Text(
             text = shown,
@@ -568,7 +626,7 @@ private fun WikiField(label: String, value: String, onClick: (() -> Unit)? = nul
 }
 
 @Composable
-private fun WikiRecordRow(title: String, supporting: String, onClick: (() -> Unit)? = null) {
+internal fun WikiRecordRow(title: String, supporting: String, onClick: (() -> Unit)? = null) {
     val colors = COUITheme.colorScheme
     Row(
         modifier = Modifier

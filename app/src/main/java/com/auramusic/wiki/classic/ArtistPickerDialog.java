@@ -63,9 +63,22 @@ final class ArtistPickerDialog {
         adapter.submit(suggestions);
         suggestTitle.setVisibility(suggestions.isEmpty() ? View.GONE : View.VISIBLE);
 
+        final int maxListPx = Math.round(context.getResources().getDisplayMetrics().heightPixels * 0.42f);
+        list.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            if ((b - t) > maxListPx) {
+                android.view.ViewGroup.LayoutParams lp = list.getLayoutParams();
+                if (lp != null && lp.height != maxListPx) {
+                    lp.height = maxListPx;
+                    list.setLayoutParams(lp);
+                }
+            }
+        });
+
         BottomSheetDialog dialog = new BottomSheetDialog(context);
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        SheetChrome.configureImeResize(dialog);
+        SheetChrome.applyBottomInset(root, 16, 8);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);

@@ -82,9 +82,16 @@ public abstract class BaseActivity extends AppCompatActivity {
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // 关闭系统为透明栏自动添加的对比度蒙层，避免状态栏区域泛灰
+            // 关闭系统为透明栏自动添加的对比度蒙层，避免状态栏与小白条区域泛灰/黑边
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.view.WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(lp);
         }
         applySystemBarAppearance();
     }
@@ -156,6 +163,11 @@ public abstract class BaseActivity extends AppCompatActivity {
         return false;
     }
 
+    /** 是否由页面自行承接左右（挖孔 / 横屏侧边导航栏）内边距，避免根容器 padding 截断侧栏背景。 */
+    protected boolean handlesHorizontalInsets() {
+        return false;
+    }
+
     /**
      * 给页面根布局补上系统栏高度的内边距：顶部让出状态栏，底部让出导航栏与输入法。
      *
@@ -187,6 +199,7 @@ public abstract class BaseActivity extends AppCompatActivity {
         final int end = content.getPaddingEnd();
         final int bottom = content.getPaddingBottom();
         final boolean bottomByPage = handlesBottomInsets();
+        final boolean horizontalByPage = handlesHorizontalInsets();
         final boolean imeInsetAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
         ViewCompat.setOnApplyWindowInsetsListener(content, (view, windowInsets) -> {
             // 同时纳入刘海 / 挖孔（displayCutout）：横屏时挖孔位于侧边或顶部，
@@ -200,8 +213,8 @@ public abstract class BaseActivity extends AppCompatActivity {
                 extraBottom = Math.max(bars.bottom, ime);
             }
             boolean rtl = ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_RTL;
-            int insetStart = rtl ? bars.right : bars.left;
-            int insetEnd = rtl ? bars.left : bars.right;
+            int insetStart = horizontalByPage ? 0 : (rtl ? bars.right : bars.left);
+            int insetEnd = horizontalByPage ? 0 : (rtl ? bars.left : bars.right);
             lastStatusTop = bars.top;
             // 折叠顶栏会自行把状态栏高度算进自己的材质与内容起点，
             // 此时根布局不再让出顶部，否则顶栏会被整体下移一条状态栏高度。

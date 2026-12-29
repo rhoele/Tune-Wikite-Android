@@ -50,6 +50,9 @@ public class ExpressiveNavBar extends ViewGroup {
     public interface OnItemSelectedListener {
         boolean onItemSelected(int itemId);
     }
+    public interface OnItemReselectedListener {
+        void onItemReselected(int itemId);
+    }
 
     /** 单个标签的声明：id（沿用菜单 id）+ 描边图标 + 填充图标 + 文案。 */
     public static final class Item {
@@ -98,6 +101,7 @@ public class ExpressiveNavBar extends ViewGroup {
     private final int inactiveTint;
 
     private OnItemSelectedListener listener;
+    private OnItemReselectedListener reselectListener;
     private int selectedIndex = -1;
     /** 拖动过程中的临时选中项（>=0 时优先于 selectedIndex 显示） */
     private int previewIndex = -1;
@@ -115,6 +119,7 @@ public class ExpressiveNavBar extends ViewGroup {
     /** 联动同步形变的外部背景层（例如开启玻璃模式时的 BackdropBlurView） */
     @Nullable
     private View externalDeformTarget;
+    private boolean vertical;
     /** 当前是否处于 COUI 按压形变中 */
     private boolean pressDeformed;
 
@@ -232,6 +237,16 @@ public class ExpressiveNavBar extends ViewGroup {
     // 对外 API
     // ------------------------------------------------------------------
 
+    public void setVertical(boolean vertical) {
+        if (this.vertical != vertical) {
+            this.vertical = vertical;
+            for (ItemView view : itemViews) { view.applyOrientation(vertical); }
+            requestLayout();
+        }
+    }
+
+    public boolean isVertical() { return vertical; }
+
     public void setItems(@NonNull List<Item> newItems) {
         for (ItemView view : itemViews) {
             removeView(view);
@@ -259,6 +274,9 @@ public class ExpressiveNavBar extends ViewGroup {
 
     public void setOnItemSelectedListener(@Nullable OnItemSelectedListener listener) {
         this.listener = listener;
+    }
+    public void setOnItemReselectedListener(@Nullable OnItemReselectedListener listener) {
+        this.reselectListener = listener;
     }
 
     /** 外部切换选中项（不触发监听，避免与调用方的目的地切换互相递归）。 */
@@ -303,6 +321,8 @@ public class ExpressiveNavBar extends ViewGroup {
         }
         if (notify && changed && listener != null) {
             listener.onItemSelected(items.get(index).id);
+        } else if (notify && !changed && !fromDrag && reselectListener != null) {
+            reselectListener.onItemReselected(items.get(index).id);
         }
     }
 
@@ -339,20 +359,29 @@ public class ExpressiveNavBar extends ViewGroup {
     }
 
     private void animateIndicatorTo(int index, boolean animate) {
-        if (coui || index < 0 || indicator.getWidth() == 0) {
+        if (coui || index < 0 || indicator.getWidth() == 0 || indicator.getHeight() == 0) return;
+        indicator.animate().cancel();
+        if (vertical) {
+            float targetY = indicatorTopFor(index);
+            indicator.setTranslationX(0f);
+            if (!animate || !MotionManager.animationsEnabled(getContext())) {
+                indicator.setTranslationY(targetY - indicator.getTop());
+                return;
+            }
+            indicator.animate().translationY(targetY - indicator.getTop())
+                    .setDuration(MotionManager.controlDuration(getContext()))
+                    .setInterpolator(MotionManager.emphasized(getContext())).start();
             return;
         }
         float target = indicatorLeftFor(index);
-        indicator.animate().cancel();
+        indicator.setTranslationY(0f);
         if (!animate || !MotionManager.animationsEnabled(getContext())) {
             indicator.setTranslationX(target - indicator.getLeft());
             return;
         }
-        indicator.animate()
-                .translationX(target - indicator.getLeft())
+        indicator.animate().translationX(target - indicator.getLeft())
                 .setDuration(MotionManager.controlDuration(getContext()))
-                .setInterpolator(MotionManager.emphasized(getContext()))
-                .start();
+                .setInterpolator(MotionManager.emphasized(getContext())).start();
     }
 
     @Override
@@ -450,21 +479,16 @@ public class ExpressiveNavBar extends ViewGroup {
         if (!couiMotionEnabled()) {
             return;
         }
-        int cell = cellWidth();
-        if (cell <= 0) {
-            return;
-        }
-        if (touchGlow != null) {
-            touchGlow.onTouchMove(getContext(), localX, localY);
-        }
-        CouiMotionHelper.computeFluidTransform(dx, dy,
-                maxFluidOffsetX, maxFluidOffsetY, FLUID_STRETCH, FLUID_BASE_SCALE, fluidOut);
+        int cell = vertical ? cellHeight() : cellWidth();
+        if (cell <= 0) return;
+        if (touchGlow != null) touchGlow.onTouchMove(getContext(), localX, localY);
+        float limX = vertical ? maxFluidOffsetY : maxFluidOffsetX;
+        float limY = vertical ? maxFluidOffsetX : maxFluidOffsetY;
+        CouiMotionHelper.computeFluidTransform(dx, dy, limX, limY, FLUID_STRETCH, FLUID_BASE_SCALE, fluidOut);
         springShellFluid(fluidOut[0], fluidOut[1], fluidOut[2], fluidOut[3],
-                CouiMotionHelper.STIFFNESS_FLUID_TRACK,
-                CouiMotionHelper.DAMPING_FLUID_TRACK);
-
+                CouiMotionHelper.STIFFNESS_FLUID_TRACK, CouiMotionHelper.DAMPING_FLUID_TRACK);
         for (int i = 0; i < itemViews.size(); i++) {
-            float distance = Math.abs(cellCenterX(i) - localX) / cell;
+            float distance = vertical ? Math.abs(cellCenterY(i) - localY) / cell : Math.abs(cellCenterX(i) - localX) / cell;
             float influence = Math.max(0f, 1f - distance);
             float bulge = influence * influence;
             float iconScale = 1f + 0.16f * bulge;
@@ -545,10 +569,61 @@ public class ExpressiveNavBar extends ViewGroup {
         return getWidth() - getPaddingRight() - insetH - indicator.getWidth();
     }
 
+    private int cellHeight() {
+        if (itemViews.isEmpty()) return 0;
+        float density = getResources().getDisplayMetrics().density;
+        int avail = Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom());
+        int preferred = Math.round(62f * density);
+        return Math.min(preferred, Math.max(1, avail / itemViews.size()));
+    }
+
+    private int verticalStartTop() {
+        int avail = Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom());
+        return getPaddingTop() + Math.max(0, (avail - cellHeight() * itemViews.size()) / 2);
+    }
+
+    private float cellCenterY(int index) {
+        int cell = cellHeight();
+        return verticalStartTop() + index * cell + cell / 2f;
+    }
+
+    private float indicatorTopFor(int index) {
+        return cellCenterY(index) - indicator.getHeight() / 2f;
+    }
+
+    private float minIndicatorTop() { return verticalStartTop() + insetV; }
+
+    private float maxIndicatorTop() {
+        return verticalStartTop() + itemViews.size() * cellHeight() - insetV - indicator.getHeight();
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int width = MeasureSpec.getSize(widthMeasureSpec);
         float density = getResources().getDisplayMetrics().density;
+        if (vertical) {
+            int width = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY
+                    ? MeasureSpec.getSize(widthMeasureSpec)
+                    : Math.round(72f * density) + getPaddingLeft() + getPaddingRight();
+            int preferredCellH = Math.round(62f * density);
+            int desiredH = itemViews.size() * preferredCellH + getPaddingTop() + getPaddingBottom()
+                    + Math.round(12f * density);
+            int hMode = MeasureSpec.getMode(heightMeasureSpec);
+            int hSize = MeasureSpec.getSize(heightMeasureSpec);
+            int height = hMode == MeasureSpec.EXACTLY ? hSize
+                    : (hMode == MeasureSpec.AT_MOST ? Math.min(desiredH, hSize) : desiredH);
+            int itemW = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+            int availH = Math.max(0, height - getPaddingTop() - getPaddingBottom());
+            int cellH = itemViews.isEmpty() ? 0 : Math.min(preferredCellH, Math.max(1, availH / itemViews.size()));
+            int cw = MeasureSpec.makeMeasureSpec(itemW, MeasureSpec.EXACTLY);
+            int ch = MeasureSpec.makeMeasureSpec(cellH, MeasureSpec.EXACTLY);
+            for (ItemView view : itemViews) view.measure(cw, ch);
+            indicator.measure(
+                    MeasureSpec.makeMeasureSpec(Math.max(0, itemW - 2 * insetH), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(Math.max(0, cellH - 2 * insetV), MeasureSpec.EXACTLY));
+            setMeasuredDimension(width, height);
+            return;
+        }
+        int width = MeasureSpec.getSize(widthMeasureSpec);
         int height = MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY
                 ? MeasureSpec.getSize(heightMeasureSpec)
                 : Math.max(getSuggestedMinimumHeight(), Math.round(56f * density));
@@ -557,9 +632,7 @@ public class ExpressiveNavBar extends ViewGroup {
         int itemHeight = height - getPaddingTop() - getPaddingBottom();
         int childWidth = MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY);
         int childHeight = MeasureSpec.makeMeasureSpec(itemHeight, MeasureSpec.EXACTLY);
-        for (ItemView view : itemViews) {
-            view.measure(childWidth, childHeight);
-        }
+        for (ItemView view : itemViews) view.measure(childWidth, childHeight);
         indicator.measure(
                 MeasureSpec.makeMeasureSpec(Math.max(0, cell - 2 * insetH), MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(Math.max(0, itemHeight - 2 * insetV), MeasureSpec.EXACTLY));
@@ -569,39 +642,60 @@ public class ExpressiveNavBar extends ViewGroup {
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int count = itemViews.size();
-        if (count == 0) {
-            return;
-        }
+        if (count == 0) return;
         int left = getPaddingLeft();
         int top = getPaddingTop();
         int width = getWidth() - left - getPaddingRight();
         int height = getHeight() - top - getPaddingBottom();
+        float density = getResources().getDisplayMetrics().density;
+        if (vertical) {
+            int cellH = cellHeight();
+            int startY = verticalStartTop();
+            for (int i = 0; i < count; i++) {
+                int childTop = startY + i * cellH;
+                itemViews.get(i).layout(left, childTop, left + width, childTop + cellH);
+            }
+            int pillW = Math.max(0, width - 2 * insetH);
+            int pillH = Math.max(0, cellH - 2 * insetV);
+            indicator.layout(left + insetH, 0, left + insetH + pillW, pillH);
+            MaterialShapeDrawable background = (MaterialShapeDrawable) indicator.getBackground();
+            float radius = Math.min(Math.min(pillW, pillH) / 2f, Math.round(20f * density));
+            background.setShapeAppearanceModel(background.getShapeAppearanceModel().toBuilder()
+                    .setAllCornerSizes(radius).build());
+            if (touchGlow != null) {
+                touchGlow.setBounds(0, 0, getWidth(), getHeight());
+                touchGlow.setCornerRadius(AppearanceManager.isFloatingNav(getContext())
+                        ? Math.round(28f * density) : 0f);
+            }
+            if (!dragging) {
+                int active = Math.max(0, activeIndex());
+                indicator.setTranslationX(0f);
+                indicator.setTranslationY(indicatorTopFor(active) - indicator.getTop());
+            }
+            return;
+        }
         int cell = width / count;
-
         for (int i = 0; i < count; i++) {
             int visual = visualIndex(i);
             int childLeft = left + visual * cell;
             int childRight = visual == count - 1 ? left + width : childLeft + cell;
             itemViews.get(i).layout(childLeft, top, childRight, top + height);
         }
-
         int pillWidth = Math.max(0, cell - 2 * insetH);
         int pillHeight = Math.max(0, height - 2 * insetV);
         indicator.layout(0, top + insetV, pillWidth, top + insetV + pillHeight);
         MaterialShapeDrawable background = (MaterialShapeDrawable) indicator.getBackground();
-        float radius = Math.min(pillHeight / 2f,
-                Math.round(28f * getResources().getDisplayMetrics().density));
+        float radius = Math.min(pillHeight / 2f, Math.round(28f * density));
         background.setShapeAppearanceModel(background.getShapeAppearanceModel().toBuilder()
-                .setAllCornerSizes(radius)
-                .build());
+                .setAllCornerSizes(radius).build());
         if (touchGlow != null) {
             touchGlow.setBounds(0, 0, getWidth(), getHeight());
-            float shellRadius = AppearanceManager.isFloatingNav(getContext())
-                    ? Math.round(28f * getResources().getDisplayMetrics().density) : 0f;
-            touchGlow.setCornerRadius(shellRadius);
+            touchGlow.setCornerRadius(AppearanceManager.isFloatingNav(getContext())
+                    ? Math.round(28f * density) : 0f);
         }
         if (!dragging) {
             int active = Math.max(0, activeIndex());
+            indicator.setTranslationY(0f);
             indicator.setTranslationX(indicatorLeftFor(active) - indicator.getLeft());
         }
     }
@@ -635,13 +729,13 @@ public class ExpressiveNavBar extends ViewGroup {
                 float dy = event.getRawY() - downRawY;
                 boolean crossed = coui
                         ? Math.hypot(dx, dy) > touchSlop
-                        : Math.abs(event.getX() - downX) > touchSlop;
+                        : (vertical ? Math.abs(event.getY() - downY) : Math.abs(event.getX() - downX)) > touchSlop;
                 if (!dragging && crossed) {
                     dragging = true;
                     indicator.animate().cancel();
                     float localX = downX + dx;
                     float localY = downY + dy;
-                    dragTo(localX);
+                    dragTo(localX, localY);
                     applyDragDeform(localX, localY, dx, dy);
                     return true;
                 }
@@ -666,7 +760,7 @@ public class ExpressiveNavBar extends ViewGroup {
                 float dy = event.getRawY() - downRawY;
                 boolean crossed = coui
                         ? Math.hypot(dx, dy) > touchSlop
-                        : Math.abs(event.getX() - downX) > touchSlop;
+                        : (vertical ? Math.abs(event.getY() - downY) : Math.abs(event.getX() - downX)) > touchSlop;
                 if (!dragging && crossed) {
                     dragging = true;
                     indicator.animate().cancel();
@@ -674,7 +768,7 @@ public class ExpressiveNavBar extends ViewGroup {
                 if (dragging) {
                     float localX = downX + dx;
                     float localY = downY + dy;
-                    dragTo(localX);
+                    dragTo(localX, localY);
                     applyDragDeform(localX, localY, dx, dy);
                     return true;
                 }
@@ -687,9 +781,11 @@ public class ExpressiveNavBar extends ViewGroup {
                 dragging = false;
                 endPressDeform();
                 if (wasDragging) {
-                    int target = nearestIndex(downX + dx);
-                    // 纯上下拉扯测试流体弹性时（未横跨到其他项），松手优雅回弹不误切页
-                    if (coui && target == selectedIndex && Math.abs(dy) > Math.abs(dx) * 1.3f) {
+                    int target = nearestIndex(downX + dx, downY + dy);
+                    boolean orthogonalPull = vertical
+                            ? Math.abs(dx) > Math.abs(dy) * 1.3f
+                            : Math.abs(dy) > Math.abs(dx) * 1.3f;
+                    if (coui && target == selectedIndex && orthogonalPull) {
                         previewIndex = -1;
                         applyItemStates(true);
                     } else {
@@ -717,13 +813,19 @@ public class ExpressiveNavBar extends ViewGroup {
         return super.onTouchEvent(event);
     }
 
-    private void dragTo(float localX) {
-        if (!coui && indicator.getWidth() > 0) {
-            float target = localX - indicator.getWidth() / 2f;
-            indicator.setTranslationX(Math.max(minIndicatorLeft(),
-                    Math.min(maxIndicatorLeft(), target)) - indicator.getLeft());
+    private void dragTo(float localX, float localY) {
+        if (!coui) {
+            if (vertical && indicator.getHeight() > 0) {
+                float target = localY - indicator.getHeight() / 2f;
+                indicator.setTranslationY(Math.max(minIndicatorTop(),
+                        Math.min(maxIndicatorTop(), target)) - indicator.getTop());
+            } else if (!vertical && indicator.getWidth() > 0) {
+                float target = localX - indicator.getWidth() / 2f;
+                indicator.setTranslationX(Math.max(minIndicatorLeft(),
+                        Math.min(maxIndicatorLeft(), target)) - indicator.getLeft());
+            }
         }
-        int index = nearestIndex(localX);
+        int index = nearestIndex(localX, localY);
         if (index != previewIndex) {
             previewIndex = index;
             applyItemStates(true);
@@ -731,14 +833,16 @@ public class ExpressiveNavBar extends ViewGroup {
         }
     }
 
-    private int nearestIndex(float x) {
-        if (itemViews.isEmpty()) {
-            return -1;
+    private int nearestIndex(float x, float y) {
+        if (itemViews.isEmpty()) return -1;
+        if (vertical) {
+            int cell = cellHeight();
+            if (cell <= 0) return 0;
+            int index = (int) ((y - verticalStartTop()) / cell);
+            return Math.max(0, Math.min(itemViews.size() - 1, index));
         }
         int cell = cellWidth();
-        if (cell <= 0) {
-            return 0;
-        }
+        if (cell <= 0) return 0;
         int index = (int) ((x - getPaddingLeft()) / cell);
         index = Math.max(0, Math.min(itemViews.size() - 1, index));
         return getLayoutDirection() == LAYOUT_DIRECTION_RTL
@@ -792,8 +896,7 @@ public class ExpressiveNavBar extends ViewGroup {
             TextViewCompat.setTextAppearance(label,
                     com.google.android.material.R.style.TextAppearance_Material3_LabelMedium);
             label.setGravity(Gravity.CENTER);
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
+            applyOrientation(vertical);
             label.setText(item.label);
             label.setTextColor(inactiveTint);
             LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -805,10 +908,14 @@ public class ExpressiveNavBar extends ViewGroup {
                 public void onInitializeAccessibilityNodeInfo(@NonNull View host,
                                                               @NonNull AccessibilityNodeInfoCompat info) {
                     super.onInitializeAccessibilityNodeInfo(host, info);
-                    info.setClassName("android.widget.Tab");
                     info.setSelected(isSelected());
                 }
             });
+        }
+
+        void applyOrientation(boolean vertical) {
+            label.setMaxLines(vertical ? 2 : 1);
+            label.setEllipsize(TextUtils.TruncateAt.END);
         }
     }
 }

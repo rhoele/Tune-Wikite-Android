@@ -85,17 +85,25 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent">
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rv_audio"
+            <com.auramusic.wiki.classic.MaxWidthLinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:clipToPadding="false"
-                android:fadeScrollbars="false"
-                android:paddingStart="@dimen/screen_horizontal_margin"
-                android:paddingTop="@dimen/spacing_sm"
-                android:paddingEnd="@dimen/screen_horizontal_margin"
-                android:paddingBottom="@dimen/spacing_lg"
-                android:scrollbars="none" />
+                android:layout_gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rv_audio"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:fadeScrollbars="false"
+                    android:paddingStart="@dimen/screen_horizontal_margin"
+                    android:paddingTop="@dimen/spacing_sm"
+                    android:paddingEnd="@dimen/screen_horizontal_margin"
+                    android:paddingBottom="@dimen/spacing_lg"
+                    android:scrollbars="none" />
+
+            </com.auramusic.wiki.classic.MaxWidthLinearLayout>
 
             <!-- 可拖动的快速滚动条：常驻右侧，按比例跳转 -->
             <com.auramusic.wiki.classic.QuickScrollBar

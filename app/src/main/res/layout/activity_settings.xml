@@ -64,6 +64,18 @@
                     android:orientation="vertical">
 
                     <com.auramusic.wiki.classic.Md3ListItemView
+                        android:id="@+id/entry_ui_style"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="@dimen/settings_row_inset"
+                        android:paddingEnd="@dimen/settings_row_inset"
+                        app:md3IconTileColor="primary"
+                        app:md3LeadingIcon="@drawable/ic_style_coui"
+                        app:md3Supporting="@string/appearance_ui_style_desc"
+                        app:md3Title="@string/appearance_ui_style"
+                        app:md3TrailingMode="chevron" />
+
+                    <com.auramusic.wiki.classic.Md3ListItemView
                         android:id="@+id/entry_appearance"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

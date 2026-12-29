@@ -21,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.auramusic.wiki.classic.coui.CouiActivity
 import com.auramusic.wiki.classic.coui.CouiPage
+import com.auramusic.wiki.classic.coui.CouiSettingsAdaptivePage
 import com.auramusic.wiki.classic.coui.CouiRowVectorIcon
 import com.auramusic.wiki.classic.coui.CouiSemanticIcons
 import com.auramusic.wiki.classic.coui.isWideWindow
@@ -131,10 +132,9 @@ private fun CouiDownloadSettingsScreen(
 
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.download_settings_title),
         onBack = onBack,
-        wide = isWideWindow(),
         snackbarHostState = snackbarHostState,
         overlays = {
             val blur = panelBlur(MaterialBlurDefaults::dialog)
@@ -177,7 +177,7 @@ private fun CouiDownloadSettingsScreen(
                 },
             )
         },
-    ) {
+        leftContent = {
         item(key = "dl_usage") {
             PreferenceCategory(title = stringResource(R.string.download_usage_title))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -244,6 +244,8 @@ private fun CouiDownloadSettingsScreen(
             }
         }
 
+        },
+        rightContent = {
         item(key = "dl_clean") {
             PreferenceCategory(title = stringResource(R.string.download_section_clean))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -393,7 +395,8 @@ private fun CouiDownloadSettingsScreen(
                 )
             }
         }
-    }
+        },
+    )
 }
 
 private class Stats(

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -29,6 +30,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +70,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -220,11 +225,42 @@ internal fun CouiCommentSheet(
     var bannerText by remember(threadId, show) { mutableStateOf<String?>(null) }
     var bannerIsError by remember(threadId, show) { mutableStateOf(false) }
     var bannerShowFallback by remember(threadId, show) { mutableStateOf(false) }
+    var bannerShowLogin by remember(threadId, show) { mutableStateOf(false) }
+    var isLoggedIn by remember(threadId, show) { mutableStateOf(WikiPrefs.hasCookie(context)) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, show) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val nowLoggedIn = WikiPrefs.hasCookie(context)
+                isLoggedIn = nowLoggedIn
+                if (nowLoggedIn && bannerShowLogin) {
+                    bannerText = null
+                    bannerShowLogin = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    fun showSheetBanner(message: String, isError: Boolean, riskFallback: Boolean = false) {
+    fun openLoginFlow() {
+        val intent = Intent(context, LoginActivity::class.java)
+        if (context !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun showSheetBanner(
+        message: String,
+        isError: Boolean,
+        riskFallback: Boolean = false,
+        needLogin: Boolean = false,
+    ) {
         bannerText = message
         bannerIsError = isError
         bannerShowFallback = isError && riskFallback
+        bannerShowLogin = isError && needLogin
     }
 
     fun copyCommentText(text: String): Boolean {
@@ -377,9 +413,17 @@ internal fun CouiCommentSheet(
     }
     val rateStatus = remember(cooldownTick, show) { CommentRateLimiter.status(context) }
 
+    val useTwoPaneSheet = com.auramusic.wiki.classic.coui.couiUseTwoPaneSheet()
+    val commentCompactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
+    val commentSheetMaxW = if (useTwoPaneSheet) {
+        com.auramusic.wiki.classic.coui.couiTwoPaneSheetMaxWidth()
+    } else {
+        com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
+    }
     CouiBottomSheet(
         show = show,
         title = sheetTitle,
+        sheetMaxWidth = commentSheetMaxW,
         showInMaxHeight = false,
         showDragHandle = true,
         enablePullUp = false,
@@ -594,6 +638,7 @@ internal fun CouiCommentSheet(
                 )
             }
 
+            val sortRowContent: @Composable () -> Unit = {
             // 排序切换栏：推荐 / 最热 / 最新（平滑色彩过渡 + 触感反馈）
             Row(
                 modifier = Modifier
@@ -646,13 +691,16 @@ internal fun CouiCommentSheet(
                 }
             }
 
+            }
+
+            val commentListContent: @Composable ColumnScope.(Boolean) -> Unit = { fullPane ->
             when {
                 loading && comments.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 120.dp, max = 280.dp),
+                            .padding(vertical = 20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -676,8 +724,7 @@ internal fun CouiCommentSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 120.dp, max = 280.dp)
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -703,7 +750,7 @@ internal fun CouiCommentSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 120.dp, max = 280.dp),
+                            .padding(vertical = 20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -721,18 +768,21 @@ internal fun CouiCommentSheet(
                         state = commentListState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(
-                                min = when {
-                                    compactLand -> 56.dp
-                                    showEmojiPicker -> 88.dp
-                                    else -> 120.dp
-                                },
-                                max = when {
-                                    compactLand && showEmojiPicker -> 92.dp
-                                    compactLand -> 148.dp
-                                    showEmojiPicker -> 210.dp
-                                    else -> 380.dp
+                            .then(
+                                if (fullPane) {
+                                    Modifier.weight(1f)
+                                } else {
+                                    Modifier
+                                        .weight(1f, fill = false)
+                                        .heightIn(
+                                            min = 0.dp,
+                                            max = when {
+                                                compactLand && showEmojiPicker -> 92.dp
+                                                compactLand -> 148.dp
+                                                showEmojiPicker -> 210.dp
+                                                else -> 380.dp
+                                            },
+                                        )
                                 },
                             )
                             .couiSheetFadingEdges(commentListState),
@@ -855,25 +905,16 @@ internal fun CouiCommentSheet(
                 }
             }
 
+            }
+
             val composerCompactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
             val composerScroll = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (composerCompactLand) {
-                            Modifier
-                                .weight(1f, fill = false)
-                                .verticalScroll(composerScroll)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(horizontal = 20.dp),
-            ) {
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = colors.divider)
-                Spacer(Modifier.height(10.dp))
+            val composerBodyContent: @Composable ColumnScope.(Boolean) -> Unit = { includeDivider ->
+                if (includeDivider) {
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = colors.divider)
+                    Spacer(Modifier.height(10.dp))
+                }
 
                 AnimatedVisibility(
                     visible = replyingTo != null,
@@ -962,9 +1003,29 @@ internal fun CouiCommentSheet(
                                             .clickable {
                                                 bannerText = null
                                                 bannerShowFallback = false
+                                                bannerShowLogin = false
                                             }
                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
+                                }
+                                if (bannerShowLogin) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.comment_go_login),
+                                            style = COUITheme.textStyles.bodyXS,
+                                            color = colors.primary,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                                                .clickable { openLoginFlow() }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
                                 }
                                 if (bannerShowFallback) {
                                     Spacer(Modifier.height(6.dp))
@@ -1011,6 +1072,36 @@ internal fun CouiCommentSheet(
                     }
                 }
 
+                if (!isLoggedIn && !bannerShowLogin) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.08f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.comment_need_login),
+                            style = COUITheme.textStyles.bodyXS,
+                            color = colors.labelSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = stringResource(R.string.comment_go_login),
+                            style = COUITheme.textStyles.bodyXS,
+                            color = colors.primary,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
+                                .clickable { openLoginFlow() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
                 val trimmedLen = inputValue.text.trim().length
                 val overLimit = trimmedLen > MusicApiClient.MAX_COMMENT_LENGTH
                 CouiEmojiRectTextField(
@@ -1120,13 +1211,19 @@ internal fun CouiCommentSheet(
                         val content = inputValue.text.trim()
                         if (content.isEmpty()) return@PageActionButton
                         if (!WikiPrefs.hasCookie(context)) {
-                            showSheetBanner(context.getString(R.string.comment_need_login), isError = true)
+                            isLoggedIn = false
+                            showSheetBanner(
+                                context.getString(R.string.comment_need_login),
+                                isError = true,
+                                needLogin = true,
+                            )
                             return@PageActionButton
                         }
                         focusManager.clearFocus()
                         showEmojiPicker = false
                         bannerText = null
                         bannerShowFallback = false
+                        bannerShowLogin = false
                         sending = true
                         val replyTarget = replyingTo
                         scope.launch {
@@ -1170,12 +1267,66 @@ internal fun CouiCommentSheet(
                                     ?: context.getString(R.string.contrib_error_network)
                                 if (msg.contains("频繁")) CommentRateLimiter.onThrottled(context)
                                 val isRisk250 = msg.contains("250") || msg.contains("风险") || msg.contains("拒绝")
-                                showSheetBanner(msg, isError = true, riskFallback = isRisk250)
+                                val needLogin = MainShellBackPolicy.isLoginRequiredError(msg)
+                                if (needLogin) isLoggedIn = false
+                                showSheetBanner(msg, isError = true, riskFallback = isRisk250, needLogin = needLogin)
                                 cooldownTick++
                             }
                         }
                     },
                 )
+            }
+
+            if (useTwoPaneSheet) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(com.auramusic.wiki.classic.coui.couiTwoPaneSheetContentHeight(112.dp, 24.dp, 460.dp))
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .fillMaxHeight(),
+                    ) {
+                        sortRowContent()
+                        commentListContent(true)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(0.75.dp)
+                            .background(colors.divider),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(0.44f)
+                            .fillMaxHeight()
+                            .verticalScroll(composerScroll)
+                            .padding(start = 12.dp, end = 8.dp),
+                    ) {
+                        composerBodyContent(false)
+                    }
+                }
+            } else {
+                sortRowContent()
+                commentListContent(false)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (composerCompactLand) {
+                                Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(composerScroll)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(horizontal = 20.dp),
+                ) {
+                    composerBodyContent(true)
+                }
             }
         }
 
@@ -1645,6 +1796,7 @@ private fun AnimatedCommentLikeButton(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
+            .semantics { selected = isLiked }
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,

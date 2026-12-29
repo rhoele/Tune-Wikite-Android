@@ -158,6 +158,14 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
     }
 
     private RecyclerView attachedRecyclerView;
+    private boolean multiColumn;
+
+    public void setMultiColumn(boolean multiColumn) {
+        if (this.multiColumn != multiColumn) {
+            this.multiColumn = multiColumn;
+            notifyChangedSafely();
+        }
+    }
 
     @Override
     public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
@@ -329,6 +337,7 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
             iconDrift = Math.round(10f * itemView.getResources().getDisplayMetrics().density);
 
             tintSwipePanels();
+            hideSwipePanels();
         }
 
         /** 操作区配色：音频 = primaryContainer，歌单 = secondaryContainer，与卡片形成层次。 */
@@ -399,6 +408,20 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
                   final ContributionAdapter adapter) {
             if (item == null) {
                 return;
+            }
+            if (itemView instanceof ViewGroup) {
+                boolean multi = adapter != null && adapter.multiColumn;
+                ((ViewGroup) itemView).setClipChildren(multi);
+                ViewGroup.LayoutParams rawLp = itemView.getLayoutParams();
+                if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) rawLp;
+                    int hMargin = Math.round((multi ? 8f : 14f) * itemView.getResources().getDisplayMetrics().density);
+                    if (mlp.getMarginStart() != hMargin || mlp.getMarginEnd() != hMargin) {
+                        mlp.setMarginStart(hMargin);
+                        mlp.setMarginEnd(hMargin);
+                        itemView.setLayoutParams(mlp);
+                    }
+                }
             }
             // 单条目渲染异常不得中断整页渲染，更不能冒泡成闪退
             try {
@@ -564,8 +587,9 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
                         if (adapterRef != null) {
                             adapterRef.openExclusive(this);
                         }
-                        // 显露区的内容跟着设置里的绑定走：每次拖动都按最新绑定刷新
+                        // 显露区的内容跟着设置里的绑定走：仅拖动瞬间把对应单侧色块对齐卡片高度并显露，静止态永不露底
                         bindSwipePanel(dragDirection < 0, action, item);
+                        showActiveSwipePanel(dragDirection < 0);
                         applySwipeDrag(event.getRawX());
                     } else if (move == ContributionGestureState.Event.VERTICAL_SCROLL) {
                         // 纵向位移交还给列表：否则卡片会吞掉滚动
@@ -693,7 +717,35 @@ public class ContributionAdapter extends ListAdapter<Contribution, ContributionA
                     .start();
         }
 
+        private void hideSwipePanels() {
+            if (swipeAudio != null) {
+                swipeAudio.setVisibility(View.INVISIBLE);
+            }
+            if (swipePlaylist != null) {
+                swipePlaylist.setVisibility(View.INVISIBLE);
+            }
+        }
+
+        private void showActiveSwipePanel(boolean audio) {
+            View active = audio ? swipeAudio : swipePlaylist;
+            View inactive = audio ? swipePlaylist : swipeAudio;
+            if (inactive != null) {
+                inactive.setVisibility(View.INVISIBLE);
+            }
+            if (active != null) {
+                if (card != null && card.getHeight() > 0) {
+                    ViewGroup.LayoutParams lp = active.getLayoutParams();
+                    if (lp != null && lp.height != card.getHeight()) {
+                        lp.height = card.getHeight();
+                        active.setLayoutParams(lp);
+                    }
+                }
+                active.setVisibility(View.VISIBLE);
+            }
+        }
+
         private void resetPanelContent() {
+            hideSwipePanels();
             resetContent(swipeAudioIcon);
             resetContent(swipeAudioLabel);
             resetContent(swipePlaylistIcon);

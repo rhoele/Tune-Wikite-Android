@@ -51,6 +51,7 @@ public class AccountSettingsActivity extends BaseActivity {
         // 按「设置项样式」偏好重排：独立卡片模式下每行单独成卡，分组卡透明化
         SettingsRows.applyRowStyle(findViewById(R.id.group_account));
         SettingsRows.applyRowStyle(findViewById(R.id.group_cloud_editor));
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1080, 2);
         wasLoggedIn = SessionManager.isLoggedIn(this);
     }
 

@@ -57,6 +57,7 @@ final class CommentSheet {
         boolean loading;
         /** 内容刷新正在排队：发布评论时若上一页还没回来，等它结束后补一次从头加载。 */
         boolean pendingReset;
+        boolean twoPane;
         /** 整个抽屉共用的取消句柄（列表刷新、加载更多、发布评论都用它）。 */
         Http.CancelToken token;
         /** 输入法是否正在显示：显示时收起评论列表，避免输入框与键盘之间留一大段空白。 */
@@ -118,8 +119,10 @@ final class CommentSheet {
             return;
         }
         if (!WikiPrefs.hasCookie(activity)) {
-            Feedback.show(activity.findViewById(android.R.id.content),
-                    R.string.comment_need_login);
+            Feedback.action(activity.findViewById(android.R.id.content),
+                    R.string.comment_need_login, R.string.comment_go_login,
+                    () -> activity.startActivity(
+                            new android.content.Intent(activity, LoginActivity.class)));
             return;
         }
 
@@ -478,7 +481,7 @@ final class CommentSheet {
         final CommentEmojiUi.PickerController[] emojiPickerBox = new CommentEmojiUi.PickerController[1];
         CommentEmojiUi.PickerController emojiPicker = new CommentEmojiUi.PickerController(
                 activity, input, () -> {
-            if (!state.typing) {
+            if (!state.typing && !state.twoPane) {
                 SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
             }
         });
@@ -604,7 +607,9 @@ final class CommentSheet {
                 return;
             }
             if (!WikiPrefs.hasCookie(activity)) {
-                Feedback.show(root, R.string.comment_need_login);
+                Feedback.action(root, R.string.comment_need_login, R.string.comment_go_login,
+                        () -> activity.startActivity(
+                                new android.content.Intent(activity, LoginActivity.class)));
                 return;
             }
             CommentRateLimiter.Status status = CommentRateLimiter.status(activity);
@@ -665,10 +670,10 @@ final class CommentSheet {
                                 state.total = Math.max(state.total + 1, state.items.size());
                             }
                             render(activity, list, scroll, sendThread, dialog, state);
-                            if (scroll.getParent() instanceof ViewGroup) {
+                            if (!state.twoPane && scroll.getParent() instanceof ViewGroup) {
                     SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
                             scroll, list, 0.90f, 72);
-                } else {
+                } else if (!state.twoPane) {
                     SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
                 }
                             scroll.smoothScrollTo(0, 0);
@@ -693,9 +698,68 @@ final class CommentSheet {
             });
         });
 
+        int wDp = WindowLayoutMetrics.screenWidthDp(activity);
+        int hDp = WindowLayoutMetrics.screenHeightDp(activity);
+        boolean compactLand = WindowLayoutMetrics.isCompactLandscape(wDp, hDp);
+        boolean twoPane = WindowLayoutMetrics.useTwoPaneSheet(wDp, hDp);
+        state.twoPane = twoPane;
+        if (twoPane) {
+            View[] leftViews = {sortRow, scroll};
+            View[] rightViews = {replyBanner, compose, toolsRow, emojiPicker.panelView};
+            for (View lv : leftViews) {
+                if (lv.getParent() instanceof ViewGroup) ((ViewGroup) lv.getParent()).removeView(lv);
+            }
+            if (divider.getParent() instanceof ViewGroup) ((ViewGroup) divider.getParent()).removeView(divider);
+            for (View rv : rightViews) {
+                if (rv.getParent() instanceof ViewGroup) ((ViewGroup) rv.getParent()).removeView(rv);
+            }
+            int paneH = dp(activity, WindowLayoutMetrics.twoPaneSheetContentHeightDp(hDp, 108, 24, compactLand, 480));
+
+            LinearLayout twoPaneRow = new LinearLayout(activity);
+            twoPaneRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, paneH);
+            rowLp.topMargin = dp(activity, 6);
+
+            LinearLayout leftCol = new LinearLayout(activity);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.setPadding(0, 0, dp(activity, 12), 0);
+            leftCol.addView(sortRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams leftScrollLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            leftScrollLp.topMargin = dp(activity, 6);
+            leftCol.addView(scroll, leftScrollLp);
+            twoPaneRow.addView(leftCol, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.56f));
+
+            View vDiv = new View(activity);
+            vDiv.setBackgroundColor(MaterialColors.getColor(
+                    vDiv, com.google.android.material.R.attr.colorOutlineVariant));
+            twoPaneRow.addView(vDiv, new LinearLayout.LayoutParams(
+                    Math.max(1, dp(activity, 1)), ViewGroup.LayoutParams.MATCH_PARENT));
+
+            NestedScrollView rightScroll = new NestedScrollView(activity);
+            rightScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            LinearLayout rightCol = new LinearLayout(activity);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.setPadding(dp(activity, 12), 0, 0, dp(activity, 8));
+            for (View rv : rightViews) {
+                rightCol.addView(rv);
+            }
+            rightScroll.addView(rightCol, new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            twoPaneRow.addView(rightScroll, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.44f));
+
+            root.addView(twoPaneRow, rowLp);
+        }
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
         BottomSheetBehavior<?> behavior = dialog.getBehavior();
+        if (twoPane) {
+            behavior.setMaxWidth(dp(activity, WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp)));
+        }
         behavior.setSkipCollapsed(true);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
         // 键盘弹出时让对话框窗口自己收缩（而不是靠 padding 把内容顶上去）：
@@ -715,11 +779,13 @@ final class CommentSheet {
                 if (typing) {
                     emojiPicker.hide();
                 }
-                // 打字期间收起评论列表，把空间留给输入；收起键盘后恢复列表
-                scroll.setVisibility(typing ? View.GONE : View.VISIBLE);
-                divider.setVisibility(typing ? View.GONE : View.VISIBLE);
-                if (!typing) {
-                    SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
+                // 单列竖屏打字期间收起评论列表；宽屏双栏始终保留左侧评论流边看边写
+                if (!state.twoPane) {
+                    scroll.setVisibility(typing ? View.GONE : View.VISIBLE);
+                    divider.setVisibility(typing ? View.GONE : View.VISIBLE);
+                    if (!typing) {
+                        SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
+                    }
                 }
             }
             v.setPadding(pad, v.getPaddingTop(), pad,
@@ -729,7 +795,9 @@ final class CommentSheet {
         dialog.show();
 
         showLoading(activity, list);
-        SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
+        if (!state.twoPane) {
+            SheetChrome.fitScrollHeightReserving(activity, root, scroll, list, 0.90f, 72);
+        }
         dialog.setOnDismissListener(d -> {
             cooldownHandler.removeCallbacks(cooldownTick[0]);
             if (state.token != null) {
@@ -784,7 +852,12 @@ final class CommentSheet {
             state.cursor = "";
             state.hasMore = false;
             showLoading(activity, list);
-            SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
+            if (!state.twoPane && scroll.getParent() instanceof ViewGroup) {
+                SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
+                        scroll, list, 0.90f, 72);
+            } else if (!state.twoPane) {
+                SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 72);
+            }
         }
         final MusicApiClient.CommentSort targetSort = state.sort;
         IO.execute(() -> {
@@ -812,10 +885,10 @@ final class CommentSheet {
                         showError(activity, list, failure);
                     } else {
                         Feedback.showLong(list, failure);
-                        if (scroll.getParent() instanceof ViewGroup) {
+                        if (!state.twoPane && scroll.getParent() instanceof ViewGroup) {
                     SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
                             scroll, list, 0.90f, 72);
-                } else {
+                } else if (!state.twoPane) {
                     SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
                 }
                     }
@@ -846,10 +919,10 @@ final class CommentSheet {
                 } else {
                     render(activity, list, scroll, threadId, dialog, state);
                 }
-                if (scroll.getParent() instanceof ViewGroup) {
+                if (!state.twoPane && scroll.getParent() instanceof ViewGroup) {
                     SheetChrome.fitScrollHeightReserving(activity, (ViewGroup) scroll.getParent(),
                             scroll, list, 0.90f, 72);
-                } else {
+                } else if (!state.twoPane) {
                     SheetChrome.fitScrollHeight(activity, scroll, list, 0.62f, 140);
                 }
                 // 发布评论期间用户点了发送：这里补一次从头刷新，才能看到刚发的评论

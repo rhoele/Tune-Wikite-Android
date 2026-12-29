@@ -3,6 +3,14 @@ package com.auramusic.wiki.classic
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,24 +24,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.state.ToggleableState
@@ -41,21 +46,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.auramusic.wiki.classic.coui.CouiBottomSheet
 import com.auramusic.wiki.classic.coui.CouiDotsState
+import com.auramusic.wiki.classic.coui.CouiMorphExpandIcon
 import com.auramusic.wiki.classic.coui.CouiSemanticIcons
 import com.auramusic.wiki.classic.coui.couiOfficialTouchMotion
 import com.auramusic.wiki.classic.coui.couiSheetBottomInsetPadding
 import com.auramusic.wiki.classic.coui.panelBlur
-import io.github.suqi8.coui.kmp.blur.MaterialBlurDefaults
+import com.auramusic.wiki.classic.coui.rememberCopyFeedbackState
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.blur.MaterialBlurDefaults
 import io.github.suqi8.coui.kmp.theme.COUITheme
 
+private const val COUI_TRACK_PAGE_CHUNK = 25
+
 /**
- * COUI 声云「曲目选择与元数据」顶层懒加载段：
- * - 将展开后的曲目行提升为 LazyColumn 顶层 itemsIndexed，50+ 首大歌单也能零卡顿滑动；
- * - 单曲 Set（tracks.size <= 1）自动收起多选复选框与快捷选曲芯片，点击或长按直接查看元数据详情；
- * - 多曲目 Set 展开底部附带内联操作栏（下载/续下所选 + 传入所选），无需跨屏翻找底部按钮。
+ * COUI 声云「曲目选择与元数据」一体化官方卡片：
+ * - 完整复用 COUI 官方 [Card] 连续曲率大圆角材质，彻底消除拆分卡片导致的断层、残缺边框与闪烁；
+ * - 展开 / 收起统一使用单节奏 [AnimatedVisibility] + [CouiMorphExpandIcon] 弹簧旋转箭头；
+ * - 内部按 25 首分块渐进渲染（超出时提供「展开更多 / 展开全部」），兼顾 50–100 首大歌单流畅度；
+ * - 曲目行不再挂载 `claimDrag = true` 抢夺纵向滚动手势，分割线按 COUI 规范缩进对齐曲名；
+ * - 单曲 Set 自动收起冗余多选控件；长按任意曲目（单曲点击/长按）可唤起 [CouiTrackDetailSheet]。
  */
 @OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.couiSoundCloudTrackPicker(
@@ -85,358 +98,348 @@ internal fun LazyListScope.couiSoundCloudTrackPicker(
     onTransferSelected: () -> Unit,
     onShowDetail: (Int, SoundCloudSetClient.Track) -> Unit,
 ) {
-    val downloadableCount = maxOf(0, playlist.tracks.size - playlist.previewCount)
-    val selectedCount = playlist.tracks.count { !it.previewOnly && it.url in selectedTrackUrls }
-    val summaryLine = buildString {
-        if (isMultiTrack) {
-            append("已选 ").append(selectedCount).append('/').append(downloadableCount).append(" 首")
-        } else {
-            append(playlist.tracks.size).append(" 首")
-        }
-        if (localAudioCount > 0) {
-            append(" · 本地已有 ").append(localAudioCount).append(" 首")
-        }
-        if (directCount > 0) {
-            append(" · 直连 ").append(directCount).append(" 首")
-        }
-        if (playlist.previewCount > 0) {
-            append(" · 仅试听 ").append(playlist.previewCount).append(" 首")
-        }
-    }
-
-    item(key = "dl_tracks_header") {
+    item(key = "dl_tracks_card") {
         val colors = COUITheme.colorScheme
-        val bottomRadius by androidx.compose.animation.core.animateDpAsState(
-            targetValue = if (expanded) 0.dp else 20.dp,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            ),
-            label = "dlTrackHeaderRadius",
-        )
-        val headerShape = RoundedCornerShape(
-            topStart = 20.dp,
-            topEnd = 20.dp,
-            bottomStart = bottomRadius,
-            bottomEnd = bottomRadius,
-        )
-        Column(
+        val downloadableCount = maxOf(0, playlist.tracks.size - playlist.previewCount)
+        val selectedCount = playlist.tracks.count { !it.previewOnly && it.url in selectedTrackUrls }
+        val summaryLine = buildString {
+            if (isMultiTrack) {
+                append("已选 ").append(selectedCount).append('/').append(downloadableCount).append(" 首")
+            } else {
+                append(playlist.tracks.size).append(" 首")
+            }
+            if (localAudioCount > 0) {
+                append(" · 本地已有 ").append(localAudioCount).append(" 首")
+            }
+            if (directCount > 0) {
+                append(" · 直连 ").append(directCount).append(" 首")
+            }
+            if (playlist.previewCount > 0) {
+                append(" · 仅试听 ").append(playlist.previewCount).append(" 首")
+            }
+        }
+
+        var visibleLimit by remember(playlist.url, playlist.tracks.size) {
+            mutableIntStateOf(COUI_TRACK_PAGE_CHUNK)
+        }
+        LaunchedEffect(expanded) {
+            if (!expanded) {
+                visibleLimit = COUI_TRACK_PAGE_CHUNK
+            }
+        }
+        val togglePillBg = colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+
+        Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 6.dp, bottom = if (expanded) 0.dp else 6.dp)
-                .clip(headerShape)
-                .background(colors.cardBackground)
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 16.dp,
-                    bottom = if (expanded) 10.dp else 16.dp,
-                ),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onToggleExpanded)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    PageSectionHeader(
-                        title = stringResource(
-                            if (isMultiTrack) R.string.sc_track_picker_title
-                            else R.string.sc_track_meta_title,
-                        ),
-                        desc = summaryLine,
-                        iconVector = CouiSemanticIcons.Playlist,
-                        accent = colors.primary,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                PageActionButton(
-                    text = stringResource(
-                        if (isMultiTrack) {
-                            if (expanded) R.string.sc_track_picker_collapse
-                            else R.string.sc_track_picker_expand
-                        } else {
-                            if (expanded) R.string.sc_track_meta_collapse
-                            else R.string.sc_track_meta_expand
-                        },
-                    ),
-                    kind = PageActionKind.Tonal,
-                    accent = colors.primary,
-                    small = true,
-                    singleLine = true,
-                    onClick = onToggleExpanded,
-                )
-            }
-            if (expanded) {
-                if (isMultiTrack) {
-                    Spacer(Modifier.height(12.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        PageActionButton(
-                            text = stringResource(R.string.sc_track_select_all),
-                            kind = PageActionKind.Neutral,
-                            enabled = !busy,
-                            small = true,
-                            singleLine = true,
-                            onClick = onSelectAll,
-                        )
-                        if (directCount > 0) {
-                            PageActionButton(
-                                text = stringResource(R.string.sc_track_select_direct),
-                                kind = PageActionKind.Tonal,
-                                accent = colors.orange,
-                                enabled = !busy,
-                                small = true,
-                                singleLine = true,
-                                onClick = onSelectDirect,
-                            )
-                        }
-                        PageActionButton(
-                            text = stringResource(R.string.sc_track_select_invert),
-                            kind = PageActionKind.Neutral,
-                            enabled = !busy,
-                            small = true,
-                            singleLine = true,
-                            onClick = onInvert,
-                        )
-                        PageActionButton(
-                            text = stringResource(R.string.sc_track_select_clear),
-                            kind = PageActionKind.Neutral,
-                            enabled = !busy,
-                            small = true,
-                            singleLine = true,
-                            onClick = onClear,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(
-                        if (isMultiTrack) R.string.sc_track_picker_hint
-                        else R.string.sc_track_single_hint,
-                    ),
-                    style = COUITheme.textStyles.bodyXS,
-                    color = colors.labelTertiary,
-                )
-            }
-        }
-    }
-
-    if (expanded) {
-        itemsIndexed(
-            items = playlist.tracks,
-            key = { idx, item -> "dl_track_${item.id}_${item.url}_$idx" },
-        ) { idx, item ->
-            val colors = COUITheme.colorScheme
-            val isSelected = !item.previewOnly && item.url in selectedTrackUrls
-            val isCached = item.url in cachedTrackUrls
-            val isDirect = item.url in directTrackUrls
-            val hasDesc = item.description.isNotBlank()
-            val metaLine = SoundCloudDownloadStatus.formatTrackMetadata(
-                item.artist,
-                item.mainArtist,
-                item.durationMs,
-                item.releaseDate.ifBlank { playlist.releaseDate },
-                item.genre.ifBlank { playlist.genre },
-            )
-            val rowTint by animateColorAsState(
-                targetValue = if (isMultiTrack && isSelected) {
-                    colors.primary.copy(alpha = if (colors.isDark) 0.08f else 0.05f)
-                } else {
-                    Color.Transparent
-                },
-                animationSpec = tween(durationMillis = 160),
-                label = "dlTrackSelectedTint",
-            )
-            Column(
-                modifier = Modifier
-                    .animateItem(
-                        fadeInSpec = tween(durationMillis = 160),
-                        fadeOutSpec = tween(durationMillis = 120),
-                        placementSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                    )
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .background(colors.cardBackground)
-                    .padding(horizontal = 16.dp),
-            ) {
-                if (idx > 0) HorizontalDivider(color = colors.divider)
+            Column(Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(rowTint)
-                        .couiOfficialTouchMotion(
-                            enabled = !busy,
-                        )
-                        .combinedClickable(
-                            onClick = {
-                                if (isMultiTrack) {
-                                    if (!item.previewOnly && !busy) {
-                                        onToggleTrack(item.url)
-                                    }
-                                } else {
-                                    onShowDetail(idx + 1, item)
-                                }
-                            },
-                            onLongClick = { onShowDetail(idx + 1, item) },
-                        )
-                        .padding(vertical = 8.dp, horizontal = 2.dp),
+                        .clickable(onClick = onToggleExpanded)
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isMultiTrack) {
-                        Checkbox(
-                            state = ToggleableState(isSelected),
-                            onClick = { onToggleTrack(item.url) },
-                            enabled = !item.previewOnly && !busy,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "${idx + 1}. ${item.title.ifBlank { item.url }}",
-                            style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
-                            color = if (item.previewOnly) colors.labelTertiary else colors.labelPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        PageSectionHeader(
+                            title = stringResource(
+                                if (isMultiTrack) R.string.sc_track_picker_title
+                                else R.string.sc_track_meta_title,
+                            ),
+                            desc = summaryLine,
+                            iconVector = CouiSemanticIcons.Playlist,
+                            accent = colors.primary,
                         )
-                        if (metaLine.isNotEmpty()) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = metaLine,
-                                style = COUITheme.textStyles.bodyXS.copy(fontFamily = ClassicDisplayFontFamily),
-                                color = colors.labelTertiary,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (item.previewOnly || isDirect || isCached || hasDesc) {
-                            Spacer(Modifier.height(4.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .couiOfficialTouchMotion(enabled = true, pressScaleEnabled = true, claimDrag = true)
+                            .clip(CircleShape)
+                            .background(togglePillBg)
+                            .clickable(onClick = onToggleExpanded)
+                            .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isMultiTrack) {
+                                    if (expanded) R.string.sc_track_picker_collapse
+                                    else R.string.sc_track_picker_expand
+                                } else {
+                                    if (expanded) R.string.sc_track_meta_collapse
+                                    else R.string.sc_track_meta_expand
+                                },
+                            ),
+                            style = ButtonDefaults.textStyleSmall(),
+                            color = colors.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        CouiMorphExpandIcon(
+                            expanded = expanded,
+                            tint = colors.primary,
+                            size = 16.dp,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = fadeIn(tween(150)) + expandVertically(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        expandFrom = Alignment.Top,
+                    ),
+                    exit = fadeOut(tween(120)) + shrinkVertically(
+                        animationSpec = tween(180),
+                        shrinkTowards = Alignment.Top,
+                    ),
+                ) {
+                    Column(Modifier.padding(top = 12.dp)) {
+                        if (isMultiTrack) {
                             FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (item.previewOnly) {
-                                    PagePill(
-                                        text = stringResource(R.string.sc_badge_preview_only),
+                                PageActionButton(
+                                    text = stringResource(R.string.sc_track_select_all),
+                                    kind = PageActionKind.Neutral,
+                                    enabled = !busy,
+                                    small = true,
+                                    singleLine = true,
+                                    onClick = onSelectAll,
+                                )
+                                if (directCount > 0) {
+                                    PageActionButton(
+                                        text = stringResource(R.string.sc_track_select_direct),
+                                        kind = PageActionKind.Tonal,
                                         accent = colors.orange,
-                                    )
-                                } else if (isDirect) {
-                                    PagePill(
-                                        text = stringResource(R.string.sc_badge_direct_fallback),
-                                        accent = colors.orange,
-                                    )
-                                } else if (isCached) {
-                                    PagePill(
-                                        text = stringResource(R.string.sc_badge_local_cached),
-                                        accent = colors.green,
+                                        enabled = !busy,
+                                        small = true,
+                                        singleLine = true,
+                                        onClick = onSelectDirect,
                                     )
                                 }
-                                if (hasDesc) {
-                                    PagePill(
-                                        text = stringResource(R.string.sc_badge_has_desc),
-                                        accent = colors.azure,
+                                PageActionButton(
+                                    text = stringResource(R.string.sc_track_select_invert),
+                                    kind = PageActionKind.Neutral,
+                                    enabled = !busy,
+                                    small = true,
+                                    singleLine = true,
+                                    onClick = onInvert,
+                                )
+                                PageActionButton(
+                                    text = stringResource(R.string.sc_track_select_clear),
+                                    kind = PageActionKind.Neutral,
+                                    enabled = !busy,
+                                    small = true,
+                                    singleLine = true,
+                                    onClick = onClear,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        Text(
+                            text = stringResource(
+                                if (isMultiTrack) R.string.sc_track_picker_hint
+                                else R.string.sc_track_single_hint,
+                            ),
+                            style = COUITheme.textStyles.bodyXS,
+                            color = colors.labelTertiary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+
+                        val renderCount = minOf(playlist.tracks.size, visibleLimit)
+                        val dividerIndent = if (isMultiTrack) 42.dp else 0.dp
+                        for (idx in 0 until renderCount) {
+                            val item = playlist.tracks[idx]
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = dividerIndent),
+                                    color = colors.divider,
+                                )
+                            }
+                            val isSelected = !item.previewOnly && item.url in selectedTrackUrls
+                            val isCached = item.url in cachedTrackUrls
+                            val isDirect = item.url in directTrackUrls
+                            val hasDesc = item.description.isNotBlank()
+                            val metaLine = SoundCloudDownloadStatus.formatTrackMetadata(
+                                item.artist,
+                                item.mainArtist,
+                                item.durationMs,
+                                item.releaseDate.ifBlank { playlist.releaseDate },
+                                item.genre.ifBlank { playlist.genre },
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isMultiTrack) {
+                                                if (!item.previewOnly && !busy) {
+                                                    onToggleTrack(item.url)
+                                                }
+                                            } else {
+                                                onShowDetail(idx + 1, item)
+                                            }
+                                        },
+                                        onLongClick = { onShowDetail(idx + 1, item) },
+                                    )
+                                    .padding(vertical = 7.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isMultiTrack) {
+                                    Checkbox(
+                                        state = ToggleableState(isSelected),
+                                        onClick = { onToggleTrack(item.url) },
+                                        enabled = !item.previewOnly && !busy,
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${item.title.ifBlank { item.url }}",
+                                        style = COUITheme.textStyles.bodyM.copy(fontFamily = ClassicDisplayFontFamily),
+                                        color = if (item.previewOnly) colors.labelTertiary else colors.labelPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (metaLine.isNotEmpty()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = metaLine,
+                                            style = COUITheme.textStyles.bodyXS.copy(fontFamily = ClassicDisplayFontFamily),
+                                            color = colors.labelTertiary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (item.previewOnly || isDirect || isCached || hasDesc) {
+                                        Spacer(Modifier.height(4.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (item.previewOnly) {
+                                                PagePill(
+                                                    text = stringResource(R.string.sc_badge_preview_only),
+                                                    accent = colors.orange,
+                                                )
+                                            } else if (isDirect) {
+                                                PagePill(
+                                                    text = stringResource(R.string.sc_badge_direct_fallback),
+                                                    accent = colors.orange,
+                                                )
+                                            } else if (isCached) {
+                                                PagePill(
+                                                    text = stringResource(R.string.sc_badge_local_cached),
+                                                    accent = colors.green,
+                                                )
+                                            }
+                                            if (hasDesc) {
+                                                PagePill(
+                                                    text = stringResource(R.string.sc_badge_has_desc),
+                                                    accent = colors.azure,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!item.previewOnly) {
+                                    Spacer(Modifier.width(8.dp))
+                                    PageActionButton(
+                                        text = if (isCached) stringResource(R.string.sc_failure_retry) else "下载",
+                                        kind = PageActionKind.Tonal,
+                                        accent = when {
+                                            isDirect -> colors.orange
+                                            isCached -> colors.azure
+                                            else -> colors.primary
+                                        },
+                                        enabled = !busy,
+                                        small = true,
+                                        singleLine = true,
+                                        onClick = { onDownloadSingle(item) },
                                     )
                                 }
                             }
                         }
-                    }
-                    if (!item.previewOnly) {
-                        Spacer(Modifier.width(8.dp))
-                        PageActionButton(
-                            text = if (isCached) stringResource(R.string.sc_failure_retry) else "下载",
-                            kind = if (isDirect) PageActionKind.Tonal else PageActionKind.Neutral,
-                            accent = if (isDirect) colors.orange else Color.Unspecified,
-                            enabled = !busy,
-                            small = true,
-                            singleLine = true,
-                            onClick = { onDownloadSingle(item) },
-                        )
-                    }
-                }
-            }
-        }
 
-        item(key = "dl_tracks_footer") {
-            val colors = COUITheme.colorScheme
-            val footerShape = RoundedCornerShape(
-                topStart = 0.dp,
-                topEnd = 0.dp,
-                bottomStart = 20.dp,
-                bottomEnd = 20.dp,
-            )
-            val rimLight = com.auramusic.wiki.classic.AppearanceManager.couiRimLightEnabled(LocalContext.current)
-            val rimColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.divider.copy(alpha = 0.55f)
-            Column(
-                modifier = Modifier
-                    .animateItem(
-                        fadeInSpec = tween(durationMillis = 160),
-                        fadeOutSpec = tween(durationMillis = 120),
-                        placementSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                    )
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 6.dp)
-                    .clip(footerShape)
-                    .background(colors.cardBackground)
-                    .then(
-                        if (rimLight) Modifier.border(0.75.dp, rimColor, footerShape) else Modifier,
-                    )
-                    .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = if (isMultiTrack) 8.dp else 4.dp,
-                        bottom = if (isMultiTrack) 16.dp else 12.dp,
-                    ),
-            ) {
-                if (isMultiTrack) {
-                    HorizontalDivider(color = colors.divider)
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PageActionButton(
-                            text = audioLabel,
-                            iconVector = CouiSemanticIcons.FileDownloads,
-                            busy = audioDownloading,
-                            busyState = statusDotsState,
-                            kind = PageActionKind.Primary,
-                            enabled = canDownloadAudio,
-                            small = true,
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = onDownloadSelected,
-                        )
-                        PageActionButton(
-                            text = if (handoffAudioCount > 0) {
-                                stringResource(R.string.sc_track_action_handoff_selected, handoffAudioCount)
-                            } else {
-                                stringResource(R.string.sc_handoff_audio_selected_not_ready)
-                            },
-                            iconVector = CouiSemanticIcons.Upload,
-                            kind = PageActionKind.Tonal,
-                            accent = colors.green,
-                            enabled = hasAudio && !busy,
-                            small = true,
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = onTransferSelected,
-                        )
+                        val hiddenCount = playlist.tracks.size - renderCount
+                        if (hiddenCount > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PageActionButton(
+                                    text = stringResource(R.string.sc_track_load_more, hiddenCount),
+                                    kind = PageActionKind.Tonal,
+                                    accent = colors.primary,
+                                    small = true,
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { visibleLimit += COUI_TRACK_PAGE_CHUNK },
+                                )
+                                PageActionButton(
+                                    text = stringResource(R.string.sc_track_load_all),
+                                    kind = PageActionKind.Neutral,
+                                    small = true,
+                                    singleLine = true,
+                                    onClick = { visibleLimit = playlist.tracks.size },
+                                )
+                            }
+                        }
+
+                        if (isMultiTrack) {
+                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(color = colors.divider)
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PageActionButton(
+                                    text = audioLabel,
+                                    iconVector = CouiSemanticIcons.FileDownloads,
+                                    busy = audioDownloading,
+                                    busyState = statusDotsState,
+                                    kind = PageActionKind.Primary,
+                                    enabled = canDownloadAudio,
+                                    small = true,
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onDownloadSelected,
+                                )
+                                PageActionButton(
+                                    text = if (handoffAudioCount > 0) {
+                                        stringResource(R.string.sc_track_action_handoff_selected, handoffAudioCount)
+                                    } else {
+                                        stringResource(R.string.sc_handoff_audio_selected_not_ready)
+                                    },
+                                    iconVector = CouiSemanticIcons.Upload,
+                                    kind = PageActionKind.Tonal,
+                                    accent = colors.green,
+                                    enabled = hasAudio && !busy,
+                                    small = true,
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onTransferSelected,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -445,7 +448,8 @@ internal fun LazyListScope.couiSoundCloudTrackPicker(
 }
 
 /**
- * COUI 单曲元数据详情与一键复制抽屉（长按曲目行 / 点击单曲 Set 行唤起）。
+ * COUI 单曲元数据详情与一键复制抽屉（长按曲目行 / 点击单曲 Set 行唤起）：
+ * - 接入 COUI 材质磨砂与边框、结构化分组卡片及 [CouiMorphCopyIcon] 复制对勾动效。
  */
 @Composable
 internal fun CouiTrackDetailSheet(
@@ -485,10 +489,38 @@ internal fun CouiTrackDetailSheet(
             item.mainArtist,
             titleText,
         )
-        val copyText: (String, String) -> Unit = { label, text ->
+
+        val copyTitleState = rememberCopyFeedbackState()
+        val copyArtistState = rememberCopyFeedbackState()
+        val copyComboState = rememberCopyFeedbackState()
+        val copyDescState = rememberCopyFeedbackState()
+        val copyLinkState = rememberCopyFeedbackState()
+
+        val copyText: (String, String, com.auramusic.wiki.classic.coui.CopyFeedbackState) -> Unit = { label, text, fb ->
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+            fb.trigger()
             onCopied(context.getString(R.string.sc_track_copied, label))
+        }
+
+        val metaRows = buildList {
+            if (preferredArtist.isNotEmpty()) {
+                add(stringResource(R.string.sc_track_detail_artist) to preferredArtist)
+            }
+            if (showUploader) {
+                add(stringResource(R.string.sc_track_detail_uploader) to uploader)
+            }
+            if (item.durationMs > 0L) {
+                val totalSec = item.durationMs / 1000L
+                val dur = String.format(java.util.Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
+                add(stringResource(R.string.sc_track_detail_duration) to dur)
+            }
+            if (dateText.isNotEmpty()) {
+                add(stringResource(R.string.sc_track_detail_date) to dateText)
+            }
+            if (genreText.isNotEmpty()) {
+                add(stringResource(R.string.sc_track_detail_genre) to genreText)
+            }
         }
 
         Column(
@@ -497,50 +529,60 @@ internal fun CouiTrackDetailSheet(
                 .couiSheetBottomInsetPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = if (trackNo > 0) "$trackNo. $titleText" else titleText,
                 style = COUITheme.textStyles.headlineXS.copy(fontFamily = ClassicDisplayFontFamily),
                 color = colors.labelPrimary,
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (preferredArtist.isNotEmpty()) {
-                    TrackMetaKvRow(stringResource(R.string.sc_track_detail_artist), preferredArtist)
-                }
-                if (showUploader) {
-                    TrackMetaKvRow(stringResource(R.string.sc_track_detail_uploader), uploader)
-                }
-                if (item.durationMs > 0L) {
-                    val totalSec = item.durationMs / 1000L
-                    val dur = String.format(java.util.Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
-                    TrackMetaKvRow(stringResource(R.string.sc_track_detail_duration), dur)
-                }
-                if (dateText.isNotEmpty()) {
-                    TrackMetaKvRow(stringResource(R.string.sc_track_detail_date), dateText)
-                }
-                if (genreText.isNotEmpty()) {
-                    TrackMetaKvRow(stringResource(R.string.sc_track_detail_genre), genreText)
-                }
-            }
-            if (descText.isNotEmpty()) {
-                HorizontalDivider(color = colors.divider)
-                Text(
-                    text = stringResource(R.string.sc_track_detail_desc),
-                    style = COUITheme.textStyles.bodyS,
-                    color = colors.labelSecondary,
-                )
-                Text(
-                    text = descText,
-                    style = COUITheme.textStyles.bodyS.copy(fontFamily = ClassicDisplayFontFamily),
-                    color = colors.labelPrimary,
+
+            if (metaRows.isNotEmpty()) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState()),
-                )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.container4)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    metaRows.forEachIndexed { i, (label, value) ->
+                        if (i > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 6.dp),
+                                color = colors.divider,
+                            )
+                        }
+                        TrackMetaKvRow(label, value)
+                    }
+                }
             }
-            HorizontalDivider(color = colors.divider)
+
+            if (descText.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.container4)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.sc_track_detail_desc),
+                        style = COUITheme.textStyles.bodyS,
+                        color = colors.labelSecondary,
+                    )
+                    Text(
+                        text = descText,
+                        style = COUITheme.textStyles.bodyS.copy(fontFamily = ClassicDisplayFontFamily),
+                        color = colors.labelPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
+
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -550,52 +592,62 @@ internal fun CouiTrackDetailSheet(
                     val lbl = stringResource(R.string.sc_track_copy_title)
                     PageActionButton(
                         text = lbl,
+                        iconVector = CouiSemanticIcons.Copy,
+                        copied = copyTitleState.copied,
                         kind = PageActionKind.Tonal,
                         accent = colors.primary,
                         small = true,
                         singleLine = true,
-                        onClick = { copyText(lbl, titleText) },
+                        onClick = { copyText(lbl, titleText, copyTitleState) },
                     )
                 }
                 if (preferredArtist.isNotEmpty()) {
                     val lbl = stringResource(R.string.sc_track_copy_artist)
                     PageActionButton(
                         text = lbl,
+                        iconVector = CouiSemanticIcons.Copy,
+                        copied = copyArtistState.copied,
                         kind = PageActionKind.Tonal,
                         accent = colors.azure,
                         small = true,
                         singleLine = true,
-                        onClick = { copyText(lbl, preferredArtist) },
+                        onClick = { copyText(lbl, preferredArtist, copyArtistState) },
                     )
                 }
                 if (artistTitleCombo.isNotEmpty() && preferredArtist.isNotEmpty() && titleText.isNotEmpty()) {
                     val lbl = stringResource(R.string.sc_track_copy_artist_title)
                     PageActionButton(
                         text = lbl,
+                        iconVector = CouiSemanticIcons.Copy,
+                        copied = copyComboState.copied,
                         kind = PageActionKind.Neutral,
                         small = true,
                         singleLine = true,
-                        onClick = { copyText(lbl, artistTitleCombo) },
+                        onClick = { copyText(lbl, artistTitleCombo, copyComboState) },
                     )
                 }
                 if (descText.isNotEmpty()) {
                     val lbl = stringResource(R.string.sc_track_copy_desc)
                     PageActionButton(
                         text = lbl,
+                        iconVector = CouiSemanticIcons.Copy,
+                        copied = copyDescState.copied,
                         kind = PageActionKind.Neutral,
                         small = true,
                         singleLine = true,
-                        onClick = { copyText(lbl, descText) },
+                        onClick = { copyText(lbl, descText, copyDescState) },
                     )
                 }
                 if (item.url.isNotBlank()) {
                     val lbl = stringResource(R.string.sc_track_copy_link)
                     PageActionButton(
                         text = lbl,
+                        iconVector = CouiSemanticIcons.Copy,
+                        copied = copyLinkState.copied,
                         kind = PageActionKind.Neutral,
                         small = true,
                         singleLine = true,
-                        onClick = { copyText(lbl, item.url) },
+                        onClick = { copyText(lbl, item.url, copyLinkState) },
                     )
                 }
             }
@@ -608,7 +660,7 @@ private fun TrackMetaKvRow(label: String, value: String) {
     val colors = COUITheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Text(

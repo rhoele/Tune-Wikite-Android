@@ -286,6 +286,136 @@ final class CoverResolver {
     }
 
     /** 解析 {@code /api/artist/{id}} 响应，缺 {@code picUrl} 时退回 {@code img1v1Url}。 */
+    /** 批量解析年度报告所需真实封面与艺人头像的结果（仅按已验证数字 ID，绝不按名称模糊匹配）。 */
+    static final class AnnualMediaUrls {
+        final Map<Long, String> songCovers = new LinkedHashMap<>();
+        final Map<Long, String> albumCovers = new LinkedHashMap<>();
+        final Map<Long, String> artistAvatars = new LinkedHashMap<>();
+    }
+
+    /**
+     * 在后台线程按有限超时批量解析年度报告代表作品与艺人的真实图片 URL。
+     * 复用 {@link CoverResolver} 既有内存缓存与公开详情端点（歌曲批量 / 专辑单查 / 艺人单查），
+     * 单批严格限流，超时或单条失败优雅跳过，绝不阻塞报告加载。
+     */
+    AnnualMediaUrls resolveAnnualMediaBlocking(
+            final Set<Long> songIds,
+            final Set<Long> albumIds,
+            final Set<Long> artistIds,
+            final long timeoutMs) {
+        final AnnualMediaUrls out = new AnnualMediaUrls();
+        final Set<String> pendingSongs = new LinkedHashSet<>();
+        final List<Long> pendingAlbums = new ArrayList<>();
+        final List<Long> pendingArtists = new ArrayList<>();
+
+        if (songIds != null) {
+            for (Long id : songIds) {
+                if (id == null || id <= 0L) continue;
+                String cached = cache.get(KIND_SONG + ":" + id);
+                if (cached != null && CoverLoader.canLoad(cached)) {
+                    out.songCovers.put(id, cached);
+                } else if (pendingSongs.size() < 24) {
+                    pendingSongs.add(String.valueOf(id));
+                }
+            }
+        }
+        if (albumIds != null) {
+            for (Long id : albumIds) {
+                if (id == null || id <= 0L) continue;
+                String cached = cache.get(KIND_ALBUM + ":" + id);
+                if (cached != null && CoverLoader.canLoad(cached)) {
+                    out.albumCovers.put(id, cached);
+                } else if (pendingAlbums.size() < 8) {
+                    pendingAlbums.add(id);
+                }
+            }
+        }
+        if (artistIds != null) {
+            for (Long id : artistIds) {
+                if (id == null || id <= 0L) continue;
+                String cached = cache.get(KIND_ARTIST + ":" + id);
+                if (cached != null && CoverLoader.canLoad(cached)) {
+                    out.artistAvatars.put(id, cached);
+                } else if (pendingArtists.size() < 6) {
+                    pendingArtists.add(id);
+                }
+            }
+        }
+
+        int taskCount = (pendingSongs.isEmpty() ? 0 : 1) + pendingAlbums.size() + pendingArtists.size();
+        if (taskCount == 0) {
+            return out;
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(taskCount);
+        final Map<Long, String> syncedSongs = Collections.synchronizedMap(new LinkedHashMap<>());
+        final Map<Long, String> syncedAlbums = Collections.synchronizedMap(new LinkedHashMap<>());
+        final Map<Long, String> syncedArtists = Collections.synchronizedMap(new LinkedHashMap<>());
+
+        if (!pendingSongs.isEmpty()) {
+            pool.execute(() -> {
+                try {
+                    Map<String, String> found = fetchSongCovers(pendingSongs);
+                    for (Map.Entry<String, String> e : found.entrySet()) {
+                        String url = e.getValue();
+                        if (url == null || !CoverLoader.canLoad(url)) continue;
+                        cache.put(e.getKey(), url);
+                        String rawId = e.getKey().substring(e.getKey().indexOf(':') + 1);
+                        try {
+                            long sid = Long.parseLong(rawId);
+                            if (sid > 0L) syncedSongs.put(sid, url);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "年度报告批量解析歌曲封面失败，已降级", e);
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+        for (final Long aid : pendingAlbums) {
+            pool.execute(() -> {
+                try {
+                    String url = fetchAlbumCover(String.valueOf(aid));
+                    if (url != null && CoverLoader.canLoad(url)) {
+                        cache.put(KIND_ALBUM + ":" + aid, url);
+                        syncedAlbums.put(aid, url);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "年度报告解析专辑封面失败 albumId=" + aid, e);
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+        for (final Long arid : pendingArtists) {
+            pool.execute(() -> {
+                try {
+                    String url = fetchArtistCover(String.valueOf(arid));
+                    if (url != null && CoverLoader.canLoad(url)) {
+                        cache.put(KIND_ARTIST + ":" + arid, url);
+                        syncedArtists.put(arid, url);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "年度报告解析艺人头像失败 artistId=" + arid, e);
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+
+        try {
+            long waitMs = Math.max(500L, Math.min(timeoutMs, 8_000L));
+            latch.await(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        out.songCovers.putAll(syncedSongs);
+        out.albumCovers.putAll(syncedAlbums);
+        out.artistAvatars.putAll(syncedArtists);
+        return out;
+    }
+
     static String parseArtistCover(String json) throws Exception {
         JSONObject artist = new JSONObject(json).optJSONObject("artist");
         if (artist == null) {

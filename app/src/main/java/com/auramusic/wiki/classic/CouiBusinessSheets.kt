@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -46,8 +49,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +71,9 @@ import com.auramusic.wiki.classic.coui.couiSheetBottomInsetPadding
 import com.auramusic.wiki.classic.coui.couiSheetFadingEdges
 import com.auramusic.wiki.classic.coui.installDialogCouiNavigationEvents
 import com.auramusic.wiki.classic.coui.panelBlur
+import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.basic.CardDefaults
+import io.github.suqi8.coui.kmp.basic.CardListGroup
 import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -79,10 +88,15 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.layout.DialogDefaults
 import io.github.suqi8.coui.kmp.overlay.OverlayBottomSheet
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.CouiHapticEffect
 import io.github.suqi8.coui.kmp.utils.rememberCouiHaptic
 import java.io.File
+import java.lang.ref.WeakReference
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -100,6 +114,8 @@ import kotlinx.coroutines.withContext
  * COUI `OverlayBottomSheet` 展示，100% 复用 `MusicApiClient`、`CoverLoader` 与 `UpdateChecker` 业务层。
  */
 internal object CouiBusinessSheets {
+
+    private var activeQueueDialog: WeakReference<ComponentDialog>? = null
 
     fun interface OnConfirmFixedComment {
         fun onConfirm(album: Boolean, targetId: Long, targetName: String, content: String)
@@ -160,6 +176,7 @@ internal object CouiBusinessSheets {
     ) {
         presentHostDialog(activity) { visible, requestClose, onDismissFinished ->
             CouiPlaylistSheetBody(
+                activity = activity,
                 title = title.toString(),
                 multi = false,
                 preselected = emptyList(),
@@ -198,6 +215,7 @@ internal object CouiBusinessSheets {
     ) {
         presentHostDialog(activity) { visible, requestClose, onDismissFinished ->
             CouiPlaylistSheetBody(
+                activity = activity,
                 title = title.toString(),
                 multi = true,
                 preselected = preselected.orEmpty(),
@@ -211,6 +229,28 @@ internal object CouiBusinessSheets {
                     requestClose { onPick.onPick(picked) }
                 },
             )
+        }
+    }
+
+    @JvmStatic
+    fun showCollectionQueue(activity: Activity) {
+        val existing = activeQueueDialog?.get()
+        if (existing != null && existing.isShowing) return
+        val dialog = presentHostDialog(activity) { visible, requestClose, onDismissFinished ->
+            CouiCollectionQueueSheetBody(
+                activity = activity,
+                visible = visible,
+                onDismissRequest = requestClose,
+                onDismissFinished = onDismissFinished,
+            )
+        }
+        if (dialog != null) {
+            activeQueueDialog = WeakReference(dialog)
+            dialog.setOnDismissListener {
+                if (activeQueueDialog?.get() === dialog) {
+                    activeQueueDialog = null
+                }
+            }
         }
     }
 
@@ -239,8 +279,8 @@ internal object CouiBusinessSheets {
             requestClose: (afterClosed: (() -> Unit)?) -> Unit,
             onDismissFinished: () -> Unit,
         ) -> Unit,
-    ) {
-        if (activity.isFinishing || activity.isDestroyed) return
+    ): ComponentDialog? {
+        if (activity.isFinishing || activity.isDestroyed) return null
         val dialog = ComponentDialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
         var fallbackCloseRef: (() -> Unit)? = null
         val navOwner = installDialogCouiNavigationEvents(
@@ -351,6 +391,7 @@ internal object CouiBusinessSheets {
         dialog.window?.let { win ->
             configureTransparentEdgeToEdgeWindow(win)
         }
+        return dialog
     }
 }
 
@@ -360,6 +401,7 @@ internal object CouiBusinessSheets {
 
 @Composable
 private fun CouiPlaylistSheetBody(
+    activity: Activity,
     title: String,
     multi: Boolean,
     preselected: List<Long>,
@@ -374,6 +416,7 @@ private fun CouiPlaylistSheetBody(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val colors = COUITheme.colorScheme
+    val scope = rememberCoroutineScope()
     val rawHaptic = rememberCouiHaptic()
     val haptic: (CouiHapticEffect) -> Unit = remember(context, rawHaptic) {
         { effect -> if (AppearanceManager.hapticsEnabled(context)) rawHaptic(effect) }
@@ -385,8 +428,17 @@ private fun CouiPlaylistSheetBody(
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var rawPlaylists by remember { mutableStateOf<List<MusicApiClient.Playlist>>(emptyList()) }
-    val playlists = remember(rawPlaylists, sortByRecent, localRecentUsage) {
-        MusicApiClient.sortPlaylists(rawPlaylists, sortByRecent, localRecentUsage)
+    var createdTopIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    val playlists = remember(rawPlaylists, sortByRecent, localRecentUsage, createdTopIds) {
+        val sorted = MusicApiClient.sortPlaylists(rawPlaylists, sortByRecent, localRecentUsage)
+        if (createdTopIds.isEmpty()) {
+            sorted
+        } else {
+            val byId = sorted.associateBy { it.id }
+            val pinned = createdTopIds.mapNotNull { byId[it] }
+            val pinnedSet = pinned.mapTo(HashSet()) { it.id }
+            pinned + sorted.filter { it.id !in pinnedSet }
+        }
     }
     val selectedIds = remember {
         mutableStateListOf<Long>().apply { addAll(preselected) }
@@ -396,6 +448,16 @@ private fun CouiPlaylistSheetBody(
     }
     var checkingContains by remember(retryTick, targetSongIds) { mutableStateOf(false) }
     val singleTargetTrack = targetSongIds.size == 1
+
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var createName by remember { mutableStateOf("") }
+    var createPrivate by remember { mutableStateOf(false) }
+    var creatingPlaylist by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var createCancelToken by remember { mutableStateOf<Http.CancelToken?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { createCancelToken?.cancel() }
+    }
 
     val cancelToken = remember(retryTick) { Http.CancelToken() }
     DisposableEffect(cancelToken) {
@@ -431,8 +493,13 @@ private fun CouiPlaylistSheetBody(
             }
         }
         loading = false
-        rawPlaylists = result.first
-        errorMsg = result.second
+        val fetched = result.first
+        val fetchedIds = fetched.mapTo(HashSet()) { it.id }
+        val topSet = createdTopIds.toHashSet()
+        val preserved = rawPlaylists.filter { it.id in topSet && it.id !in fetchedIds }
+        val merged = preserved + fetched
+        rawPlaylists = merged
+        errorMsg = if (merged.isEmpty()) result.second else null
         if (multi && rawPlaylists.isNotEmpty()) {
             val validIds = rawPlaylists.mapTo(HashSet()) { it.id }
             selectedIds.removeAll { it !in validIds }
@@ -480,10 +547,114 @@ private fun CouiPlaylistSheetBody(
         }
     }
 
+    val playlistListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val openCreateDialog: () -> Unit = {
+        haptic(CouiHapticEffect.Switch)
+        createName = ""
+        createPrivate = false
+        createError = null
+        showCreateDialog = true
+    }
+    val dismissCreateDialog: () -> Unit = {
+        createCancelToken?.cancel()
+        createCancelToken = null
+        creatingPlaylist = false
+        showCreateDialog = false
+    }
+    val submitCreatePlaylist: () -> Unit = {
+        if (!creatingPlaylist) {
+            val trimmed = createName.trim()
+            val validationError: String? = when {
+                trimmed.isEmpty() -> appContext.getString(R.string.m2_create_playlist_empty_name)
+                trimmed.length > MusicApiClient.MAX_PLAYLIST_NAME_LENGTH -> appContext.getString(
+                    R.string.m2_create_playlist_name_too_long,
+                    MusicApiClient.MAX_PLAYLIST_NAME_LENGTH,
+                )
+                else -> try {
+                    MusicApiClient.normalizeCreatePlaylistName(createName)
+                    null
+                } catch (e: WikiException) {
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: appContext.getString(R.string.m2_create_playlist_empty_name)
+                }
+            }
+            if (validationError != null) {
+                createError = validationError
+            } else {
+                val cleanName = trimmed
+                val token = Http.CancelToken()
+                createCancelToken?.cancel()
+                createCancelToken = token
+                creatingPlaylist = true
+                createError = null
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        try {
+                            MusicApiClient.createPlaylist(appContext, cleanName, createPrivate, token) to null
+                        } catch (e: WikiException) {
+                            null to e
+                        } catch (e: Exception) {
+                            null to WikiException(
+                                if (e is java.io.IOException) WikiException.Kind.NO_NETWORK
+                                else WikiException.Kind.UNKNOWN,
+                                e.message ?: appContext.getString(R.string.playlist_error),
+                                e,
+                            )
+                        }
+                    }
+                    if (createCancelToken !== token) return@launch
+                    createCancelToken = null
+                    creatingPlaylist = false
+                    val created = outcome.first
+                    val err = outcome.second
+                    if (created != null) {
+                        haptic(CouiHapticEffect.Switch)
+                        rawPlaylists = listOf(created) + rawPlaylists.filter { it.id != created.id }
+                        createdTopIds = listOf(created.id) + createdTopIds.filter { it != created.id }
+                        errorMsg = null
+                        if (multi && created.id !in selectedIds) {
+                            selectedIds.add(0, created.id)
+                        }
+                        showCreateDialog = false
+                        scope.launch {
+                            if (playlists.isNotEmpty()) {
+                                playlistListState.animateScrollToItem(0)
+                            }
+                        }
+                        val createdTitle = created.name.ifBlank { cleanName }
+                        Feedback.show(
+                            activity,
+                            activity.getString(R.string.m2_create_playlist_created, createdTitle),
+                        )
+                    } else if (err != null && err.kind != WikiException.Kind.CANCELLED) {
+                        createError = if (err.kind == WikiException.Kind.NO_CREDENTIAL) {
+                            appContext.getString(R.string.playlist_need_login)
+                        } else {
+                            val detail = err.message?.trim().orEmpty()
+                                .ifEmpty { appContext.getString(R.string.playlist_error) }
+                            if (detail.startsWith("创建歌单失败：")) {
+                                detail
+                            } else {
+                                appContext.getString(R.string.m2_create_playlist_failed, detail)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val blur = panelBlur(MaterialBlurDefaults::bottomSheet)
+    val widePlaylistSheet = com.auramusic.wiki.classic.coui.couiUseTwoPaneSheet()
+    val responsiveSheetW = if (widePlaylistSheet) {
+        com.auramusic.wiki.classic.coui.couiTwoPaneSheetMaxWidth()
+    } else {
+        com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
+    }
     OverlayBottomSheet(
         show = visible,
         title = title,
+        sheetMaxWidth = if (responsiveSheetW != androidx.compose.ui.unit.Dp.Unspecified) responsiveSheetW else 640.dp,
         showDragHandle = true,
         enablePullUp = false,
         backgroundModifier = blur?.backgroundModifier ?: Modifier,
@@ -492,70 +663,97 @@ private fun CouiPlaylistSheetBody(
         onDismissRequest = { onDismissRequest(null) },
         onDismissFinished = onDismissFinished,
     ) {
-        // r55 竖屏 0px 防跳变 + 横屏自适应高度：竖屏保持精确 400/440dp，紧凑横屏允许收缩保底栏不裁切
         val compactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
-        val maxListHeight = if (compactLand) 200.dp else if (multi) 400.dp else 440.dp
-        val minListHeight = if (compactLand) 108.dp else maxListHeight
-        val contentReady = !loading && errorMsg == null && playlists.isNotEmpty()
+        val maxListHeight = when {
+            compactLand -> 240.dp
+            widePlaylistSheet -> 500.dp
+            multi -> 400.dp
+            else -> 440.dp
+        }
+        val minListHeight = if (loading) 112.dp else 0.dp
+        val canCreate = !loading
+        val contentReady = canCreate && errorMsg == null && playlists.isNotEmpty()
         val eligibleIds = playlists.filter { pl ->
             val st = containStates[pl.id]
             !(singleTargetTrack && st != null && st.isAllContained())
         }.map { it.id }
         val allChecked = eligibleIds.isNotEmpty() && eligibleIds.all { it in selectedIds }
-        val playlistListState = androidx.compose.foundation.lazy.rememberLazyListState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .couiSheetBottomInsetPadding(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { alpha = if (contentReady) 1f else 0f }
+                    .graphicsLayer { alpha = if (canCreate) 1f else 0f }
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val sortChoices = listOf(
-                    true to R.string.playlist_sort_recent,
-                    false to R.string.playlist_sort_default,
-                )
-                sortChoices.forEach { (isRecent, labelRes) ->
-                    val active = sortByRecent == isRecent
-                    Text(
-                        text = stringResource(labelRes),
-                        style = COUITheme.textStyles.bodyXS.copy(
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (active) colors.primary else colors.labelSecondary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (active) colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
-                                else colors.container4,
-                            )
-                            .then(
-                                if (contentReady) {
-                                    Modifier.clickable {
-                                        if (sortByRecent != isRecent) {
-                                            haptic(CouiHapticEffect.Switch)
-                                            sortByRecent = isRecent
-                                            WikiPrefs.setPlaylistSortByRecent(appContext, isRecent)
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                if (contentReady) {
+                    val sortChoices = listOf(
+                        true to R.string.playlist_sort_recent,
+                        false to R.string.playlist_sort_default,
                     )
+                    sortChoices.forEach { (isRecent, labelRes) ->
+                        val active = sortByRecent == isRecent
+                        Text(
+                            text = stringResource(labelRes),
+                            style = COUITheme.textStyles.bodyXS.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (active) colors.primary else colors.labelSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (active) colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
+                                    else colors.container4,
+                                )
+                                .clickable {
+                                    if (sortByRecent != isRecent) {
+                                        haptic(CouiHapticEffect.Switch)
+                                        sortByRecent = isRecent
+                                        WikiPrefs.setPlaylistSortByRecent(appContext, isRecent)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 if (checkingContains && contentReady) {
                     CouiCornerDotsIndicator(active = true, size = 14.dp)
                 }
-                if (multi) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
+                        .then(
+                            if (canCreate) Modifier.clickable(onClick = openCreateDialog) else Modifier,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Add,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.m2_create_playlist_action),
+                        style = COUITheme.textStyles.bodyXS.copy(fontWeight = FontWeight.Medium),
+                        color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                if (multi && contentReady) {
                     Text(
                         text = stringResource(
                             if (allChecked) R.string.download_audio_unselect_all
@@ -563,23 +761,19 @@ private fun CouiPlaylistSheetBody(
                         ),
                         style = COUITheme.textStyles.bodyS.copy(fontWeight = FontWeight.Medium),
                         color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .then(
-                                if (contentReady) {
-                                    Modifier.clickable {
-                                        haptic(CouiHapticEffect.Switch)
-                                        if (allChecked) {
-                                            selectedIds.clear()
-                                        } else {
-                                            selectedIds.clear()
-                                            selectedIds.addAll(eligibleIds)
-                                        }
-                                    }
+                            .clickable {
+                                haptic(CouiHapticEffect.Switch)
+                                if (allChecked) {
+                                    selectedIds.clear()
                                 } else {
-                                    Modifier
-                                },
-                            )
+                                    selectedIds.clear()
+                                    selectedIds.addAll(eligibleIds)
+                                }
+                            }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -594,8 +788,8 @@ private fun CouiPlaylistSheetBody(
                     loading -> {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 32.dp),
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -611,8 +805,8 @@ private fun CouiPlaylistSheetBody(
                     errorMsg != null -> {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 24.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -623,21 +817,35 @@ private fun CouiPlaylistSheetBody(
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(12.dp))
-                            PageActionButton(
-                                text = stringResource(R.string.action_retry),
-                                kind = PageActionKind.Tonal,
-                                accent = colors.primary,
-                                small = true,
-                                onClick = { retryTick++ },
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PageActionButton(
+                                    text = stringResource(R.string.action_retry),
+                                    kind = PageActionKind.Tonal,
+                                    accent = colors.primary,
+                                    small = true,
+                                    onClick = { retryTick++ },
+                                )
+                                PageActionButton(
+                                    text = stringResource(R.string.m2_create_playlist_action),
+                                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Add,
+                                    kind = PageActionKind.Tonal,
+                                    accent = colors.primary,
+                                    small = true,
+                                    onClick = openCreateDialog,
+                                )
+                            }
                         }
                     }
                     playlists.isEmpty() -> {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 36.dp),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
                                 text = stringResource(R.string.playlist_empty),
@@ -645,23 +853,18 @@ private fun CouiPlaylistSheetBody(
                                 color = colors.labelSecondary,
                                 textAlign = TextAlign.Center,
                             )
+                            PageActionButton(
+                                text = stringResource(R.string.m2_create_playlist_action),
+                                iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Add,
+                                kind = PageActionKind.Tonal,
+                                accent = colors.primary,
+                                small = true,
+                                onClick = openCreateDialog,
+                            )
                         }
                     }
                     else -> {
-                        LazyColumn(
-                            state = playlistListState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .couiSheetFadingEdges(playlistListState),
-                            // 扩展水平行边界并预留充足尾部空间，确保 Checkbox 选中圆形涟漪完整不被右侧裁剪
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                start = 10.dp,
-                                end = 10.dp,
-                                top = 4.dp,
-                                bottom = 12.dp,
-                            ),
-                        ) {
-                            items(playlists, key = { it.id }) { playlist ->
+                        val renderPlaylistItem: @Composable (MusicApiClient.Playlist) -> Unit = { playlist ->
                                 val contain = containStates[playlist.id]
                                 val singleAlreadyIn = singleTargetTrack && contain != null && contain.isAllContained()
                                 val checked = !singleAlreadyIn && playlist.id in selectedIds
@@ -811,6 +1014,36 @@ private fun CouiPlaylistSheetBody(
                                     color = colors.divider.copy(alpha = 0.45f),
                                     modifier = Modifier.padding(horizontal = 10.dp),
                                 )
+                        }
+                        LazyColumn(
+                            state = playlistListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .couiSheetFadingEdges(playlistListState),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                start = 10.dp,
+                                end = 10.dp,
+                                top = 4.dp,
+                                bottom = 12.dp,
+                            ),
+                        ) {
+                            if (widePlaylistSheet && playlists.size >= 2) {
+                                val pairs = playlists.chunked(2)
+                                items(pairs, key = { it.first().id }) { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) { renderPlaylistItem(pair[0]) }
+                                        Column(Modifier.weight(1f)) {
+                                            pair.getOrNull(1)?.let { second -> renderPlaylistItem(second) }
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(playlists, key = { it.id }) { playlist ->
+                                    renderPlaylistItem(playlist)
+                                }
                             }
                         }
                     }
@@ -849,6 +1082,536 @@ private fun CouiPlaylistSheetBody(
             }
         }
     }
+
+    val dialogBlur = panelBlur(MaterialBlurDefaults::dialog)
+    OverlayDialog(
+        show = showCreateDialog,
+        title = stringResource(R.string.m2_create_playlist_title),
+        backgroundModifier = dialogBlur?.backgroundModifier ?: Modifier,
+        backgroundColor = dialogBlur?.backgroundColor ?: DialogDefaults.backgroundColor(),
+        materialStroke = dialogBlur != null,
+        onDismissRequest = dismissCreateDialog,
+        content = {
+            val trimmedLen = createName.trim().length
+            val overLimit = trimmedLen > MusicApiClient.MAX_PLAYLIST_NAME_LENGTH
+            Column(modifier = Modifier.fillMaxWidth()) {
+                CouiRectTextField(
+                    value = createName,
+                    onValueChange = {
+                        createName = it
+                        if (createError != null) createError = null
+                    },
+                    cornerRadius = 16.dp,
+                    label = stringResource(R.string.m2_create_playlist_name_label),
+                    useLabelAsPlaceholder = false,
+                    enabled = !creatingPlaylist,
+                    isError = createError != null || overLimit,
+                    singleLine = true,
+                    showClearButton = !creatingPlaylist,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitCreatePlaylist() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = createError ?: stringResource(R.string.m2_create_playlist_name_hint),
+                        style = COUITheme.textStyles.bodyXS,
+                        color = if (createError != null || overLimit) colors.error else colors.labelTertiary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$trimmedLen/${MusicApiClient.MAX_PLAYLIST_NAME_LENGTH}",
+                        style = COUITheme.textStyles.bodyXS,
+                        color = if (overLimit) colors.error else colors.labelTertiary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    colors = CardDefaults.defaultColors(color = colors.container4),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    CardListGroup {
+                        item {
+                            SwitchPreference(
+                                title = stringResource(R.string.m2_create_playlist_private),
+                                summary = stringResource(R.string.m2_create_playlist_private_desc),
+                                checked = createPrivate,
+                                enabled = !creatingPlaylist,
+                                onCheckedChange = { createPrivate = it },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                DialogButtonBar(
+                    negative = DialogButtonBarAction(
+                        text = stringResource(R.string.action_cancel),
+                        onClick = dismissCreateDialog,
+                    ),
+                    positive = DialogButtonBarAction(
+                        text = stringResource(
+                            if (creatingPlaylist) R.string.m2_create_playlist_creating
+                            else R.string.m2_create_playlist_confirm,
+                        ),
+                        recommended = true,
+                        onClick = submitCreatePlaylist,
+                    ),
+                )
+            }
+        },
+    )
+}
+
+// ======================================================================
+// 1b. COUI 17 批量收藏队列与记录抽屉（100% 复用 CollectionBatchStore + PlaylistManager）
+// ======================================================================
+
+@Composable
+private fun CouiCollectionQueueSheetBody(
+    activity: Activity,
+    visible: Boolean,
+    onDismissRequest: ((() -> Unit)?) -> Unit,
+    onDismissFinished: () -> Unit,
+) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val colors = COUITheme.colorScheme
+    val rawHaptic = rememberCouiHaptic()
+    val haptic: (CouiHapticEffect) -> Unit = remember(context, rawHaptic) {
+        { effect -> if (AppearanceManager.hapticsEnabled(context)) rawHaptic(effect) }
+    }
+
+    var batches by remember { mutableStateOf(CollectionBatchStore.listBatches(appContext)) }
+    var busy by remember { mutableStateOf(PlaylistManager.isBusy()) }
+    val expandedBatchIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    DisposableEffect(appContext) {
+        val storeListener = CollectionBatchStore.Listener {
+            batches = CollectionBatchStore.listBatches(appContext)
+        }
+        val busyListener = PlaylistManager.BusyListener { nextBusy ->
+            busy = nextBusy
+        }
+        CollectionBatchStore.addListener(storeListener)
+        PlaylistManager.addBusyListener(busyListener)
+        batches = CollectionBatchStore.listBatches(appContext)
+        busy = PlaylistManager.isBusy()
+        onDispose {
+            CollectionBatchStore.removeListener(storeListener)
+            PlaylistManager.removeBusyListener(busyListener)
+        }
+    }
+
+    val anyRunning = busy || batches.any { it.status == CollectionBatchStore.BatchStatus.RUNNING }
+
+    val blur = panelBlur(MaterialBlurDefaults::bottomSheet)
+    val wideQueueSheet = com.auramusic.wiki.classic.coui.couiUseTwoPaneSheet()
+    val responsiveSheetW = if (wideQueueSheet) {
+        com.auramusic.wiki.classic.coui.couiTwoPaneSheetMaxWidth()
+    } else {
+        com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
+    }
+    OverlayBottomSheet(
+        show = visible,
+        title = stringResource(R.string.m2_queue_title),
+        sheetMaxWidth = if (responsiveSheetW != androidx.compose.ui.unit.Dp.Unspecified) responsiveSheetW else 640.dp,
+        showDragHandle = true,
+        enablePullUp = false,
+        backgroundModifier = blur?.backgroundModifier ?: Modifier,
+        backgroundColor = blur?.backgroundColor ?: BottomSheetDefaults.backgroundColor(),
+        materialStroke = blur != null,
+        onDismissRequest = { onDismissRequest(null) },
+        onDismissFinished = onDismissFinished,
+    ) {
+        val compactLand = com.auramusic.wiki.classic.coui.isCompactLandscape()
+        val maxListHeight = when {
+            compactLand -> 260.dp
+            wideQueueSheet -> 520.dp
+            else -> 480.dp
+        }
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .couiSheetBottomInsetPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.m2_queue_subtitle),
+                    style = COUITheme.textStyles.bodyS,
+                    color = colors.labelSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                PageActionButton(
+                    text = stringResource(R.string.m2_queue_clear_completed),
+                    kind = PageActionKind.Tonal,
+                    accent = colors.primary,
+                    small = true,
+                    enabled = batches.isNotEmpty(),
+                    onClick = {
+                        val cleared = CollectionBatchStore.clearCompleted(appContext)
+                        if (cleared > 0) {
+                            haptic(CouiHapticEffect.Switch)
+                            Feedback.show(
+                                activity,
+                                activity.getString(R.string.m2_queue_cleared_completed, cleared),
+                            )
+                        } else {
+                            Feedback.show(activity, R.string.m2_queue_no_completed)
+                        }
+                    },
+                )
+            }
+            if (anyRunning) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CouiCornerDotsIndicator(active = true, size = 16.dp)
+                    Text(
+                        text = stringResource(R.string.m2_queue_running_banner),
+                        style = COUITheme.textStyles.bodyS.copy(fontWeight = FontWeight.Medium),
+                        color = colors.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (batches.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Tasks,
+                        contentDescription = null,
+                        tint = colors.labelTertiary,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.m2_queue_empty_title),
+                        style = COUITheme.textStyles.headlineXS,
+                        color = colors.labelPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = stringResource(R.string.m2_queue_empty_desc),
+                        style = COUITheme.textStyles.bodyS,
+                        color = colors.labelSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = maxListHeight)
+                        .couiSheetFadingEdges(listState),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 2.dp,
+                        bottom = 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(batches, key = { it.batchId }) { batch ->
+                        val defaultExpanded = (batch.failedCount() > 0 || batch.pendingCount() > 0) &&
+                            batch.items.size <= 10
+                        val isExpanded = expandedBatchIds[batch.batchId] ?: defaultExpanded
+                        CouiCollectionBatchCard(
+                            batch = batch,
+                            anyRunning = anyRunning,
+                            expanded = isExpanded,
+                            onToggleExpand = {
+                                haptic(CouiHapticEffect.Switch)
+                                expandedBatchIds[batch.batchId] = !isExpanded
+                            },
+                            onRetryBatch = {
+                                haptic(CouiHapticEffect.Switch)
+                                PlaylistManager.retryBatch(activity, batch.batchId, null)
+                            },
+                            onRetryItem = { item ->
+                                haptic(CouiHapticEffect.Switch)
+                                PlaylistManager.retryItem(
+                                    activity,
+                                    batch.batchId,
+                                    item.playlistId,
+                                    item.trackId,
+                                    null,
+                                )
+                            },
+                            onDeleteBatch = {
+                                val removed = CollectionBatchStore.deleteBatch(appContext, batch.batchId)
+                                if (removed) {
+                                    haptic(CouiHapticEffect.Switch)
+                                    expandedBatchIds.remove(batch.batchId)
+                                    Feedback.show(activity, R.string.m2_queue_deleted_batch)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CouiCollectionBatchCard(
+    batch: CollectionBatchStore.CollectionBatch,
+    anyRunning: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onRetryBatch: () -> Unit,
+    onRetryItem: (CollectionBatchStore.CollectionItem) -> Unit,
+    onDeleteBatch: () -> Unit,
+) {
+    val colors = COUITheme.colorScheme
+    val statusMeta = when (batch.status) {
+        CollectionBatchStore.BatchStatus.PENDING -> R.string.m2_status_pending to colors.labelSecondary
+        CollectionBatchStore.BatchStatus.RUNNING -> R.string.m2_status_running to colors.primary
+        CollectionBatchStore.BatchStatus.INTERRUPTED -> R.string.m2_status_interrupted to colors.orange
+        CollectionBatchStore.BatchStatus.COMPLETED -> R.string.m2_status_completed to colors.green
+        CollectionBatchStore.BatchStatus.PARTIAL_FAILED -> R.string.m2_status_partial_failed to colors.orange
+        CollectionBatchStore.BatchStatus.FAILED -> R.string.m2_status_failed to colors.error
+    }
+    val timeLabel = remember(batch.updatedAt, batch.createdAt) {
+        val ts = if (batch.updatedAt > 0L) batch.updatedAt else batch.createdAt
+        if (ts > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts)) else ""
+    }
+    val added = batch.addedCount()
+    val duplicate = batch.duplicateCount()
+    val failed = batch.failedCount()
+    val pending = batch.pendingCount()
+    val isPendingOrInterrupted =
+        batch.status == CollectionBatchStore.BatchStatus.INTERRUPTED ||
+            batch.status == CollectionBatchStore.BatchStatus.PENDING
+
+    Card(
+        colors = CardDefaults.defaultColors(color = colors.container4),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = batch.targetName.ifBlank { stringResource(R.string.m2_default_target_name) },
+                        style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.labelPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (timeLabel.isNotEmpty()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = timeLabel,
+                            style = COUITheme.textStyles.bodyXS,
+                            color = colors.labelTertiary,
+                        )
+                    }
+                }
+                PagePill(
+                    text = stringResource(statusMeta.first),
+                    accent = statusMeta.second,
+                )
+            }
+            if (batch.targets.isNotEmpty()) {
+                val firstTarget = batch.targets.first().name.ifBlank {
+                    stringResource(R.string.playlist_unknown_name)
+                }
+                val targetsText = if (batch.targets.size == 1) {
+                    stringResource(R.string.m2_batch_targets_single, firstTarget)
+                } else {
+                    stringResource(R.string.m2_batch_targets_multi, firstTarget, batch.targets.size)
+                }
+                Text(
+                    text = targetsText,
+                    style = COUITheme.textStyles.bodyS,
+                    color = colors.labelSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = if (pending > 0) {
+                    stringResource(R.string.m2_batch_counts_with_pending, added, duplicate, failed, pending)
+                } else {
+                    stringResource(R.string.m2_batch_counts, added, duplicate, failed)
+                },
+                style = COUITheme.textStyles.bodyXS,
+                color = colors.labelTertiary,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (batch.isResumable()) {
+                    PageActionButton(
+                        text = stringResource(
+                            if (isPendingOrInterrupted) R.string.m2_action_resume_batch
+                            else R.string.m2_action_retry_batch,
+                        ),
+                        iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Refresh,
+                        kind = if (isPendingOrInterrupted) PageActionKind.Primary else PageActionKind.Tonal,
+                        accent = colors.primary,
+                        small = true,
+                        enabled = !anyRunning,
+                        onClick = onRetryBatch,
+                    )
+                }
+                if (batch.items.isNotEmpty()) {
+                    PageActionButton(
+                        text = if (expanded) {
+                            stringResource(R.string.m2_batch_collapse_items)
+                        } else {
+                            stringResource(R.string.m2_batch_expand_items, batch.items.size)
+                        },
+                        iconVector = if (expanded) {
+                            com.auramusic.wiki.classic.coui.CouiSemanticIcons.ExpandLess
+                        } else {
+                            com.auramusic.wiki.classic.coui.CouiSemanticIcons.ExpandMore
+                        },
+                        kind = PageActionKind.Neutral,
+                        small = true,
+                        onClick = onToggleExpand,
+                    )
+                }
+                PageActionButton(
+                    text = stringResource(R.string.m2_queue_delete_batch),
+                    iconVector = com.auramusic.wiki.classic.coui.CouiSemanticIcons.Delete,
+                    kind = PageActionKind.Danger,
+                    small = true,
+                    enabled = batch.status != CollectionBatchStore.BatchStatus.RUNNING,
+                    onClick = onDeleteBatch,
+                )
+            }
+            if (expanded && batch.items.isNotEmpty()) {
+                HorizontalDivider(color = colors.divider.copy(alpha = 0.55f))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    batch.items.forEachIndexed { index, item ->
+                        if (index > 0) {
+                            HorizontalDivider(color = colors.divider.copy(alpha = 0.35f))
+                        }
+                        CouiCollectionItemRow(
+                            item = item,
+                            anyRunning = anyRunning,
+                            onRetry = { onRetryItem(item) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CouiCollectionItemRow(
+    item: CollectionBatchStore.CollectionItem,
+    anyRunning: Boolean,
+    onRetry: () -> Unit,
+) {
+    val colors = COUITheme.colorScheme
+    val itemStatusMeta = when (item.status) {
+        CollectionBatchStore.ItemStatus.PENDING -> R.string.m2_item_status_pending to colors.orange
+        CollectionBatchStore.ItemStatus.ADDED -> R.string.m2_item_status_added to colors.green
+        CollectionBatchStore.ItemStatus.DUPLICATE -> R.string.m2_item_status_duplicate to colors.azure
+        CollectionBatchStore.ItemStatus.FAILED -> R.string.m2_item_status_failed to colors.error
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = item.trackName.ifBlank {
+                    stringResource(R.string.m2_default_track_name, item.trackId)
+                },
+                style = COUITheme.textStyles.bodyM.copy(fontWeight = FontWeight.Medium),
+                color = colors.labelPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PagePill(
+                    text = stringResource(itemStatusMeta.first),
+                    accent = itemStatusMeta.second,
+                )
+                Text(
+                    text = item.playlistName.ifBlank { stringResource(R.string.playlist_unknown_name) },
+                    style = COUITheme.textStyles.bodyXS,
+                    color = colors.labelTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            if (item.errorReason.isNotBlank()) {
+                Text(
+                    text = item.errorReason,
+                    style = COUITheme.textStyles.bodyXS,
+                    color = colors.error,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (item.isRetryable()) {
+            PageActionButton(
+                text = stringResource(R.string.m2_action_retry_item),
+                kind = PageActionKind.Tonal,
+                accent = colors.primary,
+                small = true,
+                enabled = !anyRunning,
+                onClick = onRetry,
+            )
+        }
+    }
 }
 
 // ======================================================================
@@ -877,10 +1640,13 @@ private fun CouiOptionSheetBody(
         }
     }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
     val blur = panelBlur(MaterialBlurDefaults::bottomSheet)
+    val responsiveSheetW = com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
     OverlayBottomSheet(
         show = visible,
         title = title,
+        sheetMaxWidth = if (responsiveSheetW != androidx.compose.ui.unit.Dp.Unspecified) responsiveSheetW else 640.dp,
         showDragHandle = true,
         enablePullUp = false,
         backgroundModifier = blur?.backgroundModifier ?: Modifier,
@@ -894,7 +1660,7 @@ private fun CouiOptionSheetBody(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 440.dp)
-                .navigationBarsPadding()
+                .couiSheetBottomInsetPadding()
                 .couiSheetFadingEdges(listState),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = 16.dp,
@@ -915,6 +1681,7 @@ private fun CouiOptionSheetBody(
                             if (checked) colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
                             else Color.Transparent,
                         )
+                        .semantics { selected = checked }
                         .clickable {
                             haptic()
                             onPick(index)
@@ -988,21 +1755,40 @@ private fun CouiFixedCommentConfirmBody(
             }
         }
     }
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val inputFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val fieldInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val emojiCatalog = rememberCommentEmojiCatalog(active = visible)
+    var showEmojiPicker by remember(visible) { mutableStateOf(false) }
     var activeTarget by remember(resolved) { mutableStateOf(resolved.primary) }
     var draft by remember(activeTarget.album, activeTarget.id) {
-        mutableStateOf(WikiPrefs.fixedComment(context, activeTarget.album))
+        val init = WikiPrefs.fixedComment(context, activeTarget.album).orEmpty()
+        mutableStateOf(
+            androidx.compose.ui.text.input.TextFieldValue(
+                init,
+                androidx.compose.ui.text.TextRange(init.length),
+            ),
+        )
     }
-    val trimmedLen = draft.trim().length
+    val trimmedLen = draft.text.trim().length
     val overLimit = trimmedLen > MusicApiClient.MAX_COMMENT_LENGTH
     val typeLabel = stringResource(
         if (activeTarget.album) R.string.comment_title_album else R.string.comment_title_song,
     )
     val displayTargetName = activeTarget.name.trim().ifEmpty { typeLabel }
+
     val blur = panelBlur(MaterialBlurDefaults::bottomSheet)
 
+    val wideConfirm = com.auramusic.wiki.classic.coui.couiUseTwoPaneSheet()
+    val confirmSheetW = if (wideConfirm) {
+        minOf(780.dp, com.auramusic.wiki.classic.coui.couiTwoPaneSheetMaxWidth())
+    } else {
+        com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
+    }
     OverlayBottomSheet(
         show = visible,
         title = stringResource(R.string.comment_confirm_title),
+        sheetMaxWidth = if (confirmSheetW != androidx.compose.ui.unit.Dp.Unspecified) confirmSheetW else 640.dp,
         showDragHandle = true,
         enablePullUp = false,
         backgroundModifier = blur?.backgroundModifier ?: Modifier,
@@ -1023,10 +1809,10 @@ private fun CouiFixedCommentConfirmBody(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp),
         ) {
+            val confirmLeftForm: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
                     .couiSheetFadingEdges(confirmScroll)
                     .verticalScroll(confirmScroll),
             ) {
@@ -1081,7 +1867,7 @@ private fun CouiFixedCommentConfirmBody(
                             haptic()
                             if (canToggleAlt) {
                                 val altTarget = resolved.alt
-                                activeTarget = if (activeTarget == resolved.primary && altTarget != null) {
+                                activeTarget = if (activeTarget == resolved.primary) {
                                     altTarget
                                 } else {
                                     resolved.primary
@@ -1106,30 +1892,105 @@ private fun CouiFixedCommentConfirmBody(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            CouiRectTextField(
+            CouiEmojiRectTextField(
                 value = draft,
                 onValueChange = { draft = it },
+                cloudCatalog = emojiCatalog.cloudCatalog,
                 cornerRadius = 16.dp,
-                useLabelAsPlaceholder = false,
                 label = stringResource(R.string.comment_confirm_content),
                 isError = overLimit,
-                singleLine = false,
-                minLines = 2,
+                minLines = if (showEmojiPicker) 2 else 3,
                 maxLines = 5,
+                suppressSoftKeyboard = showEmojiPicker,
+                onRequestKeyboard = { showEmojiPicker = false },
+                focusRequester = inputFocusRequester,
+                interactionSource = fieldInteraction,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = when {
-                    overLimit -> "超出评论字数上限（$trimmedLen/${MusicApiClient.MAX_COMMENT_LENGTH}）"
-                    trimmedLen == 0 -> stringResource(R.string.comment_fixed_not_set)
-                    else -> "$trimmedLen/${MusicApiClient.MAX_COMMENT_LENGTH}"
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = when {
+                        overLimit -> "超出评论字数上限（$trimmedLen/${MusicApiClient.MAX_COMMENT_LENGTH}）"
+                        trimmedLen == 0 -> stringResource(R.string.comment_fixed_not_set)
+                        else -> "$trimmedLen/${MusicApiClient.MAX_COMMENT_LENGTH}"
+                    },
+                    style = COUITheme.textStyles.bodyXS,
+                    color = if (overLimit) colors.error else colors.labelSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                CouiEmojiToggleChip(
+                    expanded = showEmojiPicker,
+                    onClick = {
+                        val next = !showEmojiPicker
+                        if (next) keyboardController?.hide()
+                        showEmojiPicker = next
+                    },
+                )
+            }
+            }
+            }
+            val confirmEmojiPanel: @Composable () -> Unit = {
+            CouiCommentEmojiPicker(
+                visible = showEmojiPicker,
+                groups = emojiCatalog.groups,
+                loadingCloud = emojiCatalog.loadingCloud,
+                canBackspace = draft.text.isNotEmpty(),
+                onPick = { entry ->
+                    val res = CommentEmojiRegistry.insertEmojiToken(
+                        draft.text,
+                        draft.selection.min,
+                        draft.selection.max,
+                        entry.name,
+                    )
+                    draft = androidx.compose.ui.text.input.TextFieldValue(
+                        res.text,
+                        androidx.compose.ui.text.TextRange(res.cursor),
+                    )
+                    inputFocusRequester.requestFocus()
                 },
-                style = COUITheme.textStyles.bodyXS,
-                color = if (overLimit) colors.error else colors.labelSecondary,
+                onBackspace = {
+                    if (!draft.selection.collapsed) {
+                        val start = draft.selection.min
+                        val end = draft.selection.max
+                        val nextText = draft.text.substring(0, start) + draft.text.substring(end)
+                        draft = androidx.compose.ui.text.input.TextFieldValue(
+                            nextText,
+                            androidx.compose.ui.text.TextRange(start),
+                        )
+                    } else {
+                        val res = CommentEmojiRegistry.deleteLastTokenOrChar(
+                            draft.text,
+                            draft.selection.start,
+                            emojiCatalog.cloudCatalog,
+                        )
+                        draft = androidx.compose.ui.text.input.TextFieldValue(
+                            res.text,
+                            androidx.compose.ui.text.TextRange(res.cursor),
+                        )
+                    }
+                    inputFocusRequester.requestFocus()
+                },
             )
             }
-            Spacer(Modifier.height(14.dp))
+            if (wideConfirm && showEmojiPicker) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(Modifier.weight(0.54f)) { confirmLeftForm() }
+                    Box(Modifier.weight(0.46f)) { confirmEmojiPanel() }
+                }
+            } else {
+                Box(Modifier.fillMaxWidth().weight(1f, fill = false)) { confirmLeftForm() }
+                confirmEmojiPanel()
+            }
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1156,7 +2017,7 @@ private fun CouiFixedCommentConfirmBody(
                             activeTarget.album,
                             activeTarget.id,
                             activeTarget.name,
-                            draft.trim(),
+                            draft.text.trim(),
                         )
                     },
                 )
@@ -1268,9 +2129,11 @@ private fun CouiUpdateSheetBody(
 
     val sheetBlur = panelBlur(MaterialBlurDefaults::bottomSheet)
     val updateTitle = stringResource(R.string.update_found_title, release.version)
+    val updateSheetW = com.auramusic.wiki.classic.coui.couiResponsiveSheetMaxWidth()
     OverlayBottomSheet(
         show = visible,
         title = updateTitle,
+        sheetMaxWidth = if (updateSheetW != androidx.compose.ui.unit.Dp.Unspecified) updateSheetW else 640.dp,
         showDragHandle = true,
         enablePullUp = false,
         backgroundModifier = sheetBlur?.backgroundModifier ?: Modifier,
@@ -1285,7 +2148,7 @@ private fun CouiUpdateSheetBody(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .couiSheetBottomInsetPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp),
         ) {

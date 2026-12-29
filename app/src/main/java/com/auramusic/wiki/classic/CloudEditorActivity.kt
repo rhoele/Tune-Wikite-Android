@@ -2,11 +2,26 @@ package com.auramusic.wiki.classic
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,7 +31,9 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.navigationevent.NavigationEventDispatcherOwner
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.setViewTreeNavigationEventDispatcherOwner
@@ -29,6 +46,7 @@ import com.auramusic.wiki.classic.coui.installCouiNavigationEvents
 import com.auramusic.wiki.classic.coui.isWideWindow
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import java.io.File
 
 /** 每日抽奖上限：官方规则为每次 200 积分、每日最多 3 次，多点无效。 */
 private const val LOTTERY_MAX_PER_DAY = 3
@@ -54,15 +72,25 @@ private const val PRELOAD_RANK_ROWS = 50
  */
 class CloudEditorActivity : BaseActivity() {
 
+    override fun handlesBottomInsets(): Boolean = true
+
+    override fun handlesHorizontalInsets(): Boolean = true
+
     private var ui by mutableStateOf(CloudEditorUi())
+    private var annualUi by mutableStateOf(AnnualReportUiState())
+    private var currentAnnualYear: Int = AnnualReportCampaignPolicy.evaluate().targetReportYear
+    private lateinit var annualRepo: AnnualReportRepository
     private var couiNavigationEvents: NavigationEventDispatcherOwner? = null
     private var profileToken: Http.CancelToken? = null
     private var rankToken: Http.CancelToken? = null
     private var lotteryToken: Http.CancelToken? = null
     /** 流水后续分页沿用同一个 token，离开页面时一起取消 */
     private var flowToken: Http.CancelToken? = null
+    private var annualToken: Http.CancelToken? = null
     private var loadSeq = 0
     private var rankSeq = 0
+    private var annualSeq = 0
+    private var pendingSafPng: File? = null
 
     /** 日/月/总榜的最近一次结果：切榜与离开排行榜时先渲染缓存，避免清空后闪骨架 */
     private val rankCache = HashMap<Int, CloudEditorClient.RankPage>()
@@ -79,14 +107,90 @@ class CloudEditorActivity : BaseActivity() {
             }
         }
 
+    private val saveCardDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+            val file = pendingSafPng
+            pendingSafPng = null
+            if (uri == null || file == null || !file.exists()) {
+                return@registerForActivityResult
+            }
+            ioExecutor.execute {
+                try {
+                    AnnualReportShareExporter.writeToUri(this, file, uri)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            Feedback.show(this, R.string.annual_report_saved_file)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            Feedback.showLong(
+                                this,
+                                getString(
+                                    R.string.annual_report_save_failed,
+                                    t.message ?: getString(R.string.login_err_unknown),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    private val saveCsvDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            if (uri == null) {
+                annualUi = annualUi.copy(exportingCsv = false)
+                return@registerForActivityResult
+            }
+            val snap = annualUi.snapshot
+            if (snap == null) {
+                annualUi = annualUi.copy(exportingCsv = false)
+                return@registerForActivityResult
+            }
+            annualUi = annualUi.copy(exportingCsv = true)
+            ioExecutor.execute {
+                try {
+                    val zone = runCatching { java.time.ZoneId.of(snap.zoneId) }
+                        .getOrDefault(java.time.ZoneId.systemDefault())
+                    val details = annualUi.details
+                        ?: annualRepo.loadDetails(snap.userId, snap.year, zone)
+                        ?: throw IllegalStateException(getString(R.string.annual_report_csv_no_details))
+                    val rows = AnnualCsvExporter.exportToUri(this, details, uri)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            annualUi = annualUi.copy(exportingCsv = false, details = details)
+                            Feedback.show(this, getString(R.string.annual_report_csv_saved, rows))
+                        }
+                    }
+                } catch (t: Throwable) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            annualUi = annualUi.copy(exportingCsv = false)
+                            Feedback.showLong(
+                                this,
+                                getString(
+                                    R.string.annual_report_csv_failed,
+                                    t.message ?: getString(R.string.login_err_unknown),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        annualRepo = AnnualReportRepository.create(this)
 
-        // 先铺上一次会话的快照：再次进入时立刻有内容，网络请求只负责校正
-        val cached = Cache.ui
+        // 先铺上一次会话的快照：仅同账号才复用，防止切换账号残留旧数据
+        val currentUid = SessionManager.userId(this)
+        val cached = Cache.ui?.takeIf { it.myUserId == currentUid && currentUid != 0L }
         ui = (cached ?: CloudEditorUi()).copy(
             loggedIn = SessionManager.isLoggedIn(this),
-            myUserId = SessionManager.userId(this),
+            myUserId = currentUid,
             loading = false,
             refreshing = cached != null && SessionManager.isLoggedIn(this),
             error = null,
@@ -114,43 +218,68 @@ class CloudEditorActivity : BaseActivity() {
                             controller.isAppearanceLightStatusBars = !couiColors.isDark
                             controller.isAppearanceLightNavigationBars = !couiColors.isDark
                         }
-                        CouiPageScaffold(
-                            title = stringResource(R.string.cloud_editor_title),
-                            onBack = { finish() },
-                            wide = isWideWindow(),
-                            actions = {
-                                if (ui.loggedIn) {
-                                    CouiCircleIconButton(
-                                        onClick = { loadAll() },
-                                        enabled = !ui.refreshing && !ui.loading,
-                                        material = true,
-                                        contentDescription = stringResource(R.string.cloud_editor_refresh),
-                                    ) {
-                                        Icon(
-                                            imageVector = CouiSemanticIcons.Refresh,
-                                            contentDescription = null,
-                                            tint = couiColors.labelPrimary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            CouiPageScaffold(
+                                title = stringResource(R.string.cloud_editor_title),
+                                onBack = { finish() },
+                                wide = isWideWindow(),
+                                actions = {
+                                    if (ui.loggedIn) {
+                                        CouiCircleIconButton(
+                                            onClick = { loadAll() },
+                                            enabled = !ui.refreshing && !ui.loading,
+                                            material = true,
+                                            contentDescription = stringResource(R.string.cloud_editor_refresh),
+                                        ) {
+                                            Icon(
+                                                imageVector = CouiSemanticIcons.Refresh,
+                                                contentDescription = null,
+                                                tint = couiColors.labelPrimary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
+                                },
+                            ) { scope ->
+                                WikiComposeTheme {
+                                    CloudEditorScreen(
+                                        ui = ui,
+                                        onRefresh = { loadAll() },
+                                        onLogin = { openLogin() },
+                                        onSign = { sign() },
+                                        onClaimVip = { claimVip() },
+                                        onDrawLottery = { drawLottery() },
+                                        onSelectRankType = { type -> selectRank(type) },
+                                        onSelectTab = { index -> selectTab(index) },
+                                        onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
+                                        onDismissLottery = { dismissLotteryNotice() },
+                                        onOpenAnnualReport = { openAnnualReport(forceRefresh = false) },
+                            onOpenAnnualReportYear = { yr -> openAnnualReport(forceRefresh = false, year = yr) },
+                                        listContentPadding = scope.contentPadding,
+                                        listModifier = Modifier.couiPageScroll(scope),
+                                    )
                                 }
-                            },
-                        ) { scope ->
-                            WikiComposeTheme {
-                                CloudEditorScreen(
-                                    ui = ui,
-                                    onRefresh = { loadAll() },
-                                    onLogin = { openLogin() },
-                                    onSign = { sign() },
-                                    onClaimVip = { claimVip() },
-                                    onDrawLottery = { drawLottery() },
-                                    onSelectRankType = { type -> selectRank(type) },
-                                    onSelectTab = { index -> selectTab(index) },
-                                    onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
-                                    onDismissLottery = { dismissLotteryNotice() },
-                                    listContentPadding = scope.contentPadding,
-                                    listModifier = Modifier.couiPageScroll(scope),
-                                )
+                            }
+                            AnimatedVisibility(
+                                visible = annualUi.visible,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                            ) {
+                                WikiComposeTheme {
+                                    AnnualReportStoryOverlay(
+                                        state = annualUi,
+                                        onClose = { closeAnnualReport() },
+                                        onRetry = { openAnnualReport(forceRefresh = false) },
+                                        onRegenerate = { openAnnualReport(forceRefresh = true) },
+                                        onUseFallbackCache = { useFallbackAnnualCache() },
+                                        onShareConfirmed = { opts, pal -> exportAnnualCard(opts, pal, PendingExportAction.SHARE) },
+                                        onSaveImage = { opts, pal -> exportAnnualCard(opts, pal, PendingExportAction.SAVE) },
+                                        onClearExportError = { clearAnnualExportError() },
+                                        onRequestDetails = { loadAnnualDetails() },
+                                        onExportCsv = { requestExportAnnualCsv() },
+                                        onUpdateModuleConfig = { cfg -> updateAnnualModuleConfig(cfg) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -158,31 +287,97 @@ class CloudEditorActivity : BaseActivity() {
             }
         } else {
             setContentView(R.layout.activity_cloud_editor)
+            handOverTopInsetToContent()
             bindToolbar(R.string.cloud_editor_title)
+            val toolbar = findViewById<View>(R.id.toolbar)
+            if (toolbar != null) {
+                val baseStart = toolbar.paddingStart
+                val baseTop = toolbar.paddingTop
+                val baseEnd = toolbar.paddingEnd
+                val baseBottom = toolbar.paddingBottom
+                val baseHeight = toolbar.layoutParams?.height ?: View.MeasureSpec.UNSPECIFIED
+                ViewCompat.setOnApplyWindowInsetsListener(toolbar) { view, windowInsets ->
+                    val bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                    )
+                    val rtl = ViewCompat.getLayoutDirection(view) == ViewCompat.LAYOUT_DIRECTION_RTL
+                    val insetStart = if (rtl) bars.right else bars.left
+                    val insetEnd = if (rtl) bars.left else bars.right
+                    view.setPaddingRelative(
+                        baseStart + insetStart,
+                        baseTop + bars.top,
+                        baseEnd + insetEnd,
+                        baseBottom,
+                    )
+                    if (baseHeight > 0) {
+                        val lp = view.layoutParams
+                        if (lp != null && lp.height != baseHeight + bars.top) {
+                            lp.height = baseHeight + bars.top
+                            view.layoutParams = lp
+                        }
+                    }
+                    windowInsets
+                }
+                ViewCompat.requestApplyInsets(toolbar)
+            }
 
             val compose = findViewById<ComposeView>(R.id.compose_cloud_editor)
             compose.setViewCompositionStrategy(
                 ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
             )
             compose.setContent {
+                LaunchedEffect(annualUi.visible) {
+                    toolbar?.visibility = if (annualUi.visible) View.GONE else View.VISIBLE
+                }
                 WikiComposeTheme {
-                    CloudEditorScreen(
-                        ui = ui,
-                        onRefresh = { loadAll() },
-                        onLogin = { openLogin() },
-                        onSign = { sign() },
-                        onClaimVip = { claimVip() },
-                        onDrawLottery = { drawLottery() },
-                        onSelectRankType = { type -> selectRank(type) },
-                        onSelectTab = { index -> selectTab(index) },
-                        onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
-                        onDismissLottery = { dismissLotteryNotice() }
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        CloudEditorScreen(
+                            ui = ui,
+                            onRefresh = { loadAll() },
+                            onLogin = { openLogin() },
+                            onSign = { sign() },
+                            onClaimVip = { claimVip() },
+                            onDrawLottery = { drawLottery() },
+                            onSelectRankType = { type -> selectRank(type) },
+                            onSelectTab = { index -> selectTab(index) },
+                            onToggleAutoLottery = { enabled -> toggleAutoLottery(enabled) },
+                            onDismissLottery = { dismissLotteryNotice() },
+                            onOpenAnnualReport = { openAnnualReport(forceRefresh = false) },
+                            onOpenAnnualReportYear = { yr -> openAnnualReport(forceRefresh = false, year = yr) },
+                            listContentPadding = WindowInsets.navigationBars
+                                .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                .asPaddingValues(),
+                        )
+                        AnimatedVisibility(
+                            visible = annualUi.visible,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            AnnualReportStoryOverlay(
+                                state = annualUi,
+                                onClose = { closeAnnualReport() },
+                                onRetry = { openAnnualReport(forceRefresh = false) },
+                                onRegenerate = { openAnnualReport(forceRefresh = true) },
+                                onUseFallbackCache = { useFallbackAnnualCache() },
+                                onShareConfirmed = { opts, pal -> exportAnnualCard(opts, pal, PendingExportAction.SHARE) },
+                                onSaveImage = { opts, pal -> exportAnnualCard(opts, pal, PendingExportAction.SAVE) },
+                                onClearExportError = { clearAnnualExportError() },
+                                onRequestDetails = { loadAnnualDetails() },
+                                onExportCsv = { requestExportAnnualCsv() },
+                                onUpdateModuleConfig = { cfg -> updateAnnualModuleConfig(cfg) },
+                            )
+                        }
+                    }
                 }
             }
         }
 
         loadAll()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ANNUAL_REPORT, false) == true && SessionManager.isLoggedIn(this)) {
+            val extraYear = intent.getIntExtra(EXTRA_ANNUAL_REPORT_YEAR, 0)
+            val targetYear = if (extraYear in 2015..2100) extraYear else currentAnnualYear
+            openAnnualReport(forceRefresh = false, year = targetYear)
+        }
     }
 
     override fun onDestroy() {
@@ -190,10 +385,12 @@ class CloudEditorActivity : BaseActivity() {
         couiNavigationEvents = null
         loadSeq++
         rankSeq++
+        annualSeq++
         profileToken?.cancel()
         rankToken?.cancel()
         lotteryToken?.cancel()
         flowToken?.cancel()
+        annualToken?.cancel()
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -688,6 +885,235 @@ class CloudEditorActivity : BaseActivity() {
         ui = ui.copy(lotteryMessage = null, lotteryNoticeAt = 0L)
     }
 
+    // ------------------------------------------------------------------
+    // 2026 年度共建报告（Cloud Editor Wrapped）
+    // ------------------------------------------------------------------
+
+    private fun openAnnualReport(forceRefresh: Boolean, year: Int = currentAnnualYear) {
+        if (!SessionManager.isLoggedIn(this)) {
+            openLogin()
+            return
+        }
+        val userId = SessionManager.userId(this)
+        val fallbackName = SessionManager.nickname(this)
+        currentAnnualYear = year
+        val reportZone = annualRepo.resolveLockedZone(userId, year)
+        val cachedForAccount = annualUi.snapshot?.takeIf { it.userId == userId && it.year == year }
+        annualToken?.cancel()
+        val token = Http.CancelToken()
+        annualToken = token
+        val seq = ++annualSeq
+        val seedProfile = ui.profile
+        val seedFlow = ui.pointFlow
+        val savedConfig = annualRepo.loadModuleConfig(userId, year)
+
+        annualUi = annualUi.copy(
+            visible = true,
+            targetYear = year,
+            loading = true,
+            progress = AnnualReportRepository.LoadProgress(
+                AnnualReportRepository.LoadProgress.Stage.CHECKING_CACHE,
+            ),
+            snapshot = if (forceRefresh) cachedForAccount else (cachedForAccount ?: annualRepo.peekCached(userId, year, reportZone)),
+            details = if (forceRefresh) null else annualUi.details?.takeIf { it.userId == userId && it.year == year },
+            moduleConfig = savedConfig,
+            error = null,
+            exportError = null,
+        )
+
+        ioExecutor.execute {
+            val result = annualRepo.loadReport(
+                userId = userId,
+                fallbackNickname = fallbackName,
+                year = year,
+                zoneId = reportZone,
+                forceRefresh = forceRefresh,
+                seedProfile = seedProfile,
+                seedPointFlow = seedFlow,
+                token = token,
+                onProgress = { progress ->
+                    runOnUiThread {
+                        if (seq == annualSeq && !isFinishing && !isDestroyed) {
+                            annualUi = annualUi.copy(progress = progress)
+                        }
+                    }
+                },
+            )
+            runOnUiThread {
+                if (seq != annualSeq || isFinishing || isDestroyed) {
+                    return@runOnUiThread
+                }
+                annualToken = null
+                when (result) {
+                    is AnnualReportRepository.LoadResult.Success -> {
+                        annualUi = annualUi.copy(
+                            loading = false,
+                            snapshot = result.snapshot,
+                            fromCache = result.fromCache,
+                            error = null,
+                            fallbackCache = result.snapshot,
+                        )
+                    }
+
+                    is AnnualReportRepository.LoadResult.Failure -> {
+                        annualUi = annualUi.copy(
+                            loading = false,
+                            error = result.message,
+                            fallbackCache = result.fallbackCache ?: annualUi.snapshot,
+                        )
+                        if (annualUi.snapshot != null) {
+                            Feedback.showLong(this, result.message)
+                        }
+                    }
+
+                    AnnualReportRepository.LoadResult.Cancelled -> {
+                        annualUi = annualUi.copy(loading = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeAnnualReport() {
+        annualSeq++
+        annualToken?.cancel()
+        annualToken = null
+        annualUi = annualUi.copy(
+            visible = false,
+            loading = false,
+            exporting = false,
+            exportError = null,
+        )
+    }
+
+    private fun useFallbackAnnualCache() {
+        val fallback = annualUi.fallbackCache ?: return
+        annualUi = annualUi.copy(snapshot = fallback, error = null, fromCache = true)
+    }
+
+    private fun clearAnnualExportError() {
+        if (annualUi.exportError != null) {
+            annualUi = annualUi.copy(exportError = null, lastFailedAction = null)
+        }
+    }
+
+    /** 持久化用户自定义年报模块编排配置（按 userId + year 严格隔离，即时生效不重复联网）。 */
+    private fun updateAnnualModuleConfig(config: AnnualReportModuleConfig) {
+        val normalized = config.normalized()
+        annualUi = annualUi.copy(moduleConfig = normalized)
+        ioExecutor.execute {
+            annualRepo.saveModuleConfig(normalized)
+        }
+    }
+
+    /** 按需在后台读取账号隔离的轻量明细索引（供图表钻取、数据详情模式与 CSV 导出）。 */
+    private fun loadAnnualDetails() {
+        val snap = annualUi.snapshot ?: return
+        if (annualUi.detailsLoading) return
+        if (annualUi.details?.let { it.userId == snap.userId && it.year == snap.year && it.zoneId == snap.zoneId } == true) {
+            return
+        }
+        annualUi = annualUi.copy(detailsLoading = true)
+        val zone = runCatching { java.time.ZoneId.of(snap.zoneId) }
+            .getOrDefault(java.time.ZoneId.systemDefault())
+        ioExecutor.execute {
+            val loaded = annualRepo.loadDetails(snap.userId, snap.year, zone)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                annualUi = annualUi.copy(
+                    detailsLoading = false,
+                    details = loaded,
+                )
+            }
+        }
+    }
+
+    /** 发起隐私安全的年度贡献明细 CSV 导出（通过系统 SAF 文档选择器，零额外权限）。 */
+    private fun requestExportAnnualCsv() {
+        val snap = annualUi.snapshot ?: return
+        if (annualUi.exportingCsv) return
+        if (snap.totalContributions <= 0) {
+            Feedback.show(this, R.string.annual_report_csv_no_details)
+            return
+        }
+        saveCsvDocumentLauncher.launch(AnnualCsvExporter.suggestedFileName(snap.year))
+    }
+
+    private fun exportAnnualCard(
+        options: AnnualShareOptions,
+        palette: AnnualShareCardPalette,
+        action: PendingExportAction,
+    ) {
+        val snapshot = annualUi.snapshot ?: return
+        if (annualUi.exporting) return
+        annualUi = annualUi.copy(exporting = true, exportError = null, lastFailedAction = null)
+
+        ioExecutor.execute {
+            try {
+                val pngFiles = AnnualReportShareExporter.renderOrGetCachedPngs(
+                    cacheDir = AnnualReportRepository.cacheDir(this),
+                    snapshot = snapshot,
+                    palette = palette,
+                    options = options,
+                )
+                if (action == PendingExportAction.SHARE) {
+                    val chooser = AnnualReportShareExporter.buildMultiShareIntent(this, pngFiles, snapshot)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        annualUi = annualUi.copy(exporting = false)
+                        startActivity(chooser)
+                    }
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        pngFiles.forEachIndexed { idx, file ->
+                            AnnualReportShareExporter.saveToGalleryApi29Plus(
+                                context = this,
+                                pngFile = file,
+                                snapshot = snapshot,
+                                format = options.format,
+                                pageIndex = idx,
+                                pageCount = pngFiles.size,
+                            )
+                        }
+                        val count = pngFiles.size
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            annualUi = annualUi.copy(exporting = false)
+                            if (count > 1) {
+                                Feedback.show(this, getString(R.string.annual_report_saved_gallery_multi, count))
+                            } else {
+                                Feedback.show(this, R.string.annual_report_saved_gallery)
+                            }
+                        }
+                    } else {
+                        val activeFile = pngFiles.getOrElse(options.pageIndex) { pngFiles.first() }
+                        val suggested = AnnualReportShareExporter.suggestedFileName(
+                            snapshot,
+                            options.format,
+                            options.pageIndex,
+                            pngFiles.size,
+                        )
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            annualUi = annualUi.copy(exporting = false)
+                            pendingSafPng = activeFile
+                            saveCardDocumentLauncher.launch(suggested)
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    annualUi = annualUi.copy(
+                        exporting = false,
+                        exportError = t.message ?: getString(R.string.login_err_unknown),
+                        lastFailedAction = action,
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * 跨 Activity 生命周期的轻量快照。
      *
@@ -697,5 +1123,10 @@ class CloudEditorActivity : BaseActivity() {
     private object Cache {
         @Volatile
         var ui: CloudEditorUi? = null
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ANNUAL_REPORT = "open_annual_report"
+        const val EXTRA_ANNUAL_REPORT_YEAR = "annual_report_year"
     }
 }

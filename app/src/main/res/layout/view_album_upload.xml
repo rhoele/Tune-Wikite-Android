@@ -14,6 +14,7 @@
     android:overScrollMode="always">
 
     <com.auramusic.wiki.classic.MaxWidthLinearLayout
+        android:id="@+id/au_root_col"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
@@ -570,6 +571,7 @@
 
         <!-- ============ 歌曲列表 ============ -->
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/card_au_songs"
             style="?attr/materialCardViewFilledStyle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

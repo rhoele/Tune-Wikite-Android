@@ -13,6 +13,7 @@ public class QueryHistoryStore {
 
     private static final String PREFS_NAME = "public_wiki_queries";
     private static final String KEY_ENTRIES = "entries";
+    private static final String KEY_ACTIVE_CLEARED = "active_cleared";
 
     private final SharedPreferences sp;
 
@@ -28,7 +29,19 @@ public class QueryHistoryStore {
     /** 追加一条记录（同 ID 去重并上浮到最近） */
     public void push(QueryHistory.Entry entry) {
         List<QueryHistory.Entry> next = QueryHistory.push(load(), entry);
-        sp.edit().putString(KEY_ENTRIES, QueryHistory.toJson(next)).apply();
+        sp.edit()
+                .putString(KEY_ENTRIES, QueryHistory.toJson(next))
+                .putBoolean(KEY_ACTIVE_CLEARED, false)
+                .apply();
+    }
+
+    /** 用户是否主动清空了当前展示的百科结果（保留历史列表，仅阻止冷启动自动弹回旧结果）。 */
+    public boolean isActiveCleared() {
+        return sp.getBoolean(KEY_ACTIVE_CLEARED, false);
+    }
+
+    public void setActiveCleared(boolean cleared) {
+        sp.edit().putBoolean(KEY_ACTIVE_CLEARED, cleared).apply();
     }
 
     /** 最近一次查询，无历史返回 null */

@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 只暴露应用内更新下载的 APK 目录，其余私有目录不对外开放 -->
+<!-- 只暴露应用内更新 APK（update/）与年度报告分享卡片缓存（annual_report/），其余私有目录不对外开放 -->
 <paths>
     <cache-path
         name="update"
         path="update/" />
+    <cache-path
+        name="annual_report"
+        path="annual_report/" />
 </paths>

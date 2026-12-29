@@ -78,6 +78,7 @@ public class WhitelistActivity extends BaseActivity {
 
         buildRules(groupRules);
         buildWarnings(groupWarnings);
+        SettingsTwoPaneHelper.applyTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(findViewById(android.R.id.content)), 1140, 4);
         loadCounts();
     }
 

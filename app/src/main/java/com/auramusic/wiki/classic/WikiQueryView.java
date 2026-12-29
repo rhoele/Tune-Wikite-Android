@@ -8,13 +8,17 @@ import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.view.inputmethod.EditorInfo;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+import androidx.core.widget.NestedScrollView;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
@@ -53,6 +57,9 @@ public class WikiQueryView extends LinearLayout {
 
     // 状态区
     private View contentScroll;
+    private View leftPaneScroll;
+    private View headerCard;
+    private boolean twoPaneMode;
     @Nullable
     private Runnable contentScrollListener;
     private View stateLoading;
@@ -102,12 +109,104 @@ public class WikiQueryView extends LinearLayout {
      * 内部的滚动容器（{@code clipToPadding=false}），保证最后一条能完整滚出底栏之上，
      * 同时内容仍可从半透明底栏下穿过。
      */
+    /** 复点当前导航项回顶（左右双栏同步回顶，对齐 COUI F-10）。 */
+    public void scrollToTop() {
+        smoothScrollViewToTop(contentScroll);
+        smoothScrollViewToTop(leftPaneScroll);
+    }
+
+    private static void smoothScrollViewToTop(@Nullable View scroll) {
+        if (scroll instanceof NestedScrollView) {
+            ((NestedScrollView) scroll).smoothScrollTo(0, 0);
+        } else if (scroll instanceof ScrollView) {
+            ((ScrollView) scroll).smoothScrollTo(0, 0);
+        } else if (scroll != null) {
+            scroll.scrollTo(0, 0);
+        }
+    }
+
     public void setBottomInset(int px) {
-        if (contentScroll == null) {
+        int safe = Math.max(0, px);
+        if (contentScroll != null) {
+            contentScroll.setPadding(contentScroll.getPaddingLeft(), contentScroll.getPaddingTop(),
+                    contentScroll.getPaddingRight(), safe);
+        }
+        if (leftPaneScroll != null) {
+            leftPaneScroll.setPadding(leftPaneScroll.getPaddingLeft(), leftPaneScroll.getPaddingTop(),
+                    leftPaneScroll.getPaddingRight(), safe);
+        }
+    }
+
+    /**
+     * 宽屏 / 横屏下将百科页重组为 Supporting Pane 左右双栏：
+     * 左栏（320–380dp 独立滚动）承载搜索框、紧凑操作按钮与歌曲封面概览卡；
+     * 右栏（剩余宽度独立滚动）承载 2 列歌曲资料网格、创作信息与贡献记录。
+     * 手机竖屏（< 720dp）保持原单列布局零改动。
+     */
+    private void applyCompactLandscapeHeaderIfNeeded(Context context) {
+        int wDp = WindowLayoutMetrics.screenWidthDp(context);
+        int hDp = WindowLayoutMetrics.screenHeightDp(context);
+        headerCard = findViewById(R.id.header_card);
+        if (!WindowLayoutMetrics.useTwoPane(wDp, hDp)) {
             return;
         }
-        contentScroll.setPadding(contentScroll.getPaddingLeft(), contentScroll.getPaddingTop(),
-                contentScroll.getPaddingRight(), Math.max(0, px));
+        View searchHeader = findViewById(R.id.wiki_search_header);
+        if (searchHeader == null || !(searchHeader.getParent() instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup xmlRoot = (ViewGroup) searchHeader.getParent();
+        if (!(xmlRoot instanceof LinearLayout) || xmlRoot.getChildCount() < 2) {
+            return;
+        }
+        View stateHost = xmlRoot.getChildAt(1);
+        float d = context.getResources().getDisplayMetrics().density;
+        int contentWDp = WindowLayoutMetrics.useNavigationRail(wDp, hDp) ? Math.max(480, wDp - WindowLayoutMetrics.NAV_RAIL_WIDTH_DP) : wDp;
+        int leftWidthPx = Math.round(WindowLayoutMetrics.wikiTwoPaneLeftWidthDp(contentWDp) * d);
+
+        // 重排为左右双栏
+        ((LinearLayout) xmlRoot).setOrientation(HORIZONTAL);
+        xmlRoot.removeView(searchHeader);
+
+        androidx.core.widget.NestedScrollView leftScroll = new androidx.core.widget.NestedScrollView(context);
+        leftScroll.setClipToPadding(false);
+        leftScroll.setOverScrollMode(OVER_SCROLL_ALWAYS);
+        LinearLayout leftCol = new LinearLayout(context);
+        leftCol.setOrientation(VERTICAL);
+        leftCol.setPadding(0, 0, 0, Math.round(24f * d));
+        leftScroll.addView(leftCol, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        leftCol.addView(searchHeader, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        if (headerCard != null && headerCard.getParent() instanceof ViewGroup) {
+            ((ViewGroup) headerCard.getParent()).removeView(headerCard);
+            LinearLayout.LayoutParams hcLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            int hm = getResources().getDimensionPixelSize(R.dimen.screen_horizontal_margin);
+            hcLp.setMarginStart(hm);
+            hcLp.setMarginEnd(hm);
+            hcLp.topMargin = Math.round(8f * d);
+            headerCard.setVisibility(GONE);
+            leftCol.addView(headerCard, hcLp);
+            int compactPadH = Math.round(14f * d);
+            for (int btnId : new int[]{R.id.btn_open_song, R.id.btn_copy_json, R.id.btn_refresh, R.id.btn_query_other}) {
+                View btn = headerCard.findViewById(btnId);
+                if (btn != null) {
+                    btn.setPadding(compactPadH, btn.getPaddingTop(), compactPadH, btn.getPaddingBottom());
+                }
+            }
+        }
+
+        View divider = new View(context);
+        divider.setBackgroundColor(com.google.android.material.color.MaterialColors.getColor(
+                divider, com.google.android.material.R.attr.colorOutlineVariant));
+
+        xmlRoot.addView(leftScroll, 0, new LinearLayout.LayoutParams(leftWidthPx, LayoutParams.MATCH_PARENT));
+        xmlRoot.addView(divider, 1, new LinearLayout.LayoutParams(Math.max(1, Math.round(d)), LayoutParams.MATCH_PARENT));
+        stateHost.setLayoutParams(new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+
+        leftPaneScroll = leftScroll;
+        twoPaneMode = true;
     }
 
     private void init(Context context) {
@@ -121,6 +220,7 @@ public class WikiQueryView extends LinearLayout {
         etQuery = findViewById(R.id.et_query);
         btnQuery = findViewById(R.id.btn_query);
         btnPaste = findViewById(R.id.btn_paste);
+        applyCompactLandscapeHeaderIfNeeded(context);
 
         contentScroll = findViewById(R.id.content_scroll);
         // 内容不足一屏时同样允许超限回弹，与「我的贡献」页保持一致的滚动手感
@@ -168,7 +268,11 @@ public class WikiQueryView extends LinearLayout {
         });
         findViewById(R.id.btn_query_other).setOnClickListener(v -> {
             HapticsManager.tap(v);
+            current = null;
+            currentSongId = -1L;
+            lastInput = "";
             etQuery.setText("");
+            historyStore.setActiveCleared(true);
             showEmptyState();
         });
 
@@ -243,6 +347,9 @@ public class WikiQueryView extends LinearLayout {
 
     /** 恢复上次查询（启动时调用）；返回是否命中了历史 */
     public boolean restoreLastQuery() {
+        if (historyStore.isActiveCleared()) {
+            return false;
+        }
         QueryHistory.Entry last = historyStore.last();
         if (last == null) {
             return false;
@@ -458,16 +565,25 @@ public class WikiQueryView extends LinearLayout {
 
         sectionsContainer.removeAllViews();
 
-        // ① 歌曲资料
+        // ① 歌曲资料（宽屏双栏下改为 2 列短字段网格，消除大片空白长行）
         LinearLayout info = addSection(getContext().getString(R.string.section_song_info), 0);
-        addField(info, R.string.field_language,
-                firstNonEmpty(w.language, w.lang));
-        addField(info, R.string.field_bpm, w.bpm);
-        addField(info, R.string.field_duration, w.duration);
-        addField(info, R.string.field_release_date, w.releaseDate);
-        addField(info, R.string.field_release_version, w.releaseVersion);
-        addField(info, R.string.field_cover_type, w.coverType);
-        addField(info, R.string.field_trans_name, w.transName);
+        if (twoPaneMode) {
+            addFieldPair(info, R.string.field_language, firstNonEmpty(w.language, w.lang),
+                    R.string.field_bpm, w.bpm);
+            addFieldPair(info, R.string.field_duration, w.duration,
+                    R.string.field_release_date, w.releaseDate);
+            addFieldPair(info, R.string.field_release_version, w.releaseVersion,
+                    R.string.field_cover_type, w.coverType);
+            addField(info, R.string.field_trans_name, w.transName);
+        } else {
+            addField(info, R.string.field_language, firstNonEmpty(w.language, w.lang));
+            addField(info, R.string.field_bpm, w.bpm);
+            addField(info, R.string.field_duration, w.duration);
+            addField(info, R.string.field_release_date, w.releaseDate);
+            addField(info, R.string.field_release_version, w.releaseVersion);
+            addField(info, R.string.field_cover_type, w.coverType);
+            addField(info, R.string.field_trans_name, w.transName);
+        }
 
         // ② 创作信息
         LinearLayout creative = addSection(getContext().getString(R.string.section_creative), 0);
@@ -555,6 +671,45 @@ public class WikiQueryView extends LinearLayout {
 
     private void addField(LinearLayout container, int labelRes, String value) {
         addClickableField(container, getContext().getString(labelRes), value, null, false);
+    }
+
+    private void addFieldPair(LinearLayout container, int label1, String val1, int label2, String val2) {
+        Context ctx = getContext();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        int wDp = WindowLayoutMetrics.screenWidthDp(ctx);
+        int hDp = WindowLayoutMetrics.screenHeightDp(ctx);
+        int contentWDp = WindowLayoutMetrics.useNavigationRail(wDp, hDp) ? Math.max(480, wDp - WindowLayoutMetrics.NAV_RAIL_WIDTH_DP) : wDp;
+        int rightPaneWDp = Math.max(240, contentWDp - WindowLayoutMetrics.wikiTwoPaneLeftWidthDp(contentWDp) - 48);
+        float fontScale = ctx.getResources().getConfiguration().fontScale;
+        if (WindowLayoutMetrics.shouldStackWikiFieldPair(rightPaneWDp, fontScale)) {
+            addClickableField(container, ctx.getString(label1), val1, null, false);
+            addClickableField(container, ctx.getString(label2), val2, null, false);
+            return;
+        }
+        int halfDp = Math.max(120, (rightPaneWDp - 12) / 2);
+        int labelPx = Math.round(WindowLayoutMetrics.wikiFieldLabelWidthDp(halfDp) * d);
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(HORIZONTAL);
+        LinearLayout left = new LinearLayout(ctx);
+        left.setOrientation(VERTICAL);
+        LinearLayout right = new LinearLayout(ctx);
+        right.setOrientation(VERTICAL);
+        addClickableField(left, ctx.getString(label1), val1, null, false);
+        addClickableField(right, ctx.getString(label2), val2, null, false);
+        applyFieldLabelWidth(left, labelPx);
+        applyFieldLabelWidth(right, labelPx);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        lLp.setMarginEnd(Math.round(12f * d));
+        row.addView(left, lLp);
+        row.addView(right, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        container.addView(row);
+    }
+
+    private static void applyFieldLabelWidth(ViewGroup parent, int widthPx) {
+        View label = parent.findViewById(R.id.tv_field_label);
+        if (label != null && label.getLayoutParams() != null) {
+            label.getLayoutParams().width = widthPx;
+        }
     }
 
     private void addClickableField(LinearLayout container, String label, String value,
@@ -648,6 +803,9 @@ public class WikiQueryView extends LinearLayout {
     private void switchState(int state) {
         currentStateTag = state;
         contentScroll.setVisibility(state == STATE_CONTENT ? VISIBLE : GONE);
+        if (twoPaneMode && headerCard != null) {
+            headerCard.setVisibility(state == STATE_CONTENT ? VISIBLE : GONE);
+        }
         stateLoading.setVisibility(state == STATE_LOADING ? VISIBLE : GONE);
         stateEmpty.setVisibility(state == STATE_EMPTY ? VISIBLE : GONE);
         stateError.setVisibility(state == STATE_ERROR ? VISIBLE : GONE);
@@ -714,7 +872,7 @@ public class WikiQueryView extends LinearLayout {
             chip.setEnsureMinTouchTargetSize(true);
             chip.setOnClickListener(v -> {
                 HapticsManager.tap(v);
-                submit(e.displayTitle());
+                selectHistoryEntry(e);
             });
             historyContainer.addView(chip);
         }
@@ -742,18 +900,61 @@ public class WikiQueryView extends LinearLayout {
         }
     }
 
+    /** 点选查询历史：统一对齐 COUI 优先离线解析缓存 JSON 瞬时还原并置顶，失效再联网。 */
+    private void selectHistoryEntry(QueryHistory.Entry e) {
+        if (e == null) return;
+        String title = e.displayTitle();
+        etQuery.setText(title);
+        lastInput = title;
+        SongWiki cached = parseValidCachedWiki(e.json);
+        if (cached != null) {
+            cancelInflight();
+            generation++;
+            current = cached;
+            currentSongId = cached.songId > 0 ? cached.songId : e.id;
+            historyStore.push(new QueryHistory.Entry(e.input, currentSongId, e.json, e.scrollY));
+            render(cached);
+            if (contentScroll instanceof androidx.core.widget.NestedScrollView && e.scrollY > 0) {
+                final int y = e.scrollY;
+                ((androidx.core.widget.NestedScrollView) contentScroll).post(
+                        () -> ((androidx.core.widget.NestedScrollView) contentScroll).scrollTo(0, y));
+            }
+            return;
+        }
+        submit(e.id > 0 ? String.valueOf(e.id) : title);
+    }
+
+    @Nullable
+    static SongWiki parseValidCachedWiki(@Nullable String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return SongWiki.fromJson(rawJson);
+        } catch (WikiException ignored) {
+            return null;
+        }
+    }
+
+    static boolean isCopyableJson(@Nullable String rawJson) {
+        return parseValidCachedWiki(rawJson) != null;
+    }
+
     private void copyJson() {
-        if (current == null || TextUtils.isEmpty(current.rawJson)) {
+        String raw = current == null ? null : current.rawJson;
+        if (!isCopyableJson(raw)) {
+            Feedback.show(this, R.string.wiki_failed);
             return;
         }
         try {
             ClipboardManager cm = (ClipboardManager) getContext()
                     .getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) {
+                Feedback.show(this, R.string.wiki_failed);
                 return;
             }
             cm.setPrimaryClip(ClipData.newPlainText(
-                    getContext().getString(R.string.wiki_clip_label), current.rawJson));
+                    getContext().getString(R.string.wiki_clip_label), raw));
             Feedback.show(this, R.string.wiki_clip_copied);
         } catch (Exception e) {
             Feedback.show(this, R.string.wiki_failed);

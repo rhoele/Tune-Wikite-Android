@@ -714,6 +714,108 @@ public final class MusicApiClient {
     // 歌单
     // ------------------------------------------------------------------
 
+    /** 歌单名称最大长度（网易云新建歌单限制）。 */
+    public static final int MAX_PLAYLIST_NAME_LENGTH = 40;
+
+    /**
+     * 规整并校验新建歌单名称（纯函数，双 UI 与单测共用）。
+     *
+     * @throws WikiException 名称为空或超过 {@value #MAX_PLAYLIST_NAME_LENGTH} 字时抛出
+     */
+    public static String normalizeCreatePlaylistName(@Nullable String raw) throws WikiException {
+        String trimmed = raw == null ? "" : raw.trim();
+        if (trimmed.isEmpty()) {
+            throw new WikiException(WikiException.Kind.EMPTY, "请输入歌单名称");
+        }
+        if (trimmed.length() > MAX_PLAYLIST_NAME_LENGTH) {
+            throw new WikiException(WikiException.Kind.EMPTY,
+                    "歌单名称不能超过 " + MAX_PLAYLIST_NAME_LENGTH + " 字（当前 "
+                            + trimmed.length() + " 字）");
+        }
+        return trimmed;
+    }
+
+    /**
+     * 解析 {@code /api/playlist/create} 返回的新建歌单响应（纯函数，便于单测验证）。
+     *
+     * <p>兼容完整 {@code playlist} 对象以及仅返回顶层 {@code id} 的精简响应。
+     */
+    public static Playlist parseCreatedPlaylist(@Nullable JSONObject root,
+                                                @Nullable String fallbackName,
+                                                long currentUid) throws WikiException {
+        ensureOk(root, "创建歌单");
+        JSONObject playlistObj = root.optJSONObject("playlist");
+        long id = playlistObj == null ? 0L : playlistObj.optLong("id", 0L);
+        if (id <= 0L) {
+            id = root.optLong("id", 0L);
+        }
+        if (id <= 0L) {
+            throw new WikiException(WikiException.Kind.BAD_JSON, "创建歌单失败：服务端未返回歌单 ID");
+        }
+        String safeFallback = fallbackName == null ? "" : fallbackName.trim();
+        if (playlistObj != null) {
+            Playlist parsed = parsePlaylistItem(playlistObj, currentUid);
+            long fallbackTime = playlistObj.optLong("createTime", 0L);
+            if (parsed != null) {
+                long creatorUid = parsed.creatorUserId > 0L
+                        ? parsed.creatorUserId : Math.max(0L, currentUid);
+                long updateTime = parsed.updateTime > 0L ? parsed.updateTime : fallbackTime;
+                if (creatorUid == parsed.creatorUserId && updateTime == parsed.updateTime) {
+                    return parsed;
+                }
+                return new Playlist(parsed.id, parsed.name, parsed.trackCount, parsed.coverUrl,
+                        parsed.trackUpdateTime, updateTime, parsed.subscribed, parsed.specialType,
+                        creatorUid, parsed.creatorName, parsed.shared, parsed.collaborator);
+            }
+            String objName = playlistObj.optString("name", "").trim();
+            if ("null".equalsIgnoreCase(objName) || objName.isEmpty()) {
+                objName = safeFallback;
+            }
+            long updateTime = playlistObj.optLong("updateTime", fallbackTime);
+            long trackUpdateTime = playlistObj.optLong("trackUpdateTime", 0L);
+            return new Playlist(
+                    id,
+                    objName,
+                    Math.max(0, playlistObj.optInt("trackCount", 0)),
+                    secureCdnUrl(playlistObj.optString("coverImgUrl", "")),
+                    trackUpdateTime,
+                    updateTime,
+                    false,
+                    playlistObj.optInt("specialType", 0),
+                    Math.max(0L, currentUid),
+                    "",
+                    false,
+                    false
+            );
+        }
+        return new Playlist(id, safeFallback, 0, "", 0L, 0L, false, 0,
+                Math.max(0L, currentUid), "", false, false);
+    }
+
+    /**
+     * 新建用户歌单（{@code /api/playlist/create}，双 UI 共用）。
+     *
+     * @param name      歌单名称（自动去首尾空白并校验非空与长度）
+     * @param isPrivate 是否为仅自己可见的私密歌单（{@code privacy="10"}；公开为 {@code "0"}）
+     */
+    public static Playlist createPlaylist(Context context, String name, boolean isPrivate,
+                                          Http.CancelToken token) throws WikiException {
+        requireCredential(context);
+        String cleanName = normalizeCreatePlaylistName(name);
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("name", cleanName);
+            payload.put("privacy", isPrivate ? "10" : "0");
+            payload.put("type", "NORMAL");
+        } catch (Exception ignored) {
+            // 字段名固定且都是字符串，不会失败
+        }
+        JSONObject root = NetEaseWeApi.post("/api/playlist/create", payload,
+                WikiPrefs.cookie(context), token);
+        ensureOk(root, "创建歌单");
+        return parseCreatedPlaylist(root, cleanName, SessionManager.userId(context));
+    }
+
     /** 用户自建 / 收藏的歌单列表。 */
     public static List<Playlist> fetchPlaylists(Context context, long uid, Http.CancelToken token)
             throws WikiException {

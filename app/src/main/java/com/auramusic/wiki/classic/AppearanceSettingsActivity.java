@@ -198,6 +198,7 @@ public class AppearanceSettingsActivity extends BaseActivity {
         binding = false;
 
         updateExperienceEnabledState();
+        SettingsTwoPaneHelper.applyWeightedTwoColumn(this, SettingsTwoPaneHelper.findMaxWidthContainer(scrollView), 1180, 3, 0.48f, 0.52f);
         restoreScroll(savedInstanceState);
     }
 
@@ -584,12 +585,15 @@ public class AppearanceSettingsActivity extends BaseActivity {
         // ---------- 界面风格（原版 / COUI） ----------
         // 切换至 COUI 时直接清空旧任务栈并启动真正的 Compose COUI 主界面（与 COUI 切回原版对称）
         LinearLayout uiStyle = findViewById(R.id.list_ui_style);
-        SettingsRows.addOptionRow(getLayoutInflater(), uiStyle,
+        View rowUiStyle = SettingsRows.addOptionRow(getLayoutInflater(), uiStyle,
                 R.string.appearance_ui_style, R.string.appearance_ui_style_desc,
                 () -> getString(AppearanceManager.uiStyleLabelRes(
                         AppearanceManager.uiStyle(this))),
                 this::pickUiStyle,
                 R.drawable.ic_style_coui, Md3ListItemView.TILE_PRIMARY, asCards);
+        if (rowUiStyle instanceof Md3ListItemView) {
+            ((Md3ListItemView) rowUiStyle).setSupportingMultiline(4);
+        }
         applyRowHostStyle(uiStyle, asCards);
         if (asCards) {
             SettingsRows.applyGroupedCorners(uiStyle);
@@ -685,19 +689,10 @@ public class AppearanceSettingsActivity extends BaseActivity {
             if (coui == AppearanceManager.isCoui(this)) {
                 return;
             }
-            AppearanceManager.setUiStyle(this, coui
-                    ? AppearanceManager.UI_STYLE_COUI
-                    : AppearanceManager.UI_STYLE_CLASSIC);
-            if (coui) {
-                Intent toCoui = new Intent(this,
-                        com.auramusic.wiki.classic.coui.CouiMainActivity.class);
-                toCoui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                startActivity(toCoui);
-                finish();
-                return;
-            }
-            toastApplied();
-            reloadSelf();
+            UiSwitchCoordinator.requestSwitchClassic(
+                    this,
+                    coui ? AppearanceManager.UI_STYLE_COUI : AppearanceManager.UI_STYLE_CLASSIC,
+                    null);
         });
     }
 

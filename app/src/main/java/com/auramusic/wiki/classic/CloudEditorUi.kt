@@ -289,6 +289,8 @@ fun CloudEditorScreen(
     onSelectTab: (Int) -> Unit,
     onToggleAutoLottery: (Boolean) -> Unit,
     onDismissLottery: () -> Unit,
+    onOpenAnnualReport: () -> Unit = {},
+    onOpenAnnualReportYear: (Int) -> Unit = { onOpenAnnualReport() },
     modifier: Modifier = Modifier,
     listContentPadding: PaddingValues = PaddingValues(bottom = 28.dp),
     listModifier: Modifier = Modifier,
@@ -328,6 +330,12 @@ fun CloudEditorScreen(
                         onSign = onSign,
                         onClaimVip = onClaimVip,
                         onDrawLottery = onDrawLottery
+                    )
+                }
+                item(key = "annual-report-entry") {
+                    AnnualReportHubSection(
+                        userId = ui.myUserId,
+                        onOpenYear = onOpenAnnualReportYear,
                     )
                 }
                 item(key = "auto-lottery") {

@@ -58,6 +58,7 @@ fun CouiCoverThumb(
     corner: Dp = 16.dp,
     placeholderRes: Int = R.drawable.ic_album_muted,
     preloadedBitmap: ImageBitmap? = null,
+    contentDescription: String? = null,
 ) {
     val shape = when (corner) {
         12.dp -> CoverCorner12Shape
@@ -67,7 +68,7 @@ fun CouiCoverThumb(
     if (preloadedBitmap != null) {
         Image(
             bitmap = preloadedBitmap,
-            contentDescription = null,
+            contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier.size(size).clip(shape),
         )
@@ -114,7 +115,7 @@ fun CouiCoverThumb(
         val imageBitmap = remember(current) { cachedImageBitmap(current) }
         Image(
             bitmap = imageBitmap,
-            contentDescription = null,
+            contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier.size(size).clip(shape),
         )

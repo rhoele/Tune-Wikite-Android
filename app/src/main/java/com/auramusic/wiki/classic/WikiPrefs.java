@@ -28,6 +28,14 @@ public final class WikiPrefs {
      * 换名后 {@code contains()} 为 false，首轮只播种不推送。
      */
     public static final String KEY_DONE_IDS = "audit_known_done_keys_v2";
+    public static final String KEY_LAST_AUDIT_AT = "audit_last_check_at_v1";
+    public static final String KEY_LAST_AUDIT_SOURCE = "audit_last_check_source_v1";
+    public static final String KEY_LAST_AUDIT_OK = "audit_last_check_ok_v1";
+    public static final String KEY_LAST_ALARM_EXACT = "audit_last_alarm_exact_v1";
+    /** 待提交的跨 UI 切换事务 JSON（目标 UI 初始化并恢复后提交清除，失败/杀进程后回滚） */
+    public static final String KEY_PENDING_UI_SWITCH = "ui_switch_pending_tx_v1";
+    /** 双 UI 共享的逻辑 Tab 标识（download / upload / wiki / contribute） */
+    public static final String KEY_LAST_LOGICAL_TAB = "ui_last_logical_tab_v1";
     /** 接口通道（{@link TransportMode} 的枚举名），与原 APK 的 {@code channel} 偏好一致 */
     public static final String KEY_TRANSPORT = "transport_channel";
     /** 「自动」模式下最近一次成功的通道，用于跳过注定失败的首跳 */
@@ -271,6 +279,56 @@ public final class WikiPrefs {
         // 上限收敛到设置页 Slider 的右端：旧版本允许 240–720 分钟，
         // 对这些历史配置按 120 分钟执行（否则界面显示与真实周期不一致）。
         return Math.min(MAX_INTERVAL_MINUTES, Math.max(MIN_INTERVAL_MINUTES, v));
+    }
+
+    public static void recordAuditCheck(Context context, String source, boolean ok) {
+        if (context == null) return;
+        get(context).edit()
+                .putLong(KEY_LAST_AUDIT_AT, System.currentTimeMillis())
+                .putString(KEY_LAST_AUDIT_SOURCE, source == null ? "" : source)
+                .putBoolean(KEY_LAST_AUDIT_OK, ok)
+                .apply();
+    }
+
+    public static long lastAuditCheckAt(Context context) {
+        return get(context).getLong(KEY_LAST_AUDIT_AT, 0L);
+    }
+
+    public static String lastAuditCheckSource(Context context) {
+        String s = get(context).getString(KEY_LAST_AUDIT_SOURCE, "");
+        return s == null ? "" : s;
+    }
+
+    public static boolean lastAuditCheckOk(Context context) {
+        return get(context).getBoolean(KEY_LAST_AUDIT_OK, false);
+    }
+
+    public static void setLastAlarmExact(Context context, boolean exact) {
+        if (context == null) return;
+        get(context).edit().putBoolean(KEY_LAST_ALARM_EXACT, exact).apply();
+    }
+
+    public static boolean lastAlarmExact(Context context) {
+        return get(context).getBoolean(KEY_LAST_ALARM_EXACT, false);
+    }
+
+    /** 读取上次停留的共享逻辑 Tab；首次安装、空值、损坏或未知版本统一回退到「歌曲百科」。 */
+    public static String lastLogicalTab(Context context) {
+        if (context == null) {
+            return UiSwitchCoordinator.TAB_WIKI;
+        }
+        return UiSwitchCoordinator.decodeLogicalTab(
+                get(context).getString(KEY_LAST_LOGICAL_TAB, null));
+    }
+
+    /** 持久化当前逻辑 Tab（带版本号，双 UI 共享同一键，不依赖各自底栏下标）。 */
+    public static void setLastLogicalTab(Context context, String tabId) {
+        if (context == null) {
+            return;
+        }
+        get(context).edit()
+                .putString(KEY_LAST_LOGICAL_TAB, UiSwitchCoordinator.encodeLogicalTab(tabId))
+                .apply();
     }
 
     /** 当前接口通道；未设置时与原 APK 一样回落到「自动」。 */

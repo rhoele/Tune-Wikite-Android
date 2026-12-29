@@ -24,6 +24,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 可选精确唤醒权限（Android 12+）：授权后以 setExactAndAllowWhileIdle 绕过 ColorOS 等系统对非精确闹钟 +3 天顺延，未授权自动降级尽力而为 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!--
       保活：申请加入系统电池优化白名单（Doze 豁免）
     -->
@@ -351,6 +354,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

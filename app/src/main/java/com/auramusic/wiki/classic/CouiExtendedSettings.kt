@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.auramusic.wiki.classic.coui.CouiActivity
 import com.auramusic.wiki.classic.coui.CouiPage
+import com.auramusic.wiki.classic.coui.CouiSettingsAdaptivePage
 import com.auramusic.wiki.classic.coui.clearFocusOnBlankTap
 import com.auramusic.wiki.classic.coui.couiSheetFadingEdges
 import com.auramusic.wiki.classic.coui.isWideWindow
@@ -99,11 +100,10 @@ private fun CouiDisplaySettingsScreen(onBack: () -> Unit) {
         stringResource(R.string.settings_search_layout_compact),
     )
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.display_title),
         onBack = onBack,
-        wide = isWideWindow(),
-    ) {
+        leftContent = {
         item(key = "disp_list") {
             PreferenceCategory(title = stringResource(R.string.settings_section_display))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -124,6 +124,8 @@ private fun CouiDisplaySettingsScreen(onBack: () -> Unit) {
             }
         }
 
+        },
+        rightContent = {
         item(key = "disp_cards") {
             PreferenceCategory(title = stringResource(R.string.settings_section_display_cards))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -196,7 +198,8 @@ private fun CouiDisplaySettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 // ======================================================================
@@ -229,6 +232,42 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
     var auditEnabled by remember(tick) { mutableStateOf(WikiPrefs.backgroundAuditEnabled(context)) }
     val loggedIn = remember(tick) { SessionManager.isLoggedIn(context) }
     val batteryIgnored = remember(tick) { KeepAliveHelper.isBatteryOptimizationIgnored(context) }
+    val exactAlarmAllowed = remember(tick) { KeepAliveHelper.canScheduleExactAlarms(context) }
+    var lastAlarmExact by remember(tick) { mutableStateOf(WikiPrefs.lastAlarmExact(context)) }
+    LaunchedEffect(tick, exactAlarmAllowed) {
+        if (AuditAlarmReceiver.shouldResyncExactAlarmMode(
+                exactAlarmAllowed,
+                WikiPrefs.lastAlarmExact(context),
+                WikiPrefs.backgroundAuditEnabled(context),
+                WikiPrefs.hasCookie(context),
+            )
+        ) {
+            AuditAlarmReceiver.schedule(context, true)
+            lastAlarmExact = WikiPrefs.lastAlarmExact(context)
+        }
+    }
+    val notifyEnabled = remember(tick) {
+        try {
+            androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        } catch (_: Exception) {
+            true
+        }
+    }
+    val lastCheckText = remember(tick, exactAlarmAllowed, lastAlarmExact) {
+        val at = WikiPrefs.lastAuditCheckAt(context)
+        if (at <= 0L) {
+            context.getString(R.string.settings_audit_last_check_never)
+        } else {
+            val timeStr = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                .format(java.util.Date(at))
+            val src = WikiPrefs.lastAuditCheckSource(context).ifEmpty { "后台轮询" }
+            val mode = context.getString(
+                if (lastAlarmExact) R.string.settings_audit_mode_exact
+                else R.string.settings_audit_mode_best_effort,
+            )
+            context.getString(R.string.settings_audit_last_check, timeStr, src, mode)
+        }
+    }
     var sliderMinutes by remember(tick) {
         mutableFloatStateOf(snapAuditInterval(WikiPrefs.pollingIntervalMinutes(context)).toFloat())
     }
@@ -240,10 +279,9 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
     val stepCount = ((WikiPrefs.MAX_INTERVAL_MINUTES - WikiPrefs.MIN_INTERVAL_MINUTES) /
         maxOf(1, WikiPrefs.INTERVAL_STEP_MINUTES) - 1).coerceAtLeast(0)
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.settings_group_audit),
         onBack = onBack,
-        wide = isWideWindow(),
         snackbarHostState = snackbarHostState,
         overlays = {
             val blur = panelBlur(MaterialBlurDefaults::dialog)
@@ -272,7 +310,7 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                 },
             )
         },
-    ) {
+        leftContent = {
         item(key = "audit_switch") {
             PreferenceCategory(title = stringResource(R.string.settings_section_experience_switches))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -294,6 +332,7 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 if (checked) {
                                     if (SessionManager.isLoggedIn(context)) {
                                         AuditPollingService.restart(context)
+                                        lastAlarmExact = WikiPrefs.lastAlarmExact(context)
                                     } else {
                                         coroutineScope.launch {
                                             snackbarHostState.showSnackbar(
@@ -331,6 +370,7 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                                         SessionManager.isLoggedIn(context)
                                     ) {
                                         AuditPollingService.restart(context)
+                                        lastAlarmExact = WikiPrefs.lastAlarmExact(context)
                                     }
                                     coroutineScope.launch {
                                         snackbarHostState.showSnackbar(
@@ -353,10 +393,18 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                         style = COUITheme.textStyles.bodyS,
                         color = colors.labelTertiary,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = lastCheckText,
+                        style = COUITheme.textStyles.bodyXS,
+                        color = colors.labelSecondary,
+                    )
                 }
             }
         }
 
+        },
+        rightContent = {
         item(key = "audit_keep_alive") {
             PreferenceCategory(title = stringResource(R.string.settings_section_keep_alive))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -383,7 +431,61 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                             },
                             onClick = {
                                 if (activity != null) {
-                                    KeepAliveHelper.requestIgnoreBatteryOptimizations(activity)
+                                    KeepAliveHelper.openBatteryOptimizationSettings(activity)
+                                }
+                            },
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = stringResource(R.string.settings_audit_notify_title),
+                            summary = stringResource(R.string.settings_audit_notify_desc),
+                            startAction = {
+                                ExtSettingsIcon(
+                                    R.drawable.ic_notifications,
+                                    if (notifyEnabled) colors.green else colors.error,
+                                )
+                            },
+                            endActions = {
+                                Text(
+                                    text = stringResource(
+                                        if (notifyEnabled) R.string.settings_audit_notify_on
+                                        else R.string.settings_audit_notify_off,
+                                    ),
+                                    style = COUITheme.textStyles.bodyM,
+                                    color = if (notifyEnabled) colors.green else colors.error,
+                                )
+                            },
+                            onClick = {
+                                if (activity != null) {
+                                    KeepAliveHelper.openNotificationSettings(activity)
+                                }
+                            },
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = stringResource(R.string.settings_exact_alarm_title),
+                            summary = stringResource(R.string.settings_exact_alarm_desc),
+                            startAction = {
+                                ExtSettingsIcon(
+                                    com.auramusic.wiki.classic.coui.CouiSemanticIcons.AuditSchedule,
+                                    if (exactAlarmAllowed) colors.green else colors.orange,
+                                )
+                            },
+                            endActions = {
+                                Text(
+                                    text = stringResource(
+                                        if (exactAlarmAllowed) R.string.settings_exact_alarm_yes
+                                        else R.string.settings_exact_alarm_no,
+                                    ),
+                                    style = COUITheme.textStyles.bodyM,
+                                    color = if (exactAlarmAllowed) colors.green else colors.orange,
+                                )
+                            },
+                            onClick = {
+                                if (activity != null) {
+                                    KeepAliveHelper.openExactAlarmSettings(activity)
                                 }
                             },
                         )
@@ -401,7 +503,7 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 )
                             },
                             onClick = {
-                                if (activity != null && !KeepAliveHelper.openAutoStartSettings(activity)) {
+                                if (activity == null || !KeepAliveHelper.openAutoStartSettings(activity)) {
                                     showAutoStartGuide = true
                                 }
                             },
@@ -417,7 +519,8 @@ private fun CouiAuditSettingsScreen(onBack: () -> Unit, tick: Int) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 private fun snapAuditInterval(minutes: Int): Int {
@@ -470,6 +573,33 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
     val albumComment = remember(tick, refresh) { WikiPrefs.fixedComment(context, true).orEmpty() }
     val songComment = remember(tick, refresh) { WikiPrefs.fixedComment(context, false).orEmpty() }
     var confirmFixedComment by remember(tick, refresh) { mutableStateOf(WikiPrefs.confirmFixedComment(context)) }
+    var queueBusy by remember { mutableStateOf(PlaylistManager.isBusy()) }
+    var actionableQueueCount by remember {
+        mutableIntStateOf(CollectionBatchStore.countActionableBatches(context))
+    }
+
+    LaunchedEffect(tick, refresh) {
+        queueBusy = PlaylistManager.isBusy()
+        actionableQueueCount = CollectionBatchStore.countActionableBatches(context)
+    }
+
+    DisposableEffect(context) {
+        val storeListener = CollectionBatchStore.Listener {
+            actionableQueueCount = CollectionBatchStore.countActionableBatches(context)
+        }
+        val busyListener = PlaylistManager.BusyListener { busy ->
+            queueBusy = busy
+            actionableQueueCount = CollectionBatchStore.countActionableBatches(context)
+        }
+        CollectionBatchStore.addListener(storeListener)
+        PlaylistManager.addBusyListener(busyListener)
+        queueBusy = PlaylistManager.isBusy()
+        actionableQueueCount = CollectionBatchStore.countActionableBatches(context)
+        onDispose {
+            CollectionBatchStore.removeListener(storeListener)
+            PlaylistManager.removeBusyListener(busyListener)
+        }
+    }
 
     val playlistModeLabels = listOf(
         stringResource(R.string.contrib_settings_playlist_fixed),
@@ -503,10 +633,9 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
         }
     }
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.contrib_settings_title),
         onBack = onBack,
-        wide = isWideWindow(),
         snackbarHostState = snackbarHostState,
         overlays = {
             val dialogBlur = panelBlur(MaterialBlurDefaults::dialog)
@@ -583,6 +712,8 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             color = colors.labelSecondary,
                         )
                         Spacer(Modifier.height(12.dp))
+                        val commentTrimLen = commentDraft.text.trim().length
+                        val commentOverLimit = commentTrimLen > MusicApiClient.MAX_COMMENT_LENGTH
                         CouiEmojiRectTextField(
                             value = commentDraft,
                             onValueChange = { commentDraft = it },
@@ -590,6 +721,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             cornerRadius = 16.dp,
                             modifier = Modifier.fillMaxWidth(),
                             label = stringResource(R.string.contrib_settings_comment_hint),
+                            isError = commentOverLimit,
                             minLines = if (showCommentEmojiPicker) 3 else 4,
                             maxLines = if (showCommentEmojiPicker) 5 else 8,
                             suppressSoftKeyboard = showCommentEmojiPicker,
@@ -606,9 +738,13 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.contrib_settings_comment_counter, commentDraft.text.length),
+                                text = if (commentOverLimit) {
+                                    "超出评论字数上限（$commentTrimLen/${MusicApiClient.MAX_COMMENT_LENGTH}）"
+                                } else {
+                                    "${stringResource(R.string.contrib_settings_comment_counter, commentTrimLen)} / ${MusicApiClient.MAX_COMMENT_LENGTH}"
+                                },
                                 style = COUITheme.textStyles.bodyXS,
-                                color = colors.labelTertiary,
+                                color = if (commentOverLimit) colors.error else colors.labelTertiary,
                                 modifier = Modifier.weight(1f),
                             )
                             CouiEmojiToggleChip(
@@ -683,10 +819,12 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                             small = true,
                             onClick = { editingCommentAlbum = null },
                         )
+                        val canSaveComment = commentDraft.text.trim().length <= MusicApiClient.MAX_COMMENT_LENGTH
                         PageActionButton(
                             text = stringResource(R.string.action_save),
                             kind = PageActionKind.Primary,
                             small = true,
+                            enabled = canSaveComment,
                             onClick = {
                                 val targetAlbum = lastEditingAlbum
                                 WikiPrefs.setFixedComment(context, targetAlbum, commentDraft.text.trim())
@@ -735,7 +873,7 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                 )
             }
         },
-    ) {
+        leftContent = {
         item(key = "cs_basic_gestures") {
             PreferenceCategory(title = stringResource(R.string.contrib_settings_section_actions))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -786,6 +924,8 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
             }
         }
 
+        },
+        rightContent = {
         item(key = "cs_playlist") {
             PreferenceCategory(title = stringResource(R.string.contrib_settings_section_playlist))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -828,6 +968,48 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                                 )
                             },
                             onClick = openFixedPlaylistPicker,
+                        )
+                    }
+                    item {
+                        val queueSummaryText = when {
+                            queueBusy -> stringResource(R.string.m2_settings_queue_summary_running)
+                            actionableQueueCount > 0 -> stringResource(
+                                R.string.m2_settings_queue_summary_actionable,
+                                actionableQueueCount,
+                            )
+                            else -> stringResource(R.string.m2_settings_queue_summary_idle)
+                        }
+                        val queueSummaryColor = when {
+                            queueBusy -> colors.primary
+                            actionableQueueCount > 0 -> colors.orange
+                            else -> colors.labelTertiary
+                        }
+                        ArrowPreference(
+                            title = stringResource(R.string.m2_settings_queue_title),
+                            summary = stringResource(R.string.m2_settings_queue_desc),
+                            startAction = {
+                                ExtSettingsIcon(
+                                    com.auramusic.wiki.classic.coui.CouiSemanticIcons.Tasks,
+                                    if (queueBusy) colors.primary
+                                    else if (actionableQueueCount > 0) colors.orange
+                                    else colors.azure,
+                                )
+                            },
+                            endActions = {
+                                Text(
+                                    text = queueSummaryText,
+                                    style = COUITheme.textStyles.bodyM,
+                                    color = queueSummaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 156.dp),
+                                )
+                            },
+                            onClick = {
+                                if (activity != null) {
+                                    CollectionQueueSheet.show(activity)
+                                }
+                            },
                         )
                     }
                 }
@@ -945,7 +1127,8 @@ private fun CouiContributionSettingsScreen(onBack: () -> Unit, tick: Int) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 @Composable
@@ -1073,11 +1256,10 @@ private fun CouiWhitelistScreen(onBack: () -> Unit) {
         )
     }
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.whitelist_title),
         onBack = onBack,
-        wide = isWideWindow(),
-    ) {
+        leftContent = {
         item(key = "wl_plans") {
             PreferenceCategory(title = stringResource(R.string.whitelist_plan_title))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -1157,6 +1339,8 @@ private fun CouiWhitelistScreen(onBack: () -> Unit) {
             }
         }
 
+        },
+        rightContent = {
         item(key = "wl_rules") {
             PreferenceCategory(title = stringResource(R.string.whitelist_section_rules))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -1225,7 +1409,8 @@ private fun CouiWhitelistScreen(onBack: () -> Unit) {
                 }
             }
         }
-    }
+        },
+    )
 }
 
 @Composable

@@ -28,20 +28,36 @@ final class Http {
     private Http() {
     }
 
-    /** 可取消句柄：持有在途连接，调用 cancel() 立即断开。 */
+    /** 可取消句柄：持有在途连接，调用 cancel() 后在独立线程安全断开。 */
     static final class CancelToken {
+        interface DisconnectExecutor {
+            void execute(Runnable task);
+        }
+
+        private static final DisconnectExecutor DEFAULT_DISCONNECT_EXECUTOR = task -> {
+            Thread t = new Thread(task, "wiki-http-cancel");
+            t.setDaemon(true);
+            t.start();
+        };
+
+        private final DisconnectExecutor disconnectExecutor;
         private volatile boolean cancelled;
         private volatile HttpURLConnection connection;
+
+        CancelToken() {
+            this(DEFAULT_DISCONNECT_EXECUTOR);
+        }
+
+        CancelToken(DisconnectExecutor disconnectExecutor) {
+            this.disconnectExecutor = disconnectExecutor == null
+                    ? DEFAULT_DISCONNECT_EXECUTOR : disconnectExecutor;
+        }
 
         public void cancel() {
             cancelled = true;
             HttpURLConnection c = connection;
             if (c != null) {
-                try {
-                    c.disconnect();
-                } catch (Exception ignored) {
-                    // 断开失败无需处理，连接会随 GC 释放
-                }
+                disconnectAsync(c);
             }
         }
 
@@ -49,14 +65,34 @@ final class Http {
             return cancelled;
         }
 
-        /** 绑定在途连接，供 cancel() 立即断开（Http 之外的自定义下载也复用它）。 */
+        /**
+         * 绑定在途连接，供 cancel() 断开（Http 之外的自定义下载也复用它）。
+         * 先写入 {@code connection} 再复检 {@code cancelled}，保证与并发 {@link #cancel()} 无竞态遗漏。
+         */
         void attach(HttpURLConnection connection) {
             this.connection = connection;
+            if (cancelled && connection != null) {
+                disconnectAsync(connection);
+            }
         }
 
         /** 连接结束后解绑，避免 cancel() 误断后续请求。 */
         void detach() {
             this.connection = null;
+        }
+
+        private void disconnectAsync(HttpURLConnection c) {
+            try {
+                disconnectExecutor.execute(() -> {
+                    try {
+                        c.disconnect();
+                    } catch (Throwable ignored) {
+                        // 断开失败无需处理，连接会随 GC 释放
+                    }
+                });
+            } catch (Throwable ignored) {
+                // 避免在主线程回退同步 disconnect 触发 NetworkOnMainThreadException
+            }
         }
     }
 
@@ -214,7 +250,10 @@ final class Http {
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             if (token != null) {
-                token.connection = conn;
+                token.attach(conn);
+                if (token.isCancelled()) {
+                    throw new WikiException(WikiException.Kind.CANCELLED, "请求已取消");
+                }
             }
             conn.setRequestMethod(method);
             conn.setConnectTimeout(connectTimeout);
@@ -298,7 +337,7 @@ final class Http {
                 conn.disconnect();
             }
             if (token != null) {
-                token.connection = null;
+                token.detach();
             }
         }
     }

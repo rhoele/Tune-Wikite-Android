@@ -49,7 +49,8 @@ final class FixedCommentSender {
             return;
         }
         if (!WikiPrefs.hasCookie(activity)) {
-            Feedback.show(anchor(activity), R.string.comment_need_login);
+            Feedback.action(anchor(activity), R.string.comment_need_login, R.string.comment_go_login,
+                    () -> activity.startActivity(new Intent(activity, LoginActivity.class)));
             return;
         }
         if (AppearanceManager.isCoui(activity)) {
@@ -78,37 +79,66 @@ final class FixedCommentSender {
         tvTitle.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);
         root.addView(tvTitle);
 
+        androidx.core.widget.NestedScrollView bodyScroll = new androidx.core.widget.NestedScrollView(activity);
+        bodyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        android.widget.LinearLayout body = new android.widget.LinearLayout(activity);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        bodyScroll.addView(body, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(bodyScroll, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+
         final CommentTargets.Target[] active = {resolved.primary};
         final android.widget.TextView tvTarget = new android.widget.TextView(activity);
         tvTarget.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
         android.widget.LinearLayout.LayoutParams targetLp = new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         targetLp.topMargin = Math.round(10f * d);
-        root.addView(tvTarget, targetLp);
-
-        com.google.android.material.textfield.TextInputLayout til =
-                new com.google.android.material.textfield.TextInputLayout(activity);
-        til.setHint(activity.getString(R.string.comment_confirm_content));
-        til.setBoxBackgroundMode(com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        com.google.android.material.textfield.TextInputEditText input =
-                new com.google.android.material.textfield.TextInputEditText(til.getContext());
-        input.setMinLines(2);
-        input.setMaxLines(5);
-        til.addView(input);
-        android.widget.LinearLayout.LayoutParams tilLp = new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
-        tilLp.topMargin = Math.round(10f * d);
-        root.addView(til, tilLp);
+        body.addView(tvTarget, targetLp);
 
         android.widget.LinearLayout switchRow = new android.widget.LinearLayout(activity);
         switchRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         android.widget.LinearLayout.LayoutParams swRowLp = new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
         swRowLp.topMargin = Math.round(8f * d);
-        root.addView(switchRow, swRowLp);
+        body.addView(switchRow, swRowLp);
+
+        com.google.android.material.textfield.TextInputLayout til = new com.google.android.material.textfield.TextInputLayout(activity);
+        til.setHint(activity.getString(R.string.comment_confirm_content));
+        til.setBoxBackgroundMode(com.google.android.material.textfield.TextInputLayout.BOX_BACKGROUND_OUTLINE);
+        com.google.android.material.textfield.TextInputEditText input = new com.google.android.material.textfield.TextInputEditText(til.getContext());
+        input.setMinLines(2);
+        input.setMaxLines(5);
+        input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        til.addView(input);
+        android.widget.LinearLayout.LayoutParams tilLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        tilLp.topMargin = Math.round(10f * d);
+        body.addView(til, tilLp);
+
+        @SuppressWarnings("unchecked")
+        final java.util.Map<String, CommentEmojiRegistry.EmojiEntry>[] emojiCatalogBox =
+                new java.util.Map[]{CommentEmojiRegistry.peekCloudCatalog(activity)};
+        final CommentEmojiUi.InlineInputDecorator inlineEmoji = new CommentEmojiUi.InlineInputDecorator(input);
+        inlineEmoji.updateCatalog(emojiCatalogBox[0]);
+        android.widget.LinearLayout metaRow = new android.widget.LinearLayout(activity);
+        metaRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        metaRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        android.widget.LinearLayout.LayoutParams metaLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = Math.round(6f * d);
+        body.addView(metaRow, metaLp);
+        final android.widget.TextView tvCounter = new android.widget.TextView(activity);
+        tvCounter.setTextAppearance(R.style.TextAppearance_ClassicWiki_Supporting);
+        metaRow.addView(tvCounter, new android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final CommentEmojiUi.PickerController emojiPicker = new CommentEmojiUi.PickerController(activity, input,
+                () -> SheetChrome.fitScrollHeightReserving(activity, root, bodyScroll, body, 0.88f, 0));
+        emojiPicker.updateGroups(emojiCatalogBox[0], emojiCatalogBox[0].isEmpty());
+        metaRow.addView(emojiPicker.toggleChip);
+        android.widget.LinearLayout.LayoutParams pickerLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        pickerLp.topMargin = Math.round(8f * d);
+        body.addView(emojiPicker.panelView, pickerLp);
 
         com.google.android.material.button.MaterialButton btnSwitch =
                 new com.google.android.material.button.MaterialButton(activity, null,
@@ -200,12 +230,91 @@ final class FixedCommentSender {
         });
         actions.addView(btnConfirm);
 
+        final int normalColor = com.google.android.material.color.MaterialColors.getColor(
+                tvCounter, com.google.android.material.R.attr.colorOnSurfaceVariant);
+        final int errorColor = com.google.android.material.color.MaterialColors.getColor(
+                tvCounter, androidx.appcompat.R.attr.colorError);
+        final Runnable updateCounter = () -> {
+            CharSequence txt = input.getText();
+            int len = txt == null ? 0 : txt.toString().trim().length();
+            boolean over = len > MusicApiClient.MAX_COMMENT_LENGTH;
+            if (over) {
+                tvCounter.setText("超出评论字数上限（" + len + "/" + MusicApiClient.MAX_COMMENT_LENGTH + "）");
+                tvCounter.setTextColor(errorColor);
+            } else if (len == 0) {
+                tvCounter.setText(R.string.comment_fixed_not_set);
+                tvCounter.setTextColor(normalColor);
+            } else {
+                tvCounter.setText(len + "/" + MusicApiClient.MAX_COMMENT_LENGTH);
+                tvCounter.setTextColor(normalColor);
+            }
+            btnConfirm.setEnabled(len > 0 && !over);
+        };
+        updateCounter.run();
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) { updateCounter.run(); }
+        });
+        IO.execute(() -> {
+            java.util.Map<String, CommentEmojiRegistry.EmojiEntry> loaded =
+                    CommentEmojiRegistry.loadCloudCatalog(activity, null);
+            activity.runOnUiThread(() -> {
+                if (!dialog.isShowing() || activity.isFinishing()) return;
+                if (!loaded.isEmpty()) emojiCatalogBox[0] = loaded;
+                emojiPicker.updateGroups(emojiCatalogBox[0], false);
+                inlineEmoji.updateCatalog(emojiCatalogBox[0]);
+            });
+        });
+
+        int wDp = WindowLayoutMetrics.screenWidthDp(activity);
+        int hDp = WindowLayoutMetrics.screenHeightDp(activity);
+        boolean twoPane = WindowLayoutMetrics.useTwoPaneSheet(wDp, hDp);
+        if (twoPane && emojiPicker.panelView.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) emojiPicker.panelView.getParent()).removeView(emojiPicker.panelView);
+            if (bodyScroll.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) bodyScroll.getParent()).removeView(bodyScroll);
+            }
+            android.widget.LinearLayout splitRow = new android.widget.LinearLayout(activity);
+            splitRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            splitRow.addView(bodyScroll, new android.widget.LinearLayout.LayoutParams(
+                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 0.54f));
+            android.widget.LinearLayout.LayoutParams rLp = new android.widget.LinearLayout.LayoutParams(
+                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 0.46f);
+            rLp.setMarginStart(Math.round(12f * d));
+            splitRow.addView(emojiPicker.panelView, rLp);
+            int actionsIdx = root.indexOfChild(actions);
+            root.addView(splitRow, Math.max(0, actionsIdx), new android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+
         dialog.setContentView(root);
         CouiStyleHelper.applyBottomSheetChrome(dialog, root);
+        if (twoPane) {
+            dialog.getBehavior().setMaxWidth(Math.round(
+                    Math.min(780, WindowLayoutMetrics.twoPaneSheetMaxWidthDp(wDp)) * d));
+        }
+        SheetChrome.configureImeResize(dialog);
         dialog.getBehavior().setSkipCollapsed(true);
         dialog.getBehavior().setState(
                 com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED);
+        final int imePad = Math.round(8f * d);
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            int ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom;
+            int nav = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom;
+            boolean typing = ime > 0;
+            if (typing) emojiPicker.hide();
+            v.setPadding(pad, v.getPaddingTop(), pad, typing ? imePad : Math.max(pad, nav));
+            if (!twoPane) {
+                SheetChrome.fitScrollHeightReserving(activity, root, bodyScroll, body, 0.88f, 0);
+            }
+            return insets;
+        });
         dialog.show();
+        if (!twoPane) {
+            SheetChrome.fitScrollHeightReserving(activity, root, bodyScroll, body, 0.88f, 0);
+        }
     }
 
     /**
@@ -228,7 +337,8 @@ final class FixedCommentSender {
             return;
         }
         if (!WikiPrefs.hasCookie(activity)) {
-            Feedback.show(anchor, R.string.comment_need_login);
+            Feedback.action(anchor, R.string.comment_need_login, R.string.comment_go_login,
+                    () -> activity.startActivity(new Intent(activity, LoginActivity.class)));
             return;
         }
         String content = overrideContent != null

@@ -1,6 +1,21 @@
 package com.auramusic.wiki.classic.coui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.preference.SliderPreference
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -107,20 +122,14 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
     }
     val paletteItems = palettes.map { stringResource(AppearanceManager.paletteLabelRes(it)) }
     val variantItems = AppearanceManager.VARIANTS.map { stringResource(AppearanceManager.variantLabelRes(it)) }
-    val fontScales = remember {
-        listOf(
-            AppearanceManager.FONT_SMALL,
-            AppearanceManager.FONT_DEFAULT,
-            AppearanceManager.FONT_LARGE,
-            AppearanceManager.FONT_XLARGE,
-        )
-    }
-    val fontItems = fontScales.map { stringResource(AppearanceManager.fontLabelRes(it)) }
+    var fontSliderValue by remember(fontScale) { mutableStateOf(fontScale.coerceIn(0.85f, 1.35f)) }
 
-    CouiPage(
+    CouiSettingsAdaptivePage(
         title = stringResource(R.string.appearance_title),
         onBack = onBack,
-        wide = isWideWindow(),
+        maxWidth = 1180.dp,
+        leftWeight = 0.46f,
+        rightWeight = 0.54f,
         overlays = {
             CouiBottomSheet(
                 show = showHapticScenesSheet,
@@ -209,7 +218,16 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                 }
             }
         },
-    ) {
+        leftContent = {
+        item(key = "preview") {
+            val paletteLabel = stringResource(AppearanceManager.paletteLabelRes(AppearanceManager.paletteSeed(palette)))
+            CouiAppearancePreviewCard(
+                paletteLabel = paletteLabel,
+                followMaterial = followMaterial,
+                previewFontScale = fontSliderValue,
+                appliedFontScale = fontScale,
+            )
+        }
         item(key = "theme") {
             PreferenceCategory(title = stringResource(R.string.appearance_section_theme))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -332,25 +350,33 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
             }
         }
 
+        },
+        rightContent = {
         item(key = "font") {
+            val snappedPct = (fontSliderValue / 0.05f).roundToInt() * 5
             PreferenceCategory(title = stringResource(R.string.appearance_section_font))
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 CardListGroup {
                     item {
-                        OverlayDropdownPreference(
+                        SliderPreference(
+                            value = fontSliderValue,
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 0.05f).roundToInt() * 0.05f).coerceIn(0.85f, 1.35f)
+                                fontSliderValue = snapped
+                            },
+                            onValueChangeFinished = {
+                                val snapped = ((fontSliderValue / 0.05f).roundToInt() * 0.05f).coerceIn(0.85f, 1.35f)
+                                if (abs(snapped - fontScale) > 0.001f) {
+                                    fontScale = snapped
+                                    AppearanceManager.setFontScale(context, snapped)
+                                    refreshTheme()
+                                }
+                            },
                             title = stringResource(R.string.appearance_display_size),
                             summary = stringResource(R.string.appearance_option_font_desc),
-                            startAction = { AppearanceRowIcon(R.drawable.ic_text_size, colors.blue) },
-                            items = fontItems,
-                            selectedIndex = fontScales.indices.minByOrNull {
-                                abs(fontScales[it] - fontScale)
-                            } ?: 1,
-                            onSelectedIndexChange = { index ->
-                                val scale = fontScales.getOrNull(index) ?: return@OverlayDropdownPreference
-                                fontScale = scale
-                                AppearanceManager.setFontScale(context, scale)
-                                refreshTheme()
-                            },
+                            valueText = "${snappedPct}%",
+                            valueRange = 0.85f..1.35f,
+                            steps = 9,
                         )
                     }
                 }
@@ -484,6 +510,47 @@ fun CouiAppearanceScreen(onBack: () -> Unit) {
                             },
                         )
                     }
+                }
+            }
+        }
+        },
+    )
+}
+
+/** F-13：COUI 外观页实时预览卡，随主题、调色板与 85%–135% 字号滑块即时刷新。 */
+@Composable
+private fun CouiAppearancePreviewCard(
+    paletteLabel: String,
+    followMaterial: Boolean,
+    previewFontScale: Float,
+    appliedFontScale: Float,
+) {
+    val colors = COUITheme.colorScheme
+    val targetScale = previewFontScale.coerceIn(0.85f, 1.35f)
+    // CouiAppTheme 已将已提交的 appFontScale 注入 LocalDensity.fontScale，预览卡片仅叠加相对差值，
+    // 防止在松手提交后产生双重缩放与跳变。
+    val ratio = targetScale / appliedFontScale.coerceIn(0.85f, 1.35f)
+    Card(modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(colors.primary))
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(colors.azure))
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(colors.violet))
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(colors.green))
+                }
+                Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(colors.primary.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                    Text(text = if (followMaterial) paletteLabel else "COUI 17", style = COUITheme.textStyles.caption, color = colors.primary, fontWeight = FontWeight.Medium)
+                }
+            }
+            Text(text = stringResource(R.string.app_name), style = COUITheme.textStyles.bodyL.copy(fontSize = (16f * ratio).sp, fontWeight = FontWeight.SemiBold), color = colors.labelPrimary)
+            Text(text = stringResource(R.string.appearance_option_font_desc), style = COUITheme.textStyles.bodyS.copy(fontSize = (13f * ratio).sp, lineHeight = (19f * ratio).sp), color = colors.labelSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(colors.primary).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text(text = "${(targetScale * 100f).roundToInt()}%", style = COUITheme.textStyles.caption, color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+                Box(modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(colors.backgroundWithCard).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text(text = stringResource(R.string.appearance_title), style = COUITheme.textStyles.caption, color = colors.labelPrimary)
                 }
             }
         }
